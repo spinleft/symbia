@@ -50,6 +50,7 @@ export const endpoints: Record<string, z.ZodObject<any>> = {
   '/notifications/read': z.object({}),
   '/consent': z.object({ questions: z.boolean(), outcomes: z.boolean() }).strict(),
   '/tasks/:id/claim': z.object({}),
+  '/tasks/:id/release': z.object({}).strict(),
   '/tasks/:id/submit': z.object({ result: body, challenge: z.boolean().default(false), source }),
   '/tasks/:id/review': z.object({ accept: z.boolean() }),
   '/ask': z.object({

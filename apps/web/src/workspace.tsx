@@ -383,9 +383,39 @@ function Volunteer({ task: x }: { task: Task }) {
             <input type="checkbox" checked={challenge} onChange={() => setChallenge(!challenge)} />
             {t('这是一个反例', 'Submit as a counterexample')}
           </label>
-          <button className="btn" disabled={waiting || !result.trim()}>
-            {t('提交复核', 'Submit for review')}
-          </button>
+          {s.user.role === 'admin' && (
+            <small>
+              {t('提交后需由另一位版主复核。', 'Another moderator must review your submission.')}
+            </small>
+          )}
+          <div className="row wrap">
+            <button className="btn" disabled={waiting || !result.trim()}>
+              {t('提交复核', 'Submit for review')}
+            </button>
+            <button
+              type="button"
+              className="btn outline"
+              disabled={waiting}
+              onClick={async () => {
+                if (
+                  (result || source || challenge) &&
+                  !window.confirm(
+                    t('放弃任务并丢弃草稿？', 'Release the task and discard this draft?'),
+                  )
+                )
+                  return
+                setWaiting(true)
+                if (await send(path + '/release')) {
+                  set('')
+                  setSource('')
+                  setChallenge(false)
+                }
+                setWaiting(false)
+              }}
+            >
+              {t('放弃任务', 'Release task')}
+            </button>
+          </div>
         </form>
       )}
       {x.result && (

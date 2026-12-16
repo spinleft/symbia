@@ -21,7 +21,18 @@ test('create a cross-board post, comment, use the agent, browse in English', asy
   await page.getByRole('button', { name: 'English' }).first().click()
   await expect(page.getByText('Sources', { exact: true })).toBeVisible()
   await page.goto('/tasks')
-  await expect(page.getByRole('button', { name: 'Claim task' }).first()).toBeVisible()
+  const task = page.locator('article').filter({ hasText: 'Claim task' }).first()
+  await task.getByRole('button', { name: 'Claim task' }).click()
+  const claimed = page.locator('article').filter({ hasText: 'Release task' }).first()
+  const title = await claimed.locator('h2').innerText()
+  await claimed.getByRole('button', { name: 'Release task' }).click()
+  await expect(
+    page
+      .locator('article')
+      .filter({ hasText: title })
+      .first()
+      .getByRole('button', { name: 'Claim task' }),
+  ).toBeVisible()
   expect(problems).toEqual([])
 })
 test('mobile, language and theme', async ({ page }) => {
@@ -43,9 +54,10 @@ test('mobile, language and theme', async ({ page }) => {
     '/admin',
   ]) {
     await page.goto(path)
-    await expect(page.locator('main').first()).toBeVisible()
-    expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(
-      390,
-    )
+    await expect(page.locator('main:not(.splash) h1').first()).toBeVisible()
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+      path,
+    ).toBeLessThanOrEqual(390)
   }
 })

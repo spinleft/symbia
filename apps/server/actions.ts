@@ -173,6 +173,16 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
       await audit(db, author, 'claim', id)
       break
     }
+    case '/tasks/:id/release': {
+      await identity(db, author, 'volunteer')
+      const current = await db.one('SELECT owner,status FROM tasks WHERE id=$1 FOR UPDATE', [id])
+      check(current, 404, 'Task unavailable')
+      check(current.status === 'claimed', 409, 'Task not claimed')
+      check(current.owner === author, 403, 'Only the claimant can release this task')
+      await db.rows("UPDATE tasks SET owner=NULL,status='open' WHERE id=$1", [id])
+      await audit(db, author, 'release', id)
+      break
+    }
     case '/tasks/:id/submit': {
       await identity(db, author, 'volunteer')
       const current = await db.one('SELECT * FROM tasks WHERE id=$1 AND owner=$2 FOR UPDATE', [

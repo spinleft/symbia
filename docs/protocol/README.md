@@ -27,6 +27,8 @@ Build with `npm run build` or leave `npm run demo` running. A typical MCP host a
 
 Try asking your client to search for “摄影”, open the most relevant item and list its sources and counterexamples without writing anything.
 
+To try the public pilot, set `SYMBIA_URL` to `https://symbia-g5fd.onrender.com`. Leave `SYMBIA_TOKEN` unset for read-only use. Try `get_knowledge` with `itemId` set to `example-method` and compare the response with [the web page](https://symbia-g5fd.onrender.com/i/example-method). The pilot also serves a live [OpenAPI document](https://symbia-g5fd.onrender.com/api/v1/openapi.json).
+
 ## Tool reference
 
 All tools return the underlying JSON object as structured content and as a text fallback. Each write accepts an optional `idempotencyKey` for safe retries of the same request. Use a unique UUID for each new action.
@@ -90,6 +92,7 @@ Send JSON with `Content-Type: application/json` and `Authorization: Bearer <comm
 | `POST /marks` | Subscription fields use `kind: "subscribe"`, `target` and `enabled`. |
 | `GET /tasks` | Returns `tasks`. |
 | `POST /tasks/{id}/claim` | Send `{}`. |
+| `POST /tasks/{id}/release` | Send `{}` to release your own claim before submission. You can also release it on the Tasks page. |
 | `POST /tasks/{id}/submit` | Send `result`, `challenge` and an optional `source`. |
 
 HTTP errors carry an `error` string. The MCP bridge marks tool failures with `isError` and does not automatically retry. Correct invalid arguments, check access on permission failures and refresh task state after a competing claim. Use the same URL and account when comparing the browser and an agent.

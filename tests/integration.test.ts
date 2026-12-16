@@ -136,6 +136,24 @@ it('preserves a cross-board record through agent extraction, MCP review and corr
   await request('/items/' + post.id + '/review', alice, { status: 'withdrawn', reason: '测试撤回' })
   await request(path, '', undefined, 404)
 })
+it('lets only the claimant release a task before submission and still requires independent review', async () => {
+  const task = (await request('/tasks')).tasks.find((t: any) => t.itemId === 'k-moss')
+  const path = '/tasks/' + task.id
+  await request(path + '/claim', bob, {})
+  await request(path + '/release', alice, {}, 403)
+  expect(await request(path + '/release', bob, {})).toEqual({ ok: true })
+  expect((await request('/tasks')).tasks.find((t: any) => t.id === task.id)).toMatchObject({
+    owner: null,
+    status: 'open',
+  })
+  await request(path + '/release', bob, {}, 409)
+  await request(path + '/claim', alice, {})
+  await request(path + '/submit', bob, { result: 'No longer assigned' }, 403)
+  await request(path + '/submit', alice, { result: 'Needs another reviewer' })
+  await request(path + '/release', alice, {}, 409)
+  await request(path + '/review', alice, { accept: true }, 403)
+  expect((await request('/openapi.json')).paths['/tasks/{id}/release'].post).toBeTruthy()
+})
 it('isolates sensitive data and requires granular permissions', async () => {
   await request('/consent', bob, { questions: true, outcomes: false })
   const privateText = '保密内容 secret-842963121 我在拍摄夜景时看到条纹'
