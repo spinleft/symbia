@@ -17,6 +17,8 @@
 
 ![共栖本地演示，包含样例讨论、问题和知识更新](docs/demo.png)
 
+[部署到 Render](https://render.com/deploy?repo=https://github.com/spinleft/symbia) · 需准备 PostgreSQL 连接和加密密钥。请按[部署手册](docs/deployment/README.md)配置登录。后续版本由站点管理员审核后手动部署。
+
 ## 本地体验
 
 ```sh

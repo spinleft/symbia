@@ -49,6 +49,8 @@ Automatic sharing starts off. Members can authorize a short public question and 
 
 ## Build or deploy
 
+[Deploy to Render](https://render.com/deploy?repo=https://github.com/spinleft/symbia) · Supply your own PostgreSQL connection and encryption key. Follow the [pilot checklist](docs/deployment/README.md) before enabling sign-in. Deploy new versions manually after reviewing changes.
+
 The web client uses React and Vite. A Fastify service exposes the HTTP API and serves the built client. Production uses PostgreSQL and GitHub sign-in. The local demo uses the same domain logic with an embedded database.
 
 | Guide | Start here when you want to… |

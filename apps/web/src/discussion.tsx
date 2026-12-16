@@ -179,6 +179,7 @@ export function Compose() {
 function Review({ item, close }: { item: Item; close: () => void }) {
   const { s, t, name, send, notice } = useStore()
   const admin = s.user?.role === 'admin'
+  const navigate = useNavigate()
   const [status, setStatus] = useState(admin ? 'reviewed' : 'withdrawn')
   const [title, setTitle] = useState(item.title)
   const [body, setBody] = useState(item.body)
@@ -202,6 +203,7 @@ function Review({ item, close }: { item: Item; close: () => void }) {
           if (result) {
             notice(t('修订已保存', 'Revision saved'))
             close()
+            if (status === 'withdrawn') navigate('/', { replace: true })
           }
         }}
       >
@@ -257,6 +259,11 @@ function Evidence({ data }: { data: Details }) {
         <FlaskConical />
         {t('证据与反馈', 'Evidence & outcomes')} · {evidence.length}
       </h2>
+      {evidence.length > 0 && (
+        <strong>
+          {t('去重来源', 'Distinct sources')} · {item.evidence}
+        </strong>
+      )}
       <small>
         {t(
           '审核表示社区已收录这项内容。请结合原文、独立来源和反例判断适用性。',
@@ -384,7 +391,7 @@ export function DetailsPage() {
             </Link>
           ))}
         </div>
-        {s.demo && <Cover id={item.id} />}
+        {item.id === 'example-night' ? <Cover id="p-night" /> : s.demo && <Cover id={item.id} />}
         <Rich body={item.body} />
         {item.conditions && (
           <div className="inset">

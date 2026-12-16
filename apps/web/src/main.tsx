@@ -521,13 +521,23 @@ function Channel({ mode = 'home' }: { mode?: 'board' | 'home' | 'knowledge' | 'q
       {b && tab === 4 ? (
         <div className="panel stack">
           <h3>{t('维护 Agent', 'Board agents')}</h3>
-          {s.agents.map((a) => (
-            <p className="row" key={a.id}>
-              <Bot />
-              {a.name}
-              <small>{a.role}</small>
+          {!s.publicReady && (
+            <p>
+              {t(
+                '公共推理尚未启用，仍可人工讨论和领取任务。',
+                'Public inference is offline. Discussions and volunteer tasks are available.',
+              )}
             </p>
-          ))}
+          )}
+          {s.agents
+            .filter((a) => !a.owner && a.enabled)
+            .map((a) => (
+              <p className="row" key={a.id}>
+                <Bot />
+                {a.name}
+                <small>{a.role}</small>
+              </p>
+            ))}
           <h3>{t('关联版块', 'Related boards')}</h3>
           {[...new Set(entries.flatMap((i) => i.boards))]
             .filter((x) => x !== b.id)

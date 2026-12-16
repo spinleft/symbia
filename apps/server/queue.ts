@@ -37,6 +37,9 @@ export function scheduler(db: DB, config: Runtime) {
     const job = await db.tx(async (t) => {
       // Serialize budget reservations across processes via one stable row.
       await t.rows("SELECT id FROM agents WHERE id='curator' FOR UPDATE")
+      await t.rows(
+        "UPDATE events SET status='failed' WHERE status='running' AND attempts>=3 AND updated_at<now()-interval '3 minutes'",
+      )
       if (!config.demo && (await spent(t)) + reserve > config.budget + 1e-8) return null
       const event = await t.one(`SELECT id,item,kind,attempts FROM events WHERE 
     (status='pending' AND run_at<=now() OR status='running' AND updated_at<now()-interval '3 minutes') AND attempts<3
@@ -142,7 +145,7 @@ export function scheduler(db: DB, config: Runtime) {
               'symbia',
               item.parse({
                 type: 'question',
-                title: result.question,
+                title: result.question.slice(0, 180),
                 boards,
                 sourceId: row.id,
                 tags: row.tags,

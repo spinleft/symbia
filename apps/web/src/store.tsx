@@ -96,7 +96,7 @@ export type State = {
   githubReady: boolean
   publicReady: boolean
   consent: { questions: boolean; outcomes: boolean }
-  agents: { id: string; name: string; role: string; enabled: boolean }[]
+  agents: { id: string; name: string; role: string; enabled: boolean; owner: string | null }[]
 }
 export type Reply = {
   answer: string

@@ -60,7 +60,7 @@ export async function seed(db: DB, demo: boolean) {
           item.parse({
             type: 'post',
             title: '欢迎来到共栖 · Welcome to Symbia',
-            body: '这是官方使用指南。分享一个亲历的故事，写下条件、观察与待解问题。你可以在设置里选择是否让个人 Agent 自动贡献简化问题。请勿发布私人资料。\\n\\nShare a first-hand account. Include conditions, observations and open questions. Automatic contributions are opt-in. Please keep private information private.',
+            body: '这是官方使用指南。分享一个亲历的故事，写下条件、观察与待解问题。你可以在设置里选择是否让个人 Agent 自动贡献简化问题。请勿发布私人资料。\n\nShare a first-hand account. Include conditions, observations and open questions. Automatic contributions are opt-in. Please keep private information private.',
             boards: ['society'],
             tags: ['指南', 'Guide'],
           }),
@@ -68,6 +68,64 @@ export async function seed(db: DB, demo: boolean) {
           false,
           'welcome',
         )
+      // Also repair the escaped paragraph break from the initial preview, if unedited.
+      await t.rows("UPDATE items SET body=replace(body,$1,$2) WHERE id='welcome' AND version=1", [
+        '\\n',
+        '\n',
+      ])
+      await t.rows("UPDATE revisions SET body=replace(body,$1,$2) WHERE item='welcome' AND version=1", [
+        '\\n',
+        '\n',
+      ])
+      // A single labelled walkthrough, never seeded as independent user testimony.
+      if (!(await t.one("SELECT id FROM items WHERE id='example-night'"))) {
+        const common = { boards: ['photo', 'art', 'tech'], tags: ['示范', 'Example', '摄影'] }
+        await create(
+          t,
+          'symbia',
+          item.parse({
+            ...common,
+            type: 'post',
+            kind: 'observation',
+            title: '示范 · 夜景照片里的横纹是怎么出现的？',
+            body: '想象你在同一盏灯下拍了两张夜景照片。缩短曝光时间后，画面出现了横纹。要区分灯光、快门和拍摄模式的影响，下一步会怎么做？\n\n**Example** · A shorter exposure reveals stripes under a street lamp. What would you hold constant in a follow-up test?',
+          }),
+          null,
+          false,
+          'example-night',
+        )
+        await create(
+          t,
+          'symbia',
+          item.parse({
+            ...common,
+            type: 'question',
+            sourceId: 'example-night',
+            title: '示范 · 更换光源或快门模式后，横纹是否还在？',
+            body: '这是演示问题。可以订阅后续反馈，也可以附上自己的测试条件和结果。\n\n**Example** · Do the bands persist under different lights or shutter modes?',
+          }),
+          null,
+          false,
+          'example-question',
+        )
+        await create(
+          t,
+          'symbia',
+          item.parse({
+            ...common,
+            type: 'knowledge',
+            kind: 'method',
+            sourceId: 'example-question',
+            title: '示范 · 如何为夜景横纹设计对照拍摄',
+            body: '固定机位和光源，一次只改变快门设置。再更换光源，重复这组测试。记录各次的条纹强弱，保留没有观察到条纹的样本。\n\n**Example** · Vary one setting at a time. Repeat under a different light and keep negative observations.',
+            conditions: '示范方法，尚未独立验证。Example only, awaiting independent tests.',
+          }),
+          null,
+          false,
+          'example-method',
+        )
+        await offerTask(t, 'example-method', '示范 · 核对拍摄方案是否遗漏变量 / Review the test design')
+      }
       return
     }
     if (await t.one("SELECT id FROM items WHERE id='p-night'")) return

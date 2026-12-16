@@ -650,11 +650,22 @@ export function Admin() {
                 </span>
               ))}
             </div>
-            <h3>{t('公共 Agent', 'Community agents')}</h3>
+            <h3>{t('Agent 管理', 'Agent management')}</h3>
+            {!s.publicReady && (
+              <p>
+                {t(
+                  '未配置公共模型密钥。任务已保存，自动分析暂停。',
+                  'Public model key missing. Jobs are saved and automatic analysis is paused.',
+                )}
+              </p>
+            )}
             {s.agents.map((a) => (
               <div className="row wrap" key={a.id}>
                 <strong>{a.name}</strong>
-                <small>{name(a.role)}</small>
+                <small>
+                  {name(a.role)}{' '}
+                  {a.owner && '@' + (s.users.find((u) => u.id === a.owner)?.name ?? a.owner)}
+                </small>
                 <button
                   className="chip push"
                   onClick={() => act(a.enabled ? 'disable' : 'enable', a.id)}

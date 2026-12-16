@@ -10,7 +10,7 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /healthz
-    autoDeployTrigger: checksPass
+    autoDeployTrigger: "off"
     envVars:
       - key: DATABASE_URL
         sync: false

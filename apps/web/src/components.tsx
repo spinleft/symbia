@@ -392,7 +392,7 @@ export function Card({ item }: { item: Item }) {
       <Link className="post-main" to={path}>
         <h2>{item.title}</h2>
         <p>{item.body.replace(/[*#_>`]/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')}</p>
-        {s.demo && <Cover id={item.id} />}
+        {item.id === 'example-night' ? <Cover id="p-night" /> : s.demo && <Cover id={item.id} />}
       </Link>
       <div className="row wrap categories">
         {item.boards.map((id) => (

@@ -83,7 +83,8 @@ export async function buildApp(db: Store, config: Config) {
   const auth = await installAuth(app, db, config)
   const jobs = scheduler(db, config)
   const root = '/api/v1'
-  const taskList = () => db.rows(tasksSQL + ' ORDER BY t.created_at DESC LIMIT 100')
+  const taskList = (userId?: string, admin = false) =>
+    db.rows(tasksSQL + ' ORDER BY t.created_at DESC LIMIT 100', [userId ?? null, admin])
   app.get('/healthz', async () => ({ ok: true, version: '0.1.0-alpha' }))
   app.get(root + '/openapi.json', async () => openapi())
   async function access(req: FastifyRequest, res: FastifyReply, scope: string, auto = false) {
@@ -98,11 +99,24 @@ export async function buildApp(db: Store, config: Config) {
     const id = me?.id
     const [boards, users, items, tasks, agents, marks, notifications, tokens, preferences] =
       await Promise.all([
-        db.rows('SELECT * FROM boards ORDER BY id'),
-        db.rows('SELECT * FROM users ORDER BY id'),
+        db.rows('SELECT id,name,en,description,"descriptionEn" FROM boards ORDER BY id'),
+        db.rows(
+          `SELECT id,name,avatar,role,CASE WHEN $2 THEN banned ELSE false END AS banned
+           FROM users u WHERE $2 OR u.id=$1 OR u.id='symbia' OR $3 OR u.id IN (
+             SELECT author FROM items WHERE status NOT IN ('withdrawn','draft')
+             UNION SELECT c.author FROM comments c JOIN items i ON c.item=i.id WHERE i.status!='withdrawn'
+             UNION SELECT e.author FROM evidence e JOIN items i ON e.item=i.id WHERE i.status!='withdrawn'
+           ) ORDER BY id LIMIT 1000`,
+          [id ?? null, me?.role === 'admin', config.demo],
+        ),
         getItems(db),
-        taskList(),
-        db.rows('SELECT * FROM agents ORDER BY id'),
+        taskList(id, me?.role === 'admin'),
+        db.rows(
+          `SELECT id,name,role,enabled,owner FROM agents WHERE owner IS NULL OR owner=$1 OR $2
+          OR id IN (SELECT agent FROM items WHERE status NOT IN ('withdrawn','draft')
+          UNION SELECT c.agent FROM comments c JOIN items i ON i.id=c.item WHERE i.status!='withdrawn') ORDER BY id`,
+          [id ?? null, me?.role === 'admin'],
+        ),
         id ? db.rows('SELECT kind,target FROM marks WHERE owner=$1', [id]) : [],
         id
           ? db.rows(
@@ -135,11 +149,11 @@ export async function buildApp(db: Store, config: Config) {
   })
   app.get(root + '/boards', async (req, res) => {
     await access(req, res, 'read')
-    return { boards: await db.rows('SELECT * FROM boards') }
+    return { boards: await db.rows('SELECT id,name,en,description,"descriptionEn" FROM boards') }
   })
   app.get(root + '/tasks', async (req, res) => {
-    await access(req, res, 'tasks')
-    return { tasks: await taskList() }
+    const who = await access(req, res, 'tasks')
+    return { tasks: await taskList(who?.user.id, who?.scopes === null && who.user.role === 'admin') }
   })
   app.get(root + '/items', async (req, res) => {
     await access(req, res, 'read')

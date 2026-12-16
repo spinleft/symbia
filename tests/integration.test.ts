@@ -104,6 +104,10 @@ it('preserves a cross-board record through agent extraction, MCP review and corr
       challenge: true,
       source: 'https://example.org/e2',
     })
+    expect((await request('/tasks')).tasks.find((r: any) => r.id === task.id).result).toBeNull()
+    expect((await request('/tasks', alice)).tasks.find((r: any) => r.id === task.id).result).toContain(
+      '同样灯具',
+    )
     await request('/tasks/' + task.id + '/review', bob, { accept: true }, 403)
     await request('/tasks/' + task.id + '/review', alice, { accept: true })
     expect((await request(path)).item.status).toBe('disputed')
