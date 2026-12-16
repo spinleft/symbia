@@ -1,0 +1,72 @@
+name: Wiki
+
+on:
+  pull_request:
+    paths:
+      - 'docs/wiki/**'
+      - 'scripts/wiki.mjs'
+      - '.github/workflows/wiki.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/wiki/**'
+      - 'scripts/wiki.mjs'
+      - '.github/workflows/wiki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node scripts/wiki.mjs
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-wiki
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Clone the existing Wiki
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -c credential.helper='!gh auth git-credential' clone --depth=1 \
+            "https://github.com/${GITHUB_REPOSITORY}.wiki.git" "$RUNNER_TEMP/wiki"
+      - name: Render Markdown and check for direct Wiki edits
+        run: node scripts/wiki.mjs "$RUNNER_TEMP/wiki"
+      - name: Publish changed pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          revision=$(git rev-parse --short HEAD)
+          cd "$RUNNER_TEMP/wiki"
+          git add -A -- '*.md'
+          if git diff --cached --quiet; then
+            echo "Wiki already matches main."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Publish Symbia Wiki from $revision"
+          git -c credential.helper='!gh auth git-credential' push origin HEAD
