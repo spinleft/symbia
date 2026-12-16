@@ -1,0 +1,44 @@
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: symbia
+      POSTGRES_USER: symbia
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a hex password in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "symbia", "-d", "symbia"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+  web:
+    build: .
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PORT: "3000"
+      SITE_URL: ${SITE_URL:-http://localhost:3000}
+      DATABASE_URL: postgresql://symbia:${POSTGRES_PASSWORD:?Set a hex password in .env}@db:5432/symbia
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Generate a 32-byte base64 key in .env}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      ADMIN_GITHUB_ID: ${ADMIN_GITHUB_ID:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      PUBLIC_BUDGET_USD: ${PUBLIC_BUDGET_USD:-2}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+volumes:
+  postgres-data:

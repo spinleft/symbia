@@ -1,0 +1,6 @@
+{
+  "name": "@symbia/database",
+  "private": true,
+  "version": "0.1.0-alpha",
+  "type": "module"
+}

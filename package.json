@@ -1,0 +1,57 @@
+{
+  "name": "symbia",
+  "private": true,
+  "version": "0.1.0-alpha",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run compile && vite build apps/web",
+    "compile": "esbuild apps/server/index.ts --bundle --packages=external --platform=node --format=esm --outfile=apps/server/dist/index.js && esbuild apps/mcp/index.ts --bundle --packages=external --platform=node --format=esm --outfile=apps/mcp/dist/index.js",
+    "demo": "npm run build && node apps/server/dist/index.js --demo",
+    "start": "node apps/server/dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --no-file-parallelism --testTimeout=30000 --hookTimeout=60000",
+    "test:e2e": "playwright test",
+    "backup": "node scripts/db.mjs backup",
+    "restore": "node scripts/db.mjs restore"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "latest",
+    "@fastify/cookie": "^11",
+    "@fastify/rate-limit": "^10",
+    "@modelcontextprotocol/sdk": "^1.26.0",
+    "drizzle-orm": "^0.45.1",
+    "fastify": "^5.7",
+    "lucide-react": "latest",
+    "pg": "^8",
+    "react": "^19",
+    "react-dom": "^19",
+    "react-markdown": "^10",
+    "react-router-dom": "^7",
+    "remark-gfm": "^4",
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57",
+    "@tailwindcss/vite": "^4",
+    "@types/node": "^24",
+    "@types/pg": "^8",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "latest",
+    "esbuild": "latest",
+    "prettier": "^3",
+    "tailwindcss": "^4",
+    "tsx": "latest",
+    "typescript": "^5.9",
+    "vite": "latest",
+    "vitest": "latest"
+  }
+}

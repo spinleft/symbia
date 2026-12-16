@@ -1,0 +1,28 @@
+name: Bug report / 缺陷报告
+description: Report a repeatable problem using synthetic data. 请使用虚构数据复现。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security or privacy incidents use [SECURITY.md](https://github.com/spinleft/symbia/blob/main/SECURITY.md).
+        请勿提交真实的令牌、密钥、私密对话或个人信息。
+  - type: input
+    id: environment
+    attributes:
+      label: Version and environment / 版本与运行环境
+      placeholder: 0.1.0-alpha · Node 24 · demo · Windows · browser or MCP client
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal reproduction / 最小复现步骤
+      description: Include the account role and tool name if relevant. 如涉及权限，请注明角色及工具名。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual results / 预期与实际结果
+    validations:
+      required: true

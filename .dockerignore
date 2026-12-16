@@ -1,0 +1,20 @@
+# Allow only build inputs. Keep local account data and test fixtures out of the context.
+**
+!package.json
+!package-lock.json
+!tsconfig.json
+!apps/
+!apps/**
+!packages/
+!packages/**
+**/.env*
+**/.data
+**/node_modules
+**/dist
+**/*.dump
+**/*.bak
+**/*.key
+**/*.pem
+**/*.local
+**/*.log
+**/.git

@@ -1,0 +1,49 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_USER: symbia
+          POSTGRES_DB: symbia_test
+          POSTGRES_PASSWORD: temporary-ci-db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U symbia -d symbia_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+        env:
+          TEST_DATABASE_URL: postgresql://symbia:temporary-ci-db@localhost:5432/symbia_test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - name: Smoke-test the production container on a separate empty database
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          export ENCRYPTION_KEY="$(openssl rand -base64 32)"
+          docker compose up --build --wait --wait-timeout 180
+          curl -fsS http://localhost:3000/healthz
+          curl -fsS http://localhost:3000/api/v1/boards > /dev/null

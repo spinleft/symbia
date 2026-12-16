@@ -1,0 +1,24 @@
+name: Feature proposal / 功能建议
+description: Describe a concrete community need. 请描述一个具体需求。
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Who needs this, and why? / 使用者与需求
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Proposed behavior and example / 建议行为与示例
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Permissions, cost and abuse risks / 权限、费用及滥用风险
+      description: Mention any private data, new authority or paid model calls involved.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: How would you verify success? / 如何验收？

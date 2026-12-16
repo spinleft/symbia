@@ -1,0 +1,303 @@
+import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify'
+import cookie from '@fastify/cookie'
+import rateLimit from '@fastify/rate-limit'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, extname } from 'node:path'
+import { type Store } from '../../packages/database/index.ts'
+import { endpoints, item, openapi } from '../../packages/protocol/index.ts'
+import { check, Problem, detail, getItems, getItem, tasksSQL } from '../../packages/domain/index.ts'
+import { ask, models, isSensitive } from '../../packages/agents/index.ts'
+import { installAuth, type AuthConfig } from './auth.ts'
+import { mutate, consent, identity } from './actions.ts'
+import { seed } from './seed.ts'
+import { scheduler, spent, type Runtime } from './queue.ts'
+export type Config = Runtime & AuthConfig & { web?: string }
+const mime: Record<string, string> = {
+  '.css': 'text/css',
+  '.js': 'text/javascript',
+  '.html': 'text/html; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.webp': 'image/webp',
+}
+function frontend(folder: string) {
+  const assets = new Map<string, Buffer>()
+  for (const entry of readdirSync(folder, { withFileTypes: true, recursive: true })) {
+    if (!entry.isFile() || !mime[extname(entry.name)]) continue
+    const path = join(entry.parentPath, entry.name)
+    assets.set(path.slice(folder.length).replaceAll('\\', '/'), readFileSync(path))
+  }
+  return assets
+}
+export async function buildApp(db: Store, config: Config) {
+  if (config.demo && process.env.NODE_ENV === 'production') throw Error('No demo in production')
+  check(Number.isFinite(config.budget) && config.budget >= 0)
+  await seed(db, config.demo)
+  const app = Fastify({
+    logger: false,
+    bodyLimit: 128 * 1024,
+    trustProxy: config.demo ? false : (_address: string, hop: number) => hop === 0,
+  })
+  await app.register(cookie)
+  await app.register(rateLimit, { max: config.demo ? 1200 : 180, timeWindow: '1 minute' })
+  app.addHook('onRequest', async (req, res) => {
+    res.headers({
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy':
+        "default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      'Cache-Control': 'no-store',
+    })
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      const origin = req.headers.origin
+      const local =
+        config.demo &&
+        ['http://localhost:', 'http://127.0.0.1:'].some(
+          (base) => origin === base + new URL(config.origin).port,
+        )
+      check(
+        (!origin || origin === config.origin || local) && req.headers['sec-fetch-site'] !== 'cross-site',
+        403,
+        'Invalid origin',
+      )
+      if (req.method === 'POST')
+        check(req.headers['content-type']?.startsWith('application/json'), 415, 'Expected JSON')
+    }
+  })
+  app.setErrorHandler((err: Error & { statusCode?: number }, _, res) => {
+    const status = err instanceof Problem ? err.status : (err.statusCode ?? 500)
+    const error =
+      err instanceof Problem
+        ? err.message
+        : status === 429
+          ? 'Too many requests'
+          : status >= 500
+            ? 'Service unavailable'
+            : 'Invalid request'
+    if (status >= 500) console.error('Request failed:', status, err.name)
+    void res.code(status).send({ error })
+  })
+  const auth = await installAuth(app, db, config)
+  const jobs = scheduler(db, config)
+  const root = '/api/v1'
+  const taskList = () => db.rows(tasksSQL + ' ORDER BY t.created_at DESC LIMIT 100')
+  app.get('/healthz', async () => ({ ok: true, version: '0.1.0-alpha' }))
+  app.get(root + '/openapi.json', async () => openapi())
+  async function access(req: FastifyRequest, res: FastifyReply, scope: string, auto = false) {
+    const m = await auth.resolve(req, res, auto)
+    if (req.headers.authorization !== undefined) check(m?.scopes, 401, 'Invalid token')
+    if (m?.scopes) check(m.scopes.includes(scope), 403, 'Missing scope')
+    return m
+  }
+  app.get(root + '/state', async (req, res) => {
+    const member = await access(req, res, 'session', true)
+    const me = member?.user
+    const id = me?.id
+    const [boards, users, items, tasks, agents, marks, notifications, tokens, preferences] =
+      await Promise.all([
+        db.rows('SELECT * FROM boards ORDER BY id'),
+        db.rows('SELECT * FROM users ORDER BY id'),
+        getItems(db),
+        taskList(),
+        db.rows('SELECT * FROM agents ORDER BY id'),
+        id ? db.rows('SELECT kind,target FROM marks WHERE owner=$1', [id]) : [],
+        id
+          ? db.rows(
+              'SELECT id,item AS "itemId",message AS text,seen AS read,created_at AS "createdAt" FROM notices WHERE owner=$1 ORDER BY created_at DESC LIMIT 80',
+              [id],
+            )
+          : [],
+        id ? auth.tokens(id) : [],
+        id ? consent(db, id) : { questions: false, outcomes: false },
+      ])
+    jobs.kick()
+    return {
+      demo: config.demo,
+      user: me ?? null,
+      users,
+      boards,
+      items,
+      tasks,
+      marks,
+      notifications,
+      agents,
+      tokens,
+      consent: preferences,
+      models,
+      modelsEnabled: config.demo || !!config.encryptionKey,
+      personalReady: !!id && (config.demo || !!(await auth.key(id))),
+      githubReady: !!config.githubId && !!config.githubSecret,
+      publicReady: config.demo || !!config.publicKey,
+    }
+  })
+  app.get(root + '/boards', async (req, res) => {
+    await access(req, res, 'read')
+    return { boards: await db.rows('SELECT * FROM boards') }
+  })
+  app.get(root + '/tasks', async (req, res) => {
+    await access(req, res, 'tasks')
+    return { tasks: await taskList() }
+  })
+  app.get(root + '/items', async (req, res) => {
+    await access(req, res, 'read')
+    return { items: await getItems(db) }
+  })
+  app.get<{ Params: { id: string } }>(root + '/items/:id', async (req, res) => {
+    await access(req, res, 'read')
+    return detail(db, req.params.id)
+  })
+  app.get<{ Querystring: { q?: string } }>(root + '/search', async (req, res) => {
+    await access(req, res, 'read')
+    check(typeof req.query.q === 'string' && req.query.q.length <= 240)
+    return { items: await getItems(db, await db.search(req.query.q)) }
+  })
+  app.get(root + '/admin', async (req, res) => {
+    const me = await access(req, res, 'session')
+    check(me?.user.role === 'admin' && !me.user.banned, 403, 'Moderator required')
+    return {
+      reports: await db.rows('SELECT id,item AS "itemId",reason,status FROM reports LIMIT 200'),
+      audit: await db.rows(
+        'SELECT action,target,actor,created_at AS "createdAt" FROM audit ORDER BY id DESC LIMIT 100',
+      ),
+      budget: config.budget,
+      spent: await spent(db),
+      queue: await db.rows('SELECT status,count(*)::int AS count FROM events GROUP BY status'),
+      metrics: await db.one(`SELECT
+   (SELECT count(*)::int FROM items WHERE author!='symbia' AND agent IS NULL AND status!='withdrawn') AS originals,
+   (SELECT count(*)::int FROM consents WHERE questions OR outcomes) AS sharing,
+   (SELECT count(*)::int FROM evidence WHERE outcome='success') AS successes,
+   (SELECT count(*)::int FROM items WHERE status='disputed') AS disputes,
+   (SELECT count(*)::int FROM tasks WHERE status='accepted') AS accepted,
+   (SELECT count(*)::int FROM items WHERE status='reviewed') AS reviewed,
+   (SELECT count(*)::int FROM (SELECT item FROM placements GROUP BY item HAVING count(*)>1) b) AS crossposts,
+   (SELECT count(*)::int FROM evidence) AS outcomes`),
+    }
+  })
+  const gated = [
+    '/admin',
+    '/ask',
+    '/consent',
+    '/items/:id/review',
+    '/tasks/:id/review',
+    '/notifications/read',
+  ]
+  for (const [path, schema] of Object.entries(endpoints)) {
+    const scope = gated.includes(path) ? 'session' : path.startsWith('/tasks') ? 'tasks' : 'write'
+    app.post<{ Params: { id?: string } }>(
+      root + path,
+      {
+        config: { rateLimit: { max: config.demo ? 500 : path === '/ask' ? 10 : 30, timeWindow: 60000 } },
+      },
+      async (req, res) => {
+        const m = await access(req, res, scope)
+        check(m, 401, 'Please sign in')
+        check(!m.user.banned, 403, 'Suspended')
+        const parsed = schema.safeParse(req.body)
+        check(
+          parsed.success,
+          400,
+          'Invalid fields: ' +
+            (parsed.success ? '' : parsed.error.issues.map((e) => e.path.join('.')).join(', ')),
+        )
+        const data = parsed.data as any
+        if (path === '/ask') {
+          check(!data.model || models.includes(data.model), 400, 'Unsupported model')
+          const key = await auth.key(m.user.id)
+          check(key || config.demo, 409, 'Connect OpenRouter in settings')
+          await identity(db, m.user.id, data.taskId ? 'volunteer' : 'personal')
+          let task: string | undefined
+          let sources: any[]
+          if (data.taskId) {
+            const job = await db.one(
+              "SELECT title,item FROM tasks WHERE id=$1 AND owner=$2 AND status='claimed'",
+              [data.taskId, m.user.id],
+            )
+            check(job, 403, 'Claim this task first')
+            task = job.title
+            const row = await getItem(db, job.item)
+            sources = await getItems(db, [row.id, ...(row.sourceId ? [row.sourceId] : [])])
+          } else {
+            sources = await getItems(db, (await db.search(data.message)).slice(0, 6))
+          }
+          const evidence = await db.rows(
+            'SELECT item,outcome,body FROM evidence WHERE item=ANY($1::text[]) ORDER BY created_at DESC LIMIT 20',
+            [sources.map((s) => s.id)],
+          )
+          const contextual = sources.map((s) => ({
+            ...s,
+            body: [
+              s.conditions,
+              ...evidence
+                .filter((x) => x.item === s.id)
+                .map((x) => x.outcome + ' ' + x.body.slice(0, 180)),
+              s.body,
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          }))
+          let result
+          try {
+            result = await ask({
+              key,
+              demo: config.demo,
+              message: data.message,
+              model: data.model,
+              history: data.history,
+              sources: contextual,
+              task,
+            })
+          } catch {
+            throw new Problem(502, 'Model unavailable. Check authorization and credits.')
+          }
+          let sharedId: string | null = null
+          const sensitive =
+            result.needsReview ||
+            !result.draft ||
+            !!task ||
+            result.draft.length > 180 ||
+            isSensitive(result.draft) ||
+            isSensitive(data.message)
+          if (!sensitive && (await consent(db, m.user.id)).questions) {
+            const input = item.parse({
+              type: 'question',
+              title: result.draft,
+              automatic: true,
+              boards: sources[0]?.boards ?? ['society'],
+            })
+            const saved = await db.tx((t) => mutate(t, m, '/items', '', input))
+            sharedId = saved.item.id
+            jobs.kick()
+          }
+          return { ...result, needsReview: sensitive, sources, sharedId }
+        }
+        const rawKey = req.headers['idempotency-key']
+        check(!rawKey || typeof rawKey === 'string')
+        const result = await db.tx((t) =>
+          mutate(t, m, path, req.params.id ?? '', data, rawKey || undefined),
+        )
+        jobs.kick()
+        return result
+      },
+    )
+  }
+  const files = config.web ? frontend(config.web) : null
+  app.setNotFoundHandler((req, res) => {
+    if (req.method === 'GET' && files && !req.url.startsWith('/api/')) {
+      const path = req.url.split('?')[0]
+      const asset = files.has(path) ? path : extname(path) ? '' : '/index.html'
+      const body = files.get(asset)
+      if (body) return res.type(mime[extname(asset)]).send(body)
+    }
+    return res.code(404).send({ error: 'Not found' })
+  })
+  app.addHook('onClose', async () => {
+    await jobs.stop()
+    await db.close()
+  })
+  await app.ready()
+  jobs.kick()
+  return { app, jobs }
+}

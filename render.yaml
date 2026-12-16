@@ -1,0 +1,20 @@
+# One free web service. Supply a separate Neon Postgres database in Singapore.
+# After the first deployment, set GitHub OAuth and the optional public model key
+# in Render's Environment screen. See docs/deployment/README.md.
+services:
+  - type: web
+    name: symbia
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: PUBLIC_BUDGET_USD
+        value: "2"
