@@ -16,7 +16,10 @@ export async function modeFor(db: DB, owner: string, lock = false): Promise<Expe
 // All writes run inside a transaction. Locking the same row as the mode
 // change prevents a delayed model response from bypassing a privacy change.
 export async function setMode(db: DB, owner: string, mode: ExperienceMode) {
-  await db.rows('UPDATE users SET experience_mode=$2 WHERE id=$1', [owner, mode])
+  await db.rows(
+    'UPDATE users SET experience_mode=$2,model_policy_revision=model_policy_revision+1 WHERE id=$1',
+    [owner, mode],
+  )
   if (mode !== 'manual') {
     await db.rows('UPDATE consents SET questions=false,outcomes=false WHERE owner=$1', [owner])
   }
@@ -59,7 +62,17 @@ export async function saveExperience(
   const added = await db.one(
     `INSERT INTO experiences(id,owner,title,summary,conditions,outcome,origin,fingerprint,details)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) ON CONFLICT(owner,fingerprint) DO NOTHING RETURNING id`,
-    [uid(), owner, title, summary, conditions, outcome, origin, fingerprint, JSON.stringify(details)],
+    [
+      uid(),
+      owner,
+      title,
+      summary,
+      conditions,
+      outcome,
+      origin,
+      fingerprint,
+      JSON.stringify(details),
+    ],
   )
   return { saved: true, duplicate: !added }
 }

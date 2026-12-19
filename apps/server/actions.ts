@@ -37,7 +37,14 @@ export async function identity(db: DB, user: string, role: 'personal' | 'volunte
   return id
 }
 
-export async function mutate(db: DB, member: Member, path: string, id: string, data: any, key?: string) {
+export async function mutate(
+  db: DB,
+  member: Member,
+  path: string,
+  id: string,
+  data: any,
+  key?: string,
+) {
   const author = member.user.id
   const admin = member.user.role === 'admin' && member.scopes === null
   const session = member.scopes === null
@@ -59,11 +66,10 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
     .digest('hex')
   if (key) {
     check(key.length <= 180)
-    await db.rows('INSERT INTO requests(owner,key,signature) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [
-      author,
-      key,
-      signature,
-    ])
+    await db.rows(
+      'INSERT INTO requests(owner,key,signature) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
+      [author, key, signature],
+    )
     const previous = await db.one(
       'SELECT signature,response FROM requests WHERE owner=$1 AND key=$2 FOR UPDATE',
       [author, key],
@@ -76,7 +82,11 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
   }
   let result: any = { ok: true }
   if (data.automatic && (path === '/items' || path === '/outcomes'))
-    check((await modeFor(db, author, true)) === 'manual', 403, 'Automatic sharing disabled in this mode')
+    check(
+      (await modeFor(db, author, true)) === 'manual',
+      403,
+      'Automatic sharing disabled in this mode',
+    )
   switch (path) {
     case '/practices':
       check(session, 403, 'Review in the browser first')
@@ -104,13 +114,10 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
       const created = await create(db, author, data, agent)
       for (const [position, image] of data.images.entries()) {
         const id = uid()
-        await db.rows('INSERT INTO item_images(id,item,position,caption,data) VALUES($1,$2,$3,$4,$5)', [
-          id,
-          created.id,
-          position,
-          image.caption,
-          Buffer.from(image.data, 'base64'),
-        ])
+        await db.rows(
+          'INSERT INTO item_images(id,item,position,caption,data) VALUES($1,$2,$3,$4,$5)',
+          [id, created.id, position, image.caption, Buffer.from(image.data, 'base64')],
+        )
         created.images.push({ id, caption: image.caption })
       }
       result = { item: created }
@@ -171,7 +178,11 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
     case '/marks': {
       if (data.enabled) {
         if (data.kind === 'follow')
-          check(await db.one('SELECT id FROM boards WHERE id=$1', [data.target]), 404, 'Board not found')
+          check(
+            await db.one('SELECT id FROM boards WHERE id=$1', [data.target]),
+            404,
+            'Board not found',
+          )
         else if (data.kind === 'creator') {
           check(data.target !== author, 400, 'You cannot follow yourself')
           check(
@@ -208,6 +219,9 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
       await db.rows('UPDATE notices SET seen=true WHERE owner=$1', [author])
       break
     case '/consent':
+      await db.rows('UPDATE users SET model_policy_revision=model_policy_revision+1 WHERE id=$1', [
+        author,
+      ])
       if (data.questions || data.outcomes)
         check(
           (await modeFor(db, author, true)) === 'manual',
@@ -249,7 +263,10 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
       check(current, 404, 'Task unavailable')
       check(current.status === 'claimed', 409, 'Task not claimed')
       check(current.owner === author, 403, 'Only the claimant can release this task')
-      await db.rows("UPDATE tasks SET owner=NULL,status='open' WHERE id=$1", [id])
+      await db.rows(
+        "UPDATE tasks SET owner=NULL,status='open',claim_revision=claim_revision+1 WHERE id=$1",
+        [id],
+      )
       await audit(db, author, 'release', id)
       break
     }
@@ -268,20 +285,19 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
       )
         break
       check(current.status === 'claimed', 409, 'Task closed')
-      await db.rows("UPDATE tasks SET result=$2,status='submitted',challenge=$3,source=$4 WHERE id=$1", [
-        id,
-        data.result,
-        data.challenge,
-        data.source ?? null,
-      ])
+      await db.rows(
+        "UPDATE tasks SET result=$2,status='submitted',challenge=$3,source=$4 WHERE id=$1",
+        [id, data.result, data.challenge, data.source ?? null],
+      )
       await audit(db, author, 'submit', id)
       break
     }
     case '/tasks/:id/review': {
       check(admin, 403, 'Moderator required')
-      const task = await db.one("SELECT * FROM tasks WHERE id=$1 AND status='submitted' FOR UPDATE", [
-        id,
-      ])
+      const task = await db.one(
+        "SELECT * FROM tasks WHERE id=$1 AND status='submitted' FOR UPDATE",
+        [id],
+      )
       check(task, 409, 'Submission unavailable')
       check(task.owner !== author, 403, 'Independent reviewer required')
       if (data.accept) {
@@ -335,7 +351,7 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
         default:
           check(data.target !== author, 403, 'Cannot ban yourself')
           changed = await db.one(
-            "UPDATE users SET banned=$2 WHERE id=$1 AND id!='symbia' AND role!='admin' RETURNING id",
+            "UPDATE users SET banned=$2,model_policy_revision=model_policy_revision+1 WHERE id=$1 AND id!='symbia' AND role!='admin' RETURNING id",
             [data.target, data.action === 'ban'],
           )
       }

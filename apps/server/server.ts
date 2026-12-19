@@ -4,7 +4,7 @@ import rateLimit from '@fastify/rate-limit'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, extname } from 'node:path'
 import { type Store } from '../../packages/database/index.ts'
-import { endpoints, item, openapi, experienceSearch } from '../../packages/protocol/index.ts'
+import { endpoints, openapi } from '../../packages/protocol/index.ts'
 import { prepareImages } from './images.ts'
 import {
   answerQuestion,
@@ -12,16 +12,19 @@ import {
   submitPublicQuestion,
   withdrawAnswer,
 } from './public-answers.ts'
-import { findPractices, publicPractices, practicesFor } from '../../packages/domain/practices.ts'
-import { check, Problem, detail, getItems, getItem, tasksSQL } from '../../packages/domain/index.ts'
-import { ask, models, isSensitive, UnsentRequest } from '../../packages/agents/index.ts'
+import { findPractices, publicPractices } from '../../packages/domain/practices.ts'
+import { check, Problem, detail, getItems, tasksSQL } from '../../packages/domain/index.ts'
+import { models } from '../../packages/agents/index.ts'
 import { installAuth, type AuthConfig } from './auth.ts'
-import { mutate, consent, identity } from './actions.ts'
+import { mutate, consent } from './actions.ts'
 import { modeFor, saveExperience, searchExperiences, setMode } from './experiences.ts'
 import { findAttempts, saveAttempt } from './attempts.ts'
 import { seed } from './seed.ts'
 import { scheduler } from './queue.ts'
-import { answersReady, reservePersonal, settle, spent, type Runtime } from './budget.ts'
+import { answersReady, spent, type Runtime } from './budget.ts'
+import { personalAnswer } from './personal-answers.ts'
+import { recentRuns } from './execution.ts'
+
 export type Config = Runtime & AuthConfig & { web?: string }
 const mime: Record<string, string> = {
   '.css': 'text/css',
@@ -270,10 +273,17 @@ export async function buildApp(db: Store, config: Config) {
       : []
     return { items: await getItems(db, [...new Set([...items, ...hits.map((h) => h.questionId)])]) }
   })
+  app.get(root + '/model-runs', async (req, res) => {
+    const me = await access(req, res, 'session')
+    check(me && me.scopes === null, 401, 'Browser session required')
+    check(!me.user.banned, 403, 'Suspended')
+    return { runs: await recentRuns(db, me.user.id) }
+  })
   app.get(root + '/admin', async (req, res) => {
     const me = await access(req, res, 'session')
     check(me?.user.role === 'admin' && !me.user.banned, 403, 'Moderator required')
     return {
+      runs: await recentRuns(db, 'official'),
       reports: await db.rows('SELECT id,item AS "itemId",reason,status FROM reports LIMIT 200'),
       audit: await db.rows(
         'SELECT action,target,actor,created_at AS "createdAt" FROM audit ORDER BY id DESC LIMIT 100',
@@ -385,179 +395,9 @@ export async function buildApp(db: Store, config: Config) {
             requestKey === undefined ||
               (typeof requestKey === 'string' && requestKey.length > 0 && requestKey.length <= 180),
           )
-          await identity(db, m.user.id, data.taskId ? 'volunteer' : 'personal')
-          let task: string | undefined
-          let sources: any[]
-          check(
-            !(data.taskId && (data.itemId || data.useExperiences)) &&
-              (!data.answerId || !!data.itemId) &&
-              !(data.temporary && data.useExperiences),
-            400,
-            'Incompatible context',
-          )
-          if (data.taskId) {
-            const job = await db.one(
-              "SELECT title,item FROM tasks WHERE id=$1 AND owner=$2 AND status='claimed'",
-              [data.taskId, m.user.id],
-            )
-            check(job, 403, 'Claim this task first')
-            task = job.title
-            const row = await getItem(db, job.item)
-            sources = await getItems(db, [row.id, ...(row.sourceId ? [row.sourceId] : [])])
-          } else {
-            const focus = data.itemId ? await getItem(db, data.itemId) : undefined
-            const hits = await db.search(focus?.title ?? data.message)
-            sources = await getItems(
-              db,
-              [...new Set([...(focus ? [focus.id] : []), ...hits])].slice(0, 6),
-            )
-            if (focus) sources.sort((a, b) => Number(b.id === focus.id) - Number(a.id === focus.id))
-          }
-          const answer = data.answerId ? await readAnswer(db, data.answerId) : undefined
-          check(
-            !answer || answer.questionId === data.itemId,
-            400,
-            'Answer belongs to another question',
-          )
-          const query = experienceSearch.parse({
-            query: (data.itemId || task ? sources[0].title : data.message).slice(0, 240),
-            conditions: data.itemId ? data.message.slice(0, 240) : '',
-          })
-          const linked = sources.length ? await practicesFor(db, sources[0].id) : []
-          const matches = task ? [] : (await findPractices(db, query)).practices
-          const reports = [
-            ...new Map([...linked, ...matches].map((p) => [p.id, p])).values(),
-          ].slice(0, 6)
-          const evidence = await db.rows(
-            `SELECT item,outcome,body,used_version FROM evidence e WHERE item=ANY($1::text[])
-             AND NOT EXISTS(SELECT FROM practice_links l WHERE l.evidence_id=e.id AND l.practice=ANY($2::text[]))
-             ORDER BY created_at DESC LIMIT 20`,
-            [sources.map((s) => s.id), reports.map((p) => p.id)],
-          )
-          const contextual = sources.map((s) => ({
-            ...s,
-            body: [
-              'v' + s.version + ' ' + s.conditions,
-              ...evidence
-                .filter((x) => x.item === s.id)
-                .map(
-                  (x) =>
-                    'v' + (x.used_version ?? '?') + ' ' + x.outcome + ' ' + x.body.slice(0, 180),
-                ),
-              s.body,
-            ]
-              .filter(Boolean)
-              .join('\n'),
-          }))
-          const privateNotes = data.useExperiences
-            ? (await searchExperiences(db, m.user.id, query)).experiences
-                .slice(0, 3)
-                .map(({ title, summary, conditions, outcome, details }) => ({
-                  title,
-                  summary,
-                  conditions,
-                  outcome,
-                  details,
-                }))
-            : []
-          const noSharing = data.temporary || data.taskId || data.itemId || data.useExperiences
-          const mode = noSharing ? 'off' : await modeFor(db, m.user.id)
-          const purpose = data.taskId ? 'volunteer' : 'interactive'
-          const { grant, debit } = await db.tx(async (t) => {
-            const grant = await auth.connections.load(t, m.user.id, data.connectionId, true)
-            check(grant, 409, 'Personal model unavailable. Check your connection in settings.')
-            check(
-              !data.model || grant.provider.models.includes(data.model),
-              400,
-              'Unsupported model',
-            )
-            const debit = await reservePersonal(
-              t,
-              m.user.id,
-              grant.id,
-              purpose,
-              grant.provider.maxCost,
-              grant.monthlyLimit,
-              requestKey,
-            )
-            return { grant, debit }
-          })
-          let result
-          try {
-            result = await ask({
-              key: grant.key,
-              provider: grant.provider,
-              demo: config.demo,
-              message: data.message,
-              model: data.model,
-              history: data.history,
-              summarize: mode === 'private',
-              sources: contextual,
-              publicAnswer: answer && {
-                text: answer.answer,
-                conditions: answer.sources[0].conditions,
-                references: answer.sources.map((r: { title: string }) => r.title),
-              },
-              practices: reports.map((p) => ({ entry: p.entry, source: p.source, links: p.links })),
-              privateNotes,
-              task,
-            })
-          } catch (error) {
-            await settle(db, debit, purpose, error instanceof UnsentRequest ? 0 : undefined)
-            if (error instanceof UnsentRequest) throw new Problem(400, 'Model request too large')
-            throw new Problem(502, 'Model unavailable. Check authorization and credits.')
-          }
-          // Even a revoked grant can have an outstanding provider charge.
-          await settle(db, debit, purpose, result.cost)
-          let sharedId: string | null = null
-          const sensitive =
-            result.needsReview ||
-            !result.draft ||
-            !!task ||
-            result.draft.length > 180 ||
-            isSensitive(result.draft) ||
-            isSensitive(data.message)
-          const { experience, ...reply } = result
-          let experienceSaved = false
-          await db.tx(async (t) => {
-            const active = await auth.connections.load(t, m.user.id, grant.id, true)
-            check(active?.revision === grant.revision, 409, 'Personal model disconnected')
-            if (answer) await readAnswer(t, answer.id)
-            const user = await t.one('SELECT id FROM users WHERE id=$1 AND NOT banned FOR UPDATE', [
-              m.user.id,
-            ])
-            check(user, 403, 'Suspended')
-            if (mode === 'manual' && !sensitive && (await consent(t, m.user.id)).questions) {
-              const input = item.parse({
-                type: 'question',
-                title: result.draft,
-                automatic: true,
-                boards: sources[0]?.boards ?? ['society'],
-              })
-              const saved = await mutate(t, m, '/items', '', input)
-              sharedId = saved.item.id
-            }
-            if (mode === 'private' && experience && (await modeFor(t, m.user.id)) === 'private') {
-              try {
-                await saveExperience(t, m.user.id, experience, 'agent')
-                experienceSaved = true
-              } catch {
-                // A privacy change or failed save must not discard the answer.
-              }
-            }
-          })
-          if (sharedId) jobs.kick()
-          return {
-            ...reply,
-            ...(noSharing ? { draft: '' } : {}),
-            privateCount: privateNotes.length,
-            practiceSources: reports.map((p) => ({ id: p.id, title: p.entry.title })),
-            needsReview: sensitive || !!noSharing,
-            sources,
-            sharedId,
-            experienceSaved,
-            experienceSaveFailed: Boolean(experience && !experienceSaved),
-          }
+          const reply = await personalAnswer(db, auth.connections, m, data, requestKey)
+          if (reply.sharedId) jobs.kick()
+          return reply
         }
         const rawKey = req.headers['idempotency-key']
         check(!rawKey || typeof rawKey === 'string')

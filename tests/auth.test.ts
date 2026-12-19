@@ -97,14 +97,20 @@ describe('web identities and model grants', () => {
     expect((await server.inject({ url: '/session', cookies })).json().session).toBeNull()
     const out = await demo.inject({ method: 'POST', url: url + '/logout', cookies })
     expect(
-      (await demo.inject({ url: '/session', cookies: { [cookieName]: cookieValue(out, 'sid') } })).json()
-        .session,
+      (
+        await demo.inject({ url: '/session', cookies: { [cookieName]: cookieValue(out, 'sid') } })
+      ).json().session,
     ).toBeNull()
     expect((await demo.inject({ url: '/session', cookies })).json().session).toBeNull()
     expect((await server.inject('/session')).json().session).toBeNull()
     expect(
-      (await server.inject({ method: 'POST', url: url + '/auth/demo', payload: { userId: 'alice' } }))
-        .statusCode,
+      (
+        await server.inject({
+          method: 'POST',
+          url: url + '/auth/demo',
+          payload: { userId: 'alice' },
+        })
+      ).statusCode,
     ).toBe(404)
   })
 
@@ -127,7 +133,9 @@ describe('web identities and model grants', () => {
       'fetch',
       vi
         .fn()
-        .mockResolvedValueOnce(Response.json({ message: 'confidential-response' }, { status: 401 })),
+        .mockResolvedValueOnce(
+          Response.json({ message: 'confidential-response' }, { status: 401 }),
+        ),
     )
     const failure = await flow.complete()
     expect(failure.headers.location).toBe('/?authError=exchange_failed')
@@ -144,16 +152,16 @@ describe('web identities and model grants', () => {
     const result = await flow.complete()
     expect(result.headers.location).toBe('/settings')
     expect(hash(JSON.parse(fetch.mock.calls[0][1].body).code_verifier)).toBe(flow.challenge)
-    expect(await auth.key('gh-17')).toBe('temporary-credential')
+    expect((await auth.connections.load(database, 'gh-17'))?.key).toBe('temporary-credential')
     expect((await database.one('SELECT encrypted FROM auth_router'))!.encrypted).not.toContain(
       'temporary-credential',
     )
     await database.rows(
       "INSERT INTO auth_router(owner_id,encrypted) SELECT 'bob',encrypted FROM auth_router WHERE owner_id='gh-17'",
     )
-    expect(await auth.key('bob')).toBeNull()
+    expect(await auth.connections.load(database, 'bob')).toBeNull()
     await server.inject({ method: 'POST', url: url + '/disconnect', cookies })
-    expect(await auth.key('gh-17')).toBeNull()
+    expect(await auth.connections.load(database, 'gh-17')).toBeNull()
   })
 
   it('scopes MCP tokens, stores only digests, and rejects revoked bearer credentials even alongside a session', async () => {
@@ -301,7 +309,9 @@ describe('agent boundaries', () => {
     const { cost, ...result } = await analyze(job)
     expect(cost).toBe(0)
     const content = JSON.stringify({ ...result, boards: ['art', 'absent'] })
-    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ choices: [{ message: { content } }] }))
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content } }] }))
     vi.stubGlobal('fetch', fetch)
     const response = await analyze({
       ...job,

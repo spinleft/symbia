@@ -39,14 +39,17 @@ export async function spent(db: DB, purpose?: 'answer' | 'maintenance') {
   return Number(result?.usd)
 }
 
-// Call in the transaction claiming the source. Both public uses lock the same row.
+// Both public purposes share one budget, independent of which agents exist or
+// are enabled. Hold this schema-scoped lock only while claiming and reserving.
 export async function reserveOfficial(
   t: DB,
   config: Runtime,
   event: string,
   purpose: 'maintenance' | 'answer',
 ): Promise<string | null> {
-  await t.rows("SELECT id FROM agents WHERE id='curator' FOR UPDATE")
+  await t.rows(
+    "SELECT pg_advisory_xact_lock(hashtext('symbia.official_budget'),hashtext(current_schema()))",
+  )
   if (!(await hasCapacity(t, config, purpose))) return null
   const reserve = config.demo ? 0 : officialReserve
   const id = uid()
@@ -56,9 +59,6 @@ export async function reserveOfficial(
   )
   return id
 }
-
-export const reserveAnswer = (t: DB, config: Runtime, eventId: string) =>
-  reserveOfficial(t, config, eventId, 'answer')
 
 export async function personalUsage(db: DB, owner: string) {
   const rows = await db.rows(
@@ -111,10 +111,8 @@ export async function settle(
   await t.rows(
     `UPDATE usage_ledger SET amount=COALESCE($3::numeric,amount),
        status=CASE WHEN $3::numeric IS NULL THEN 'uncertain' ELSE 'charged' END
-     WHERE id=$1 AND purpose=$2 AND status='reserved'`,
+     WHERE id=$1 AND purpose=$2 AND (status='reserved'
+       OR (status='uncertain' AND failure_code='interrupted' AND $3::numeric IS NOT NULL))`,
     [id, purpose, cost ?? null],
   )
 }
-
-export const settleAnswer = (t: DB, debitId: string, cost: number | undefined) =>
-  settle(t, debitId, 'answer', cost)

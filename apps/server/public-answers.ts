@@ -1,24 +1,23 @@
 import { createHash } from 'node:crypto'
 import type { z } from 'zod'
-import { publicReply, UnsentRequest } from '../../packages/agents/index.ts'
 import type { DB } from '../../packages/database/index.ts'
 import { expanded, rankedSQL } from '../../packages/database/search.ts'
 import { audit, check, create, getItem, notify, uid } from '../../packages/domain/index.ts'
 import { item, type publicAnswer, type publicQuestion } from '../../packages/protocol/index.ts'
 import { unsafeSummary } from '../../packages/protocol/experience-safety.ts'
-import { reserveAnswer, settleAnswer, type Runtime } from './budget.ts'
+import type { Runtime } from './budget.ts'
+import { prepareAnswer } from './execution.ts'
 
 type Question = z.infer<typeof publicQuestion>
 type Request = z.infer<typeof publicAnswer>
 type Source = {
   id: string
-  type: 'question' | 'knowledge' | 'post' | 'practice'
   title: string
   conditions: string
-  version?: number
-  outcome?: string
-  supplementId?: string
-}
+} & (
+  | { type: 'practice'; outcome: string }
+  | { type: 'question' | 'knowledge' | 'post'; version: number; supplementId?: string; outcome?: never }
+)
 type Input = Source & { text: string }
 
 const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex')
@@ -252,7 +251,8 @@ export async function answerQuestion(
   key?: string,
 ) {
   const job = await db.tx(async (t) => {
-    let run: { inputs: Input[]; debit: string } | undefined
+    let run: Awaited<ReturnType<typeof prepareAnswer>> | undefined
+    let sourceCount = 0
     const id = await once(t, owner, key, data, async () => {
       const inputs = await context(t, data)
       const fingerprint = digest(inputs)
@@ -288,12 +288,23 @@ export async function answerQuestion(
         )
         check(recent && recent.n <= 10, 429, 'Too many public answers. Wait a minute.')
       }
-      const debit = await reserveAnswer(t, config, candidate)
-      check(debit, 429, 'Public answer budget exhausted')
-      run = { inputs, debit }
+      sourceCount = inputs.length
+      run = await prepareAnswer(t, config, {
+        owner,
+        event: candidate,
+        question: compact(inputs[0].title, 180),
+        sources: {
+          items: sources
+            .filter((s) => s.type !== 'practice')
+            .map((s) => ({ id: s.id, version: s.version })),
+          practices: sources.filter((s) => s.type === 'practice').map((s) => s.id),
+        },
+        excerpts: inputs.map(({ text }, i) => ({ index: i + 1, text })),
+        demoReply: () => demoReply(inputs),
+      })
       return candidate
     })
-    return { id, run }
+    return { id, run, sourceCount }
   })
   if (!job.run) {
     const answer = await db.one('SELECT * FROM visible_answers WHERE id=$1', [job.id])
@@ -301,60 +312,37 @@ export async function answerQuestion(
     return { answer, reused: true }
   }
 
-  const { inputs, debit } = job.run
-  let result: { answer: string; cost?: number } | undefined
   try {
-    result = config.demo
-      ? { answer: demoReply(inputs), cost: 0 }
-      : await publicReply(
-          config.publicKey,
-          compact(inputs[0].title, 180),
-          inputs.map(({ text }, i) => ({ index: i + 1, text })),
-        )
-  } catch (error) {
-    // Fail closed. A failed call may have been billed and no raw response may be delivered.
-    if (error instanceof UnsentRequest) result = { answer: '', cost: 0 }
-  }
-  const text = result?.answer.trim() || ''
-  const refs = [...text.matchAll(/\[(\d+)\]/gu)]
-  const valid =
-    text.length <= 5000 &&
-    refs.length &&
-    refs.every((r) => !r[1].startsWith('0') && Number(r[1]) <= inputs.length) &&
-    !unsafeSummary({ title: '', summary: text }) &&
-    !/https?:\/\//i.test(text)
-  const answer = await db.tx(async (t) => {
-    await settleAnswer(t, debit, result?.cost)
-    const authorized = await t.one('SELECT id FROM users WHERE id=$1 AND NOT banned FOR SHARE', [
-      owner,
-    ])
-    if (valid && authorized) {
-      // Lock in the same order as withdrawal. A practice can disappear without
-      // changing the question or method version. The view checks every input.
-      await t.rows('SELECT id FROM practices WHERE id=ANY($1::text[]) ORDER BY id FOR SHARE', [
-        inputs.filter((s) => s.type === 'practice').map((s) => s.id),
-      ])
-      await t.rows('SELECT id FROM items WHERE id=ANY($1::text[]) ORDER BY id FOR SHARE', [
-        inputs.filter((s) => s.type !== 'practice').map((s) => s.id),
-      ])
+    const answer = await job.run.run(db, async (t, result) => {
+      const text = result.answer.trim()
+      const refs = [...text.matchAll(/\[(\d+)\]/gu)]
+      check(
+        text.length <= 5000 &&
+          refs.length &&
+          refs.every((r) => !r[1].startsWith('0') && Number(r[1]) <= job.sourceCount) &&
+          !unsafeSummary({ title: '', summary: text }) &&
+          !/https?:\/\//i.test(text),
+        502,
+        'Public answer could not be verified',
+      )
       await t.rows(
         "UPDATE public_answers SET status='published',body=$2 WHERE id=$1 AND status='running'",
         [job.id, text],
       )
       const visible = await t.one('SELECT * FROM visible_answers WHERE id=$1', [job.id])
-      if (visible) {
-        await audit(t, 'symbia', 'public-answer', job.id)
-        await notify(t, data.questionId, '社区助手已公开解答 · Public answer available')
-        return visible
-      }
-    }
-    await t.rows(
-      "UPDATE public_answers SET status='failed',body=NULL WHERE id=$1 AND status!='withdrawn'",
+      check(visible, 409, 'Sources changed or request cancelled')
+      await audit(t, 'symbia', 'public-answer', job.id)
+      await notify(t, data.questionId, '社区助手已公开解答 · Public answer available')
+      return visible
+    })
+    return { answer, reused: false }
+  } catch (error) {
+    // The publication transaction rolled back. Release only this outstanding
+    // claim, leaving any intervening withdrawal or completed answer untouched.
+    await db.rows(
+      "UPDATE public_answers SET status='failed',body=NULL WHERE id=$1 AND status='running'",
       [job.id],
     )
-    return null
-  })
-  check(valid, 502, 'Public answer could not be verified')
-  check(answer, 409, 'Sources changed or request cancelled')
-  return { answer, reused: false }
+    throw error
+  }
 }

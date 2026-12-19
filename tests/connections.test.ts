@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import type { Store } from '../packages/database/index.ts'
 import { closeTestApps, openTestStore } from './store.ts'
@@ -6,38 +6,21 @@ import { buildApp } from '../apps/server/server.ts'
 import { scheduler } from '../apps/server/queue.ts'
 import { allowedProviders, openRouter } from '../packages/agents/providers.ts'
 import { publicReply } from '../packages/agents/index.ts'
-import {
-  answersReady,
-  reserveAnswer,
-  reserveOfficial,
-  settleAnswer,
-  spent,
-} from '../apps/server/budget.ts'
+import { answersReady, reserveOfficial, settle, spent } from '../apps/server/budget.ts'
 
-const compatible = {
-  id: 'example',
-  name: 'Test endpoint',
-  endpoint: 'https://api.example.org/v1/chat/completions',
-  models: ['example-small'],
-  maxCost: 0.02,
-}
-const config = {
-  origin: 'https://community.example',
-  demo: false,
-  publicKey: 'public-only',
-  budget: 0,
-  githubId: '',
-  githubSecret: '',
-  adminGithubId: '',
-  encryptionKey: randomBytes(32).toString('base64'),
-  modelProviders: [compatible],
-}
-const key = 'fixture-personal-key'
-const connection = { name: 'Test connection', provider: compatible.id, key, monthlyLimit: 0.02 }
-const message = 'Compare results for my confidential project'
+import {
+  browserSession,
+  compatible,
+  config,
+  connection,
+  key,
+  message,
+  pauseProvider,
+  reply,
+} from './model-fixture.ts'
 let db: Store
 let server: Awaited<ReturnType<typeof buildApp>>
-let address = 1
+const browser = () => browserSession(db, server)
 
 beforeAll(async () => {
   db = await openTestStore()
@@ -46,51 +29,6 @@ beforeAll(async () => {
 })
 afterAll(() => closeTestApps(db, server?.app))
 afterEach(() => vi.unstubAllGlobals())
-
-async function browser() {
-  const owner = 'gh-' + ++address
-  const remoteAddress = '192.0.2.' + address
-  const secret = randomUUID()
-  const cookies = { '__Host-symbia_sid': secret }
-  await db.rows('INSERT INTO users(id,name) VALUES($1,$1)', [owner])
-  await db.rows(
-    "INSERT INTO auth_sessions(digest,owner_id,expires_at) VALUES($1,$2,now()+interval '1 day')",
-    [createHash('sha256').update(secret).digest('base64url'), owner],
-  )
-  async function request(
-    path: string,
-    payload?: object,
-    status = 200,
-    headers: Record<string, string> = {},
-  ) {
-    const result = await server.app.inject({
-      url: '/api/v1' + path,
-      method: payload ? 'POST' : 'GET',
-      payload,
-      cookies,
-      headers,
-      remoteAddress,
-    })
-    expect(result.statusCode, result.body).toBe(status)
-    return result.json()
-  }
-  return { owner, cookies, request }
-}
-
-function reply(cost?: number, answer = 'Check a second case.') {
-  return Response.json({
-    choices: [{ message: { content: JSON.stringify({ answer, draft: '', needsReview: true }) } }],
-    usage: { cost },
-  })
-}
-
-function pauseProvider() {
-  let resolve!: (result: Response) => void
-  const promise = new Promise<Response>((done) => {
-    resolve = done
-  })
-  return { promise, resolve }
-}
 
 it('allows only configured HTTPS providers and bounds the public answer adapter', async () => {
   for (const endpoint of [
@@ -256,18 +194,20 @@ it('accounts for legacy rows and serializes both official purposes under the sam
   expect(await spent(db)).toBe(0.01)
   expect(await answersReady(db, paid)).toBe(true)
   const attempts = await Promise.all(
-    ['a', 'b'].map((event) => db.tx((t) => reserveAnswer(t, paid, event))),
+    ['a', 'b'].map((event) => db.tx((t) => reserveOfficial(t, paid, event, 'answer'))),
   )
   const accepted = attempts.filter(Boolean)
   expect(accepted).toHaveLength(1)
-  await settleAnswer(db, accepted[0]!, undefined)
-  await settleAnswer(db, accepted[0]!, 0)
+  await settle(db, accepted[0]!, 'answer', undefined)
+  await settle(db, accepted[0]!, 'answer', 0)
   expect(await spent(db, 'answer')).toBe(0.01)
   expect(await answersReady(db, paid)).toBe(false)
   expect(await db.tx((t) => reserveOfficial(t, paid, 'review', 'maintenance'))).toBeTruthy()
   expect(await spent(db)).toBe(0.03)
   expect(await answersReady(db, { ...paid, answerBudget: 1 })).toBe(false)
-  expect(await db.tx((t) => reserveAnswer(t, { ...paid, answerBudget: 1 }, 'third'))).toBeNull()
+  expect(
+    await db.tx((t) => reserveOfficial(t, { ...paid, answerBudget: 1 }, 'third', 'answer')),
+  ).toBeNull()
   expect(await db.tx((t) => reserveOfficial(t, paid, 'another-review', 'maintenance'))).toBeNull()
 })
 

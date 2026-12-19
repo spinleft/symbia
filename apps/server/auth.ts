@@ -36,7 +36,6 @@ interface TokenInfo {
 export interface Auth {
   resolve(req: FastifyRequest, reply: FastifyReply, autoDemo?: boolean): Promise<Identity | null>
   connections: ReturnType<typeof modelConnections>
-  key(userId: string): Promise<string | null>
   tokens(userId: string): Promise<TokenInfo[]>
 }
 
@@ -350,9 +349,6 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
         'SELECT id,name,scopes FROM auth_tokens WHERE owner_id=$1 ORDER BY name,id',
         [userId],
       )
-    },
-    async key(userId) {
-      return (await connections.load(db, userId, 'openrouter'))?.key ?? null
     },
   }
 }

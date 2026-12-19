@@ -130,6 +130,22 @@ export const outcome = z
     automatic: z.boolean().default(false),
   })
   .strict()
+export const personalQuestion = z.strictObject({
+  connectionId: id.optional(),
+  itemId: id.optional(),
+  answerId: id.optional(),
+  useExperiences: z.boolean().default(false),
+  temporary: z.boolean().default(false),
+  message: z.string().trim().min(1).max(6000),
+  model: id.optional(),
+  history: z
+    .array(z.strictObject({ role: z.enum(['user', 'assistant']), content: z.string().max(6000) }))
+    .max(20)
+    .optional(),
+  taskId: id.optional(),
+})
+export type PersonalQuestion = z.infer<typeof personalQuestion>
+
 export const endpoints: Record<string, z.ZodObject<any>> = {
   '/attempts': attemptStart,
   '/attempts/search': attemptSearch,
@@ -167,20 +183,7 @@ export const endpoints: Record<string, z.ZodObject<any>> = {
   '/tasks/:id/release': z.object({}).strict(),
   '/tasks/:id/submit': z.object({ result: body, challenge: z.boolean().default(false), source }),
   '/tasks/:id/review': z.object({ accept: z.boolean() }),
-  '/ask': z.strictObject({
-    connectionId: id.optional(),
-    itemId: id.optional(),
-    answerId: id.optional(),
-    useExperiences: z.boolean().default(false),
-    temporary: z.boolean().default(false),
-    message: z.string().trim().min(1).max(6000),
-    model: id.optional(),
-    history: z
-      .array(z.strictObject({ role: z.enum(['user', 'assistant']), content: z.string().max(6000) }))
-      .max(20)
-      .optional(),
-    taskId: id.optional(),
-  }),
+  '/ask': personalQuestion,
   '/admin': z.object({
     action: z.enum(['ban', 'unban', 'resolve', 'promote', 'disable', 'enable']),
     target: id,
@@ -233,7 +236,16 @@ export function openapi() {
       },
     }
   }
-  for (const p of ['/state', '/boards', '/search', '/items', '/items/:id', '/tasks', '/admin'])
+  for (const p of [
+    '/state',
+    '/boards',
+    '/search',
+    '/items',
+    '/items/:id',
+    '/tasks',
+    '/model-runs',
+    '/admin',
+  ])
     add('get', p)
   for (const [p, s] of Object.entries(endpoints)) add('post', p, s)
   add('get', '/experiences/mode')
