@@ -34,8 +34,15 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - name: Build and start the experience-only plugin before the web build
+        run: |
+          npm run plugin
+          node tests/plugin-smoke.mjs
       - run: npm run build
-      - run: npm test
+      - name: Test with isolated in-memory PGlite stores
+        run: npm test
+      - name: Test with isolated PostgreSQL schemas
+        run: npm test
         env:
           TEST_DATABASE_URL: postgresql://symbia:temporary-ci-db@localhost:5432/symbia_test
       - run: npx playwright install --with-deps chromium
@@ -47,3 +54,21 @@ jobs:
           docker compose up --build --wait --wait-timeout 180
           curl -fsS http://localhost:3000/healthz
           curl -fsS http://localhost:3000/api/v1/boards > /dev/null
+          docker compose exec -T --user postgres db sh -eu <<'SH'
+          export PGUSER="$POSTGRES_USER"
+          snapshot() {
+            psql -XAt -v ON_ERROR_STOP=1 -d "$1" -c '
+              SELECT version, name, checksum FROM schema_migrations ORDER BY version;
+              SELECT id, version, status FROM items ORDER BY id;
+              SELECT item, version, status FROM revisions ORDER BY item, version;
+            '
+          }
+          original="$(snapshot symbia)"
+          test -n "$original"
+          pg_dump --format=custom --no-owner --no-privileges -d symbia -f /tmp/symbia.dump
+          createdb symbia_restore_test
+          pg_restore --no-owner --no-privileges --single-transaction --exit-on-error \
+            -d symbia_restore_test /tmp/symbia.dump
+          restored="$(snapshot symbia_restore_test)"
+          test "$restored" = "$original"
+          SH

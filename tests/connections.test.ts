@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
-import { openStore, type Store } from '../packages/database/index.ts'
+import type { Store } from '../packages/database/index.ts'
+import { closeTestApps, openTestStore } from './store.ts'
 import { buildApp } from '../apps/server/server.ts'
 import { scheduler } from '../apps/server/queue.ts'
 import { allowedProviders, openRouter } from '../packages/agents/providers.ts'
@@ -39,11 +40,11 @@ let server: Awaited<ReturnType<typeof buildApp>>
 let address = 1
 
 beforeAll(async () => {
-  db = await openStore()
+  db = await openTestStore()
   server = await buildApp(db, config)
   await server.jobs.drain()
 })
-afterAll(async () => server?.app.close())
+afterAll(() => closeTestApps(db, server?.app))
 afterEach(() => vi.unstubAllGlobals())
 
 async function browser() {

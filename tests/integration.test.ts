@@ -2,7 +2,8 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, it, expect, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { openStore, type Store } from '../packages/database/index.ts'
+import type { Store } from '../packages/database/index.ts'
+import { closeTestApps, openTestStore } from './store.ts'
 import { buildApp } from '../apps/server/server.ts'
 import { createSymbiaMcp } from '../apps/mcp/index.ts'
 import { scheduler } from '../apps/server/queue.ts'
@@ -33,10 +34,7 @@ const login = async (userId: string) => {
   return r.headers['set-cookie']!.toString().split(';')[0]
 }
 beforeAll(async () => {
-  const database = process.env.TEST_DATABASE_URL
-  if (database && !new URL(database).pathname.endsWith('_test'))
-    throw Error('Use a dedicated *_test database')
-  db = await openStore({ url: database })
+  db = await openTestStore()
   server = await buildApp(db, {
     origin: 'http://localhost:3000',
     demo: true,
@@ -52,9 +50,7 @@ beforeAll(async () => {
   bob = await login('bob')
   carol = await login('carol')
 })
-afterAll(async () => {
-  await server?.app.close()
-})
+afterAll(() => closeTestApps(db, server?.app))
 
 it('preserves a cross-board record through agent extraction, MCP review and correction', async () => {
   const content = {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { openStore, type Store } from '../packages/database/index.ts'
+import type { Store } from '../packages/database/index.ts'
+import { closeTestApps, openTestStore } from './store.ts'
 import { buildApp } from '../apps/server/server.ts'
 import { answerQuestion } from '../apps/server/public-answers.ts'
 import { spent } from '../apps/server/budget.ts'
@@ -13,7 +14,7 @@ let alice: string, bob: string, url: string
 const night = { questionId: 'q-night', version: 1, confirmed: true } as const
 const paid = { demo: false, budget: 1, answerBudget: 0.5, publicKey: 'fixture-only' }
 beforeEach(async () => {
-  db = await openStore()
+  db = await openTestStore()
   server = await buildApp(db, {
     ...paid,
     demo: true,
@@ -35,7 +36,7 @@ beforeEach(async () => {
   alice = await login('alice')
   bob = await login('bob')
 })
-afterEach(async () => server?.app.close())
+afterEach(() => closeTestApps(db, server?.app))
 afterEach(() => vi.unstubAllGlobals())
 
 async function request(path: string, cookie = '', body?: object, status = 200, key = '') {

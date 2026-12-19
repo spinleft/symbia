@@ -1,3 +1,4 @@
+// Frozen part of migration 001. Append changes as new migrations.
 // The legacy fingerprint is deliberately restricted to unversioned reports.
 // New trials have distinct public IDs, even for matching text on one version.
 export const attemptDDL = `

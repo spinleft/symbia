@@ -100,32 +100,6 @@ async function routerGrant(code: string, verifier: string) {
   )
 }
 
-const tables = [
-  `CREATE TABLE IF NOT EXISTS auth_sessions (
-    digest text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    expires_at timestamptz NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS auth_pending (
-    state_hash text PRIMARY KEY, browser_hash text NOT NULL, provider text NOT NULL,
-    verifier text NOT NULL, session_hash text NOT NULL, expires_at timestamptz NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS auth_tokens (
-    id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    digest text UNIQUE NOT NULL, name text NOT NULL, scopes text[] NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS auth_router (
-    owner_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, encrypted text NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS auth_connections (
-    id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name text NOT NULL, provider text NOT NULL, encrypted text NOT NULL, monthly_limit numeric(14,8) NOT NULL
-  )`,
-  'CREATE INDEX IF NOT EXISTS auth_connection_owner ON auth_connections(owner_id)',
-  'CREATE INDEX IF NOT EXISTS auth_session_expiry ON auth_sessions(expires_at)',
-  'CREATE INDEX IF NOT EXISTS auth_pending_expiry ON auth_pending(expires_at)',
-  'CREATE INDEX IF NOT EXISTS auth_tokens_owner ON auth_tokens(owner_id)',
-]
-
 export async function installAuth(app: FastifyInstance, db: DB, config: AuthConfig): Promise<Auth> {
   const origin = new URL(config.origin).origin
   const secure = origin.startsWith('https:')
@@ -136,7 +110,6 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
   if (config.demo && process.env.NODE_ENV === 'production') {
     throw new Error('Demo authentication disabled in production')
   }
-  for (const sql of tables) await db.rows(sql)
   const connections = modelConnections(db, master, config.demo, config.modelProviders)
 
   const cookie = { path: '/', httpOnly: true, sameSite: 'lax' as const, secure }

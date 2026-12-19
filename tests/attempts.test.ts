@@ -2,7 +2,8 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { PGlite } from '@electric-sql/pglite'
-import { openStore, type Store } from '../packages/database/index.ts'
+import type { Store } from '../packages/database/index.ts'
+import { closeTestApps, openTestStore } from './store.ts'
 import { attemptDDL } from '../packages/database/attempts.ts'
 import { ddl } from '../packages/database/schema.ts'
 import { buildApp } from '../apps/server/server.ts'
@@ -11,7 +12,7 @@ import { createSymbiaMcp } from '../apps/mcp/index.ts'
 let server: Awaited<ReturnType<typeof buildApp>>, db: Store
 let alice: string, bob: string
 beforeAll(async () => {
-  db = await openStore()
+  db = await openTestStore()
   server = await buildApp(db, {
     demo: true,
     origin: 'http://localhost:3000',
@@ -33,7 +34,7 @@ beforeAll(async () => {
   alice = await login('alice')
   bob = await login('bob')
 })
-afterAll(async () => server?.app.close())
+afterAll(() => closeTestApps(db, server?.app))
 
 async function request(
   path: string,

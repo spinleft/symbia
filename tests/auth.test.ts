@@ -3,7 +3,8 @@ import cookie from '@fastify/cookie'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { installAuth, type Auth, type AuthConfig } from '../apps/server/auth.ts'
-import { openStore, type Store } from '../packages/database/index.ts'
+import type { Store } from '../packages/database/index.ts'
+import { closeTestApps, openTestStore } from './store.ts'
 import { analyze, ask, isSensitive, models } from '../packages/agents/index.ts'
 
 const config: AuthConfig = {
@@ -30,7 +31,7 @@ async function app(demo: boolean) {
 }
 
 beforeAll(async () => {
-  database = await openStore()
+  database = await openTestStore()
   await database.rows(
     "INSERT INTO users(id,name) VALUES('alice','Alice'),('bob','Bob'),('carol','Carol')",
   )
@@ -40,11 +41,7 @@ beforeAll(async () => {
   demo = (await app(true)).api
 }, 60_000)
 afterEach(() => vi.unstubAllGlobals())
-afterAll(async () => {
-  await demo?.close()
-  await server?.close()
-  await database?.close()
-})
+afterAll(() => closeTestApps(database, demo, server))
 
 function cookieValue(response: { cookies: { name: string; value: string }[] }, name: string) {
   return response.cookies.find((c) => c.name.endsWith('_' + name))!.value
