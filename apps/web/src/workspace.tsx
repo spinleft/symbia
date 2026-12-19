@@ -20,6 +20,7 @@ import {
 import { useStore, useResource, type Item, type Reply, type Task } from './store'
 import { ExperienceSettings } from './experiences'
 import { ConnectionSettings } from './connections'
+import { PersonalRuns, PublicRuns, type ModelRun } from './model-runs'
 import { StartAttemptButton } from './attempts'
 import {
   Auth,
@@ -780,6 +781,7 @@ export function Preferences() {
                 </a>
               </small>
             )}
+            <PersonalRuns key={s.user?.id} />
             <Consent />
           </section>
           <section className="panel stack">
@@ -881,6 +883,7 @@ export function Preferences() {
 }
 
 type Overview = {
+  runs: ModelRun[]
   reports: { id: string; itemId: string; reason: string; status: string }[]
   audit: { action: string; target: string; createdAt: string; actor: string }[]
   budget: number
@@ -969,6 +972,7 @@ export function Admin() {
                 </button>
               </div>
             ))}
+            <PublicRuns runs={data.runs} />
           </>
         )}
         {tab === 1 &&

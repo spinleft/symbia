@@ -62,9 +62,10 @@ test('mobile, language and theme', async ({ page }) => {
   ]) {
     await page.goto(path)
     await expect(page.locator('main:not(.splash) h1').first()).toBeVisible()
-    expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(
-      390,
-    )
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+      path,
+    ).toBeLessThanOrEqual(390)
   }
 })
 test('private library, review, temporary chat and opt-out', async ({ page }) => {
@@ -208,4 +209,66 @@ test('drafting a post uses only reviewed prose and keeps structured fields out o
   await expect(page.getByRole('heading', { name: '给大家的观察手记' })).toBeVisible()
   await page.goto('/experiences')
   await expect(page.getByText('一段尚未整理的文字')).toHaveCount(2)
+})
+
+test('model history opens on demand and separates personal calls from public spending', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const post = async (path: string, data: object) => {
+    const response = await page.request.post('/api/v1' + path, { data })
+    expect(response.ok(), path).toBeTruthy()
+  }
+  await post('/auth/demo', { userId: 'bob' })
+  const message = '仅作个人对话的测试标记'
+  await post('/ask', { message, temporary: true })
+  await post('/public-answers', { questionId: 'q-art', version: 1, confirmed: true })
+
+  let reads = 0
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/v1/model-runs')) reads++
+  })
+  await page.goto('/settings')
+  const personal = page.getByRole('region', { name: '最近模型调用' })
+  const toggle = personal.getByRole('button', { name: '最近模型调用' })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(reads).toBe(0)
+  await toggle.click()
+  const latest = personal.locator('li').first()
+  await expect(latest).toContainText('个人问答')
+  await expect(latest).toContainText('本地演示')
+  await expect(latest).toContainText('成功')
+  await expect(latest).toContainText('已结算 $0.00')
+  await expect(personal).not.toContainText(/公开解答|公共维护|仅作个人对话的测试标记/)
+  expect(reads).toBe(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+
+  const english = page.locator('main').getByRole('switch', { name: 'English', exact: true })
+  await english.check()
+  const translated = page.getByRole('region', { name: 'Recent model calls' })
+  await expect(translated).toContainText('Personal chat')
+  await expect(translated).toContainText('Settled $0.00')
+  await english.uncheck()
+
+  const refresh = personal.getByRole('button', { name: '刷新调用记录' })
+  await page.route(
+    '**/api/v1/model-runs',
+    (route) => route.fulfill({ status: 503, json: { error: 'hidden diagnostic' } }),
+    { times: 1 },
+  )
+  await refresh.click()
+  await expect(personal.getByRole('alert')).toContainText('暂时无法读取记录')
+  await expect(personal).not.toContainText('hidden diagnostic')
+  await refresh.click()
+  await expect(latest).toContainText('个人问答')
+  expect(reads).toBe(3)
+
+  await page.locator('main').getByRole('button', { name: 'alice', exact: true }).click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(personal.locator('li')).toHaveCount(0)
+  await page.goto('/admin')
+  const official = page.getByRole('region', { name: '最近公共模型调用' })
+  await expect(official).toContainText('公开解答')
+  await expect(official).not.toContainText(/个人问答|志愿任务草稿|仅作个人对话的测试标记/)
+  expect(reads).toBe(3)
 })

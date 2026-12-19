@@ -18,7 +18,7 @@ export type ModelState = {
   }[]
 }
 
-const usd = new Intl.NumberFormat('en-US', {
+export const usd = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
   maximumFractionDigits: 8,
