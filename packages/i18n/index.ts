@@ -5,7 +5,7 @@ export function translator(lang: Lang): Translate {
 }
 
 const labels: Record<string, [string, string]> = {
-  post: ['讨论', 'Discussion'],
+  post: ['帖子', 'Post'],
   question: ['问题', 'Question'],
   knowledge: ['知识', 'Knowledge'],
   observation: ['观察', 'Observation'],
@@ -41,6 +41,11 @@ const labels: Record<string, [string, string]> = {
   read: ['只读', 'Read'],
   write: ['贡献', 'Contribute'],
   tasks: ['任务', 'Tasks'],
+  'experience:read': ['读取私密经验', 'Read private experiences'],
+  'experience:write': ['写入私密经验', 'Save private experiences'],
+  'attempt:read': ['读取个人尝试', 'Read private attempts'],
+  'attempt:write': ['记录个人尝试', 'Record private attempts'],
+  unverified: ['待验证', 'Unverified'],
   ready: ['就绪', 'Ready'],
   queued: ['已排队', 'Queued'],
   paused: ['已暂停', 'Paused'],

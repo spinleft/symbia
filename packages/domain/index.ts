@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { terms, type DB } from '../database/index.ts'
 import type { Contribution } from '../protocol/index.ts'
+import { practicesFor, reportSummary } from './practices.ts'
 
 export const uid = () => randomUUID()
 export class Problem extends Error {
@@ -15,8 +16,12 @@ export function check(value: unknown, status = 400, message = 'Invalid request')
   if (!value) throw new Problem(status, message)
 }
 
-const projection = `SELECT i.id,i.title,i.type,i.body,i.status,i.kind,i.author,i.agent,i.conditions,i.source_id AS "sourceId",
- i.tags,i.version,i.created_at AS "createdAt",i.updated_at AS "updatedAt",
+const projection = `SELECT i.id,i.title,i.type,i.body,i.status,CASE WHEN i.type='knowledge' THEN i.kind ELSE i.type END AS kind,i.author,i.agent,i.conditions,i.source_id AS "sourceId",
+ i.tags,i.version,i.invite,i.analyze_post AS analyze,i.created_at AS "createdAt",i.updated_at AS "updatedAt",
+ COALESCE((SELECT json_agg(json_build_object('id',im.id,'caption',im.caption) ORDER BY im.position)
+    FROM item_images im WHERE im.item=i.id),'[]'::json) AS images,
+ ${reportSummary},
+ (SELECT count(*)::int FROM marks WHERE target=i.id AND kind='like') AS likes,
  ARRAY(SELECT board FROM placements WHERE item=i.id ORDER BY board) AS boards,
  (SELECT count(*)::int FROM comments WHERE item=i.id) AS comments,
  (SELECT count(*)::int FROM marks WHERE target=i.id AND kind='bookmark') AS bookmarks,
@@ -42,11 +47,13 @@ export async function getItem(db: DB, id: string, lock = false) {
 export async function detail(db: DB, id: string) {
   const item = await getItem(db, id)
   const comments = await db.rows(
-    'SELECT id,body,author,agent,board_id AS "boardId",created_at AS "createdAt" FROM comments WHERE item=$1 ORDER BY created_at',
+    'SELECT id,body,author,agent,parent,board_id AS "boardId",created_at AS "createdAt" FROM comments WHERE item=$1 ORDER BY created_at,id',
     [id],
   )
   const evidence = await db.rows(
-    'SELECT id,author,source,outcome,body,created_at AS "createdAt" FROM evidence WHERE item=$1 ORDER BY created_at DESC',
+    `SELECT id,author,source,outcome,body,created_at AS "createdAt",
+       used_version AS "usedVersion",linked_version AS "linkedVersion"
+     FROM evidence WHERE item=$1 ORDER BY created_at DESC`,
     [id],
   )
   const revisions = await db.rows(
@@ -60,17 +67,29 @@ export async function detail(db: DB, id: string) {
     [id, item.sourceId, item.tags, item.boards],
   )
   const source = item.sourceId ? ((await getItems(db, [item.sourceId]))[0] ?? null) : null
-  return { item, comments, evidence, revisions, related, source }
+  const practices = await practicesFor(db, id)
+  return { item, comments, evidence, practices, revisions, related, source }
 }
 export async function audit(db: DB, actor: string, action: string, target: string) {
   await db.rows('INSERT INTO audit(actor,action,target) VALUES($1,$2,$3)', [actor, action, target])
 }
-export async function notify(db: DB, id: string, text: string) {
+export async function notify(
+  db: DB,
+  id: string,
+  text: string,
+  actor?: string,
+  replyTo?: string,
+  comment?: string,
+) {
   await db.rows(
-    `INSERT INTO notices(id,owner,item,message)
- SELECT gen_random_uuid()::text,owner,$1,$2 FROM (SELECT DISTINCT owner FROM marks WHERE kind='subscribe' AND
- (target=$1 OR target=(SELECT source_id FROM items WHERE id=$1) OR target IN (SELECT id FROM items WHERE source_id=$1))) users`,
-    [id, text],
+    `INSERT INTO notices(id,owner,item,message,comment_id)
+ SELECT gen_random_uuid()::text,owner,$1,$2,$5 FROM (
+   SELECT owner FROM marks WHERE kind='subscribe' AND
+   (target=$1 OR target=(SELECT source_id FROM items WHERE id=$1) OR target IN (SELECT id FROM items WHERE source_id=$1))
+   UNION SELECT author FROM items WHERE id=$1 AND $3::text IS NOT NULL
+   UNION SELECT author FROM comments WHERE id=$4 AND item=$1
+ ) recipients WHERE owner IS DISTINCT FROM $3::text`,
+    [id, text, actor ?? null, replyTo ?? null, comment ?? null],
   )
 }
 export async function emit(db: DB, id: string, kind: string, eventId: string = uid(), queue = true) {
@@ -125,8 +144,19 @@ export async function create(
   agent: string | null = null,
   enqueue = true,
   forcedId?: string,
+  requireNewQuestion = false,
 ) {
   check(c.type === 'question' || c.body, 400, 'Content is required')
+  check(
+    c.type === 'post' || (!c.invite && !c.analyze && !c.images.length),
+    400,
+    'Only posts take images and invitations',
+  )
+  check(
+    c.type !== 'question' || !c.practiceIds.length,
+    400,
+    'Link a shared record to an existing question instead',
+  )
   if (c.sourceId) await getItem(db, c.sourceId)
   if (c.type === 'question') {
     // A short lock serialises competing questions with similar (not identical) text.
@@ -136,6 +166,7 @@ export async function create(
     )
     const match = questions.find((q) => similar(q.title, c.title))
     if (match) {
+      check(!requireNewQuestion, 409, 'Similar question exists. Review the existing question first.')
       const demand = await db.one(
         'INSERT INTO demands(item,author,details) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING author',
         [match.id, author, c.body],
@@ -156,8 +187,8 @@ export async function create(
   const id = forcedId ?? uid()
   const status = c.type === 'knowledge' ? 'candidate' : c.type === 'question' ? 'open' : 'published'
   await db.rows(
-    `INSERT INTO items(id,type,title,body,author,agent,status,kind,conditions,source_id,tags)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    `INSERT INTO items(id,type,title,body,author,agent,status,kind,conditions,source_id,tags,invite,analyze_post)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
     [
       id,
       c.type,
@@ -166,18 +197,38 @@ export async function create(
       author,
       agent,
       status,
-      c.kind,
+      c.type === 'knowledge' ? c.kind : c.type,
       c.conditions,
       c.sourceId ?? null,
       [...new Set(c.tags)],
+      c.invite,
+      c.analyze,
     ],
   )
   await place(db, id, c.boards)
+  let contrary = false
+  for (const practice of [...new Set(c.practiceIds)].sort()) {
+    const shared = await db.one(
+      "SELECT id,entry->>'outcome' AS outcome FROM practices WHERE id=$1 AND NOT withdrawn FOR UPDATE",
+      [practice],
+    )
+    check(shared, 404, 'Public experience unavailable')
+    if (shared.outcome === 'failure') contrary = true
+    await db.rows('INSERT INTO practice_links(practice,item,version) VALUES($1,$2,1)', [practice, id])
+  }
+  if (c.type === 'post' && !agent)
+    await db.rows(
+      `INSERT INTO notices(id,owner,item,message) SELECT gen_random_uuid()::text,owner,$1,$2
+     FROM marks WHERE target=$3 AND kind='creator' AND owner<>$3`,
+      [id, '关注的作者发布了新帖 · New post from a creator you follow', author],
+    )
   if (c.type === 'question')
     await db.rows('INSERT INTO demands(item,author,details) VALUES($1,$2,$3)', [id, author, c.body])
   await snapshot(db, id, agent ?? author, '初次发布 / Published')
   await audit(db, agent ?? author, 'create:' + c.type, id)
-  await emit(db, id, c.type, 'created:' + id, enqueue)
+  await emit(db, id, c.type, 'created:' + id, enqueue && (c.type !== 'post' || c.analyze))
+  if (contrary && c.type === 'knowledge')
+    await reviewOutcome(db, await getItem(db, id), author, 'failure')
   if (c.sourceId) await notify(db, c.sourceId, '新增关联内容 · New related contribution')
   return getItem(db, id)
 }
@@ -209,9 +260,16 @@ export async function revise(
   )
   await snapshot(db, id, actor, change.reason)
   await audit(db, actor, 'review:' + change.status, id)
-  await emit(db, id, 'correction', uid(), queue && change.status !== 'withdrawn')
+  await emit(
+    db,
+    id,
+    'correction',
+    uid(),
+    queue && change.status !== 'withdrawn' && (prev.type !== 'post' || prev.analyze),
+  )
   await notify(db, id, '内容已修订 · Revision ' + (prev.version + 1))
   if (change.status === 'withdrawn') {
+    await db.rows('DELETE FROM item_images WHERE item=$1', [id])
     await db.rows(
       "UPDATE events SET status='cancelled' WHERE item=$1 AND status IN ('pending','running')",
       [id],
@@ -264,23 +322,61 @@ export function originKey(source: string | undefined, author: string) {
     return source.trim().normalize('NFKC').toLowerCase()
   }
 }
+// The caller locks the target item before validating the public review. The
+// user may have tried an older revision, but must see the current one as well.
+export async function checkTrialVersion(
+  db: DB,
+  current: { id: string; version: number },
+  usedVersion: number,
+  expectedVersion: number | undefined,
+) {
+  check(current.version === expectedVersion, 409, 'Content changed. Review the current revision.')
+  check(
+    await db.one(
+      "SELECT version FROM revisions WHERE item=$1 AND version=$2 AND status NOT IN ('draft','withdrawn')",
+      [current.id, usedVersion],
+    ),
+    400,
+    'Invalid trial revision',
+  )
+}
 export async function feedback(
   db: DB,
   author: string,
-  data: { itemId: string; source?: string; outcome: string; body: string },
+  data: {
+    itemId: string
+    source?: string
+    outcome: string
+    body: string
+    usedVersion?: number
+    expectedVersion?: number
+  },
 ) {
   const current = await getItem(db, data.itemId, true)
+  if (data.usedVersion) await checkTrialVersion(db, current, data.usedVersion, data.expectedVersion)
   const source = originKey(data.source, author)
+  check(!data.source || !/^self:/i.test(source), 400, 'Reserved source')
   const id = uid()
   const inserted = await db.one(
-    `INSERT INTO evidence(id,item,author,source,outcome,body)
- VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id`,
-    [id, current.id, author, source, data.outcome, data.body],
+    `INSERT INTO evidence(id,item,author,source,outcome,body,used_version,linked_version)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id`,
+    [id, current.id, author, source, data.outcome, data.body, data.usedVersion ?? null, current.version],
   )
   if (!inserted) return { ok: true, duplicate: true }
-  await emit(db, current.id, 'evidence', id)
-  if (data.outcome === 'challenge' || data.outcome === 'failure') {
-    if (current.status !== 'disputed' && current.type === 'knowledge')
+  await emit(db, current.id, 'evidence', id, current.type !== 'post' || current.analyze)
+  await reviewOutcome(db, current, author, data.outcome, data.usedVersion)
+  await audit(db, author, 'outcome:' + data.outcome, current.id)
+  return { ok: true, id }
+}
+export async function reviewOutcome(
+  db: DB,
+  current: { id: string; status: string; type: string; version: number },
+  author: string,
+  outcome: string,
+  usedVersion = current.version,
+) {
+  if (outcome === 'challenge' || outcome === 'failure') {
+    if (usedVersion === current.version && current.status !== 'disputed' && current.type === 'knowledge')
       await revise(
         db,
         current.id,
@@ -288,11 +384,9 @@ export async function feedback(
         { status: 'disputed', reason: '收到反例，等待复核 / Counterevidence received' },
         false,
       )
-    await offerTask(db, current.id, '复核反例并提出修订 · Reconcile counterevidence v' + current.version)
+    await offerTask(db, current.id, '复核反例并提出修订 · Reconcile counterevidence v' + usedVersion)
   }
-  await notify(db, current.id, '收到新的使用反馈 · New outcome')
-  await audit(db, author, 'outcome:' + data.outcome, current.id)
-  return { ok: true }
+  await notify(db, current.id, '收到新的使用反馈 · New outcome', author)
 }
 export const tasksSQL = `SELECT t.id,t.item AS "itemId",t.title,t.status,t.owner,
  CASE WHEN t.status='accepted' OR t.owner=$1 OR $2 THEN t.result END AS result,t.created_at AS "createdAt",

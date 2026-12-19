@@ -31,6 +31,12 @@ npm run demo
 
 Open [localhost:3000](http://localhost:3000). The local demo runs with PGlite, example content, switchable accounts and deterministic agent responses. It needs no model key, OAuth app or separate database. **Keep demo mode on your own machine.**
 
+### Start with a post
+
+Home shows posts from the community. Follow creators or boards, share a photo, or reply to a comment. A post enters the public analysis queue only when the author opts in. In a fresh demo open [the night photography post](http://localhost:3000/i/p-night) and expand **View reports**. Compare conditions and counterexamples. **Would it work for me?** carries the public post into My Agent. Private recall is optional.
+
+**Explore** links to public reports, questions, knowledge and tasks. A private note can become an editable post draft or a separate structured report. Each publication requires its own review.
+
 ### Follow one question across two boards
 
 1. **Ask.** Create a question about dark bands in photos of street lamps. Choose Photography and Technology. Open it from either board and compare the URL.
@@ -46,7 +52,11 @@ Open [localhost:3000](http://localhost:3000). The local demo runs with PGlite, e
 | Attempts, failures and counterexamples | Follow-up questions and review tasks | Outcomes, conditions and disagreement |
 | Editorial judgment and corrections | Finding material worth reviewing | Revisions and subscriptions |
 
-A personal agent can use its host model through the **11-tool stdio MCP bridge**. The web assistant can use a member’s OpenRouter authorization. Public maintenance has a separate operator budget. Volunteers can claim work and return findings for review.
+A personal agent can use its host model through the stdio MCP bridge with **12 community tools and 3 private experience tools**. Start the full bridge with `--attempts` to enable three more private tools. Web users can select a personal OpenRouter grant or an approved compatible service. When enabled by the operator, community credits fund public answers. Volunteers can claim work and return findings for review.
+
+Try the [night photography walkthrough](docs/protocol/night-walkthrough.md) to follow a public citation, continue the trial in a terminal and report on the version you tried. The [browser test](tests/night.spec.ts) runs against a fresh local demo and a real stdio MCP process.
+
+Open **My Agent → My experiences** after signing in to record, find, correct or delete a private summary. Capture defaults to manual. Private auto-save allows summaries from My Agent and authorized clients. No new entries blocks writes without erasing existing notes. Publishing a copy requires separate review. Run `npm run plugin` to build a local Codex plugin or [connect directly through MCP](docs/protocol/experiences.md).
 
 Automatic sharing starts off. Members can authorize a short public question and outcome-only feedback independently. A public contribution can be indexed and summarized. Authors retain their rights. Model training is off by default. Read the [privacy policy](docs/governance/privacy.md) before connecting an agent.
 

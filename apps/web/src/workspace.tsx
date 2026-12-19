@@ -18,6 +18,9 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import { useStore, useResource, type Item, type Reply, type Task } from './store'
+import { ExperienceSettings } from './experiences'
+import { ConnectionSettings } from './connections'
+import { StartAttemptButton } from './attempts'
 import {
   Auth,
   Login,
@@ -35,7 +38,9 @@ import {
 function Connect() {
   const { t, s, send } = useStore()
   if (!s.modelsEnabled)
-    return <p>{t('站点尚未启用个人模型授权。', 'Personal model authorization is not configured.')}</p>
+    return (
+      <p>{t('站点尚未启用个人模型授权。', 'Personal model authorization is not configured.')}</p>
+    )
   return (
     <div className="inset row between wrap">
       {s.demo ? (
@@ -45,7 +50,7 @@ function Connect() {
             'This demo uses local rules and no model credits.',
           )}
         </p>
-      ) : s.personalReady ? (
+      ) : s.connections.some((c) => c.id === 'openrouter' && c.ready) ? (
         <>
           <span>OpenRouter · {t('已连接', 'Connected')}</span>
           <button className="chip" onClick={() => send('/disconnect')}>
@@ -66,6 +71,13 @@ function Connect() {
 }
 function Consent() {
   const { s, t, send } = useStore()
+  if (s.experienceMode !== 'manual')
+    return (
+      <Link className="text-link" to="/experiences">
+        <Shield />
+        {t('当前模式已关闭自动公开', 'Automatic sharing is disabled in this mode')}
+      </Link>
+    )
   return (
     <div className="stack">
       <h3>
@@ -98,31 +110,104 @@ function Consent() {
     </div>
   )
 }
+// The selected connection is pinned for the whole conversation. Revocation must
+// never silently send the history to a different endpoint.
+function usePersonalModel() {
+  const { s, t } = useStore()
+  const choices = s.connections
+    .filter((c) => c.ready)
+    .flatMap((connection) =>
+      connection.models.map((model) => ({
+        id: JSON.stringify([connection.id, model]),
+        label: connection.name + ' · ' + model,
+        connectionId: connection.id,
+        model,
+      })),
+    )
+  const [selected, select] = useState('')
+  const current = selected ? choices.find((c) => c.id === selected) : choices[0]
+  const connection = s.connections.find((c) => c.id === current?.connectionId)
+  const provider = s.modelProviders.find((p) => p.id === connection?.provider)
+  return {
+    ready: !!current,
+    disclosure: provider && (
+      <small>
+        {t('使用个人额度，发送至', 'Personal credits · Sent to')} {provider.name} ·{' '}
+        {new URL(provider.endpoint).host}
+        {connection?.monthlyLimit != null && (
+          <>
+            {' '}
+            · {t('本月已用及预留', 'This month including reservations')} $
+            {Number(connection.spent.toFixed(8))} / ${connection.monthlyLimit}
+          </>
+        )}
+      </small>
+    ),
+    pin: () => current && select(current.id),
+    fields: current && { connectionId: current.connectionId, model: current.model },
+    picker: (disabled: boolean) => (
+      <select
+        aria-label={t('选择模型', 'Model')}
+        disabled={disabled}
+        value={current?.id ?? ''}
+        onChange={(e) => select(e.target.value)}
+      >
+        {!current && (
+          <option value="">{t('连接已失效，请重新选择', 'Connection unavailable')}</option>
+        )}
+        {choices.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+    ),
+  }
+}
+
 export function Agent() {
   const { s, t, send, name, notice } = useStore()
   const loc = useLocation()
-  const [model, setModel] = useState(s.models[0] || '')
+  const model = usePersonalModel()
   const [chat, setChat] = useState<(Reply & { question: string })[]>([])
   const [message, setMessage] = useState<string>(loc.state?.draft || '')
   const [waiting, setWaiting] = useState(false)
+  const [temporary, setTemporary] = useState(false)
+  const [focus, setFocus] = useState<string | undefined>(loc.state?.itemId)
+  const [recall, setRecall] = useState(false)
+  const noSharing = temporary || recall || !!focus
   const [draft, setDraft] = useState('')
   const [done, setDone] = useState('')
+  const [tested, setTested] = useState(false)
+  const [targetId, setTargetId] = useState('')
   const nav = useNavigate()
   const latest = chat.at(-1)
-  const ready = s.personalReady || s.demo
+  const target = latest?.sources.find((s) => s.id === targetId)
+  const ready = model.ready
   async function ask() {
-    if (waiting || !message.trim()) return
+    if (waiting || !message.trim() || !ready) return
+    model.pin()
     setWaiting(true)
     const history = chat.slice(-3).flatMap((x) => [
       { role: 'user', content: x.question },
       { role: 'assistant', content: x.answer.slice(0, 6000) },
     ])
-    const result = await send<Reply>('/ask', { message, model: model || undefined, history })
+    const result = await send<Reply>('/ask', {
+      message,
+      ...model.fields,
+      history,
+      temporary,
+      itemId: focus,
+      answerId: focus ? loc.state?.answerId : undefined,
+      useExperiences: recall,
+    })
     if (result) {
       setChat([...chat, { ...result, question: message }])
       setDraft(result.draft)
       setMessage('')
       setDone('')
+      setTested(false)
+      setTargetId(result.sources.length === 1 ? result.sources[0].id : '')
     }
     setWaiting(false)
   }
@@ -137,6 +222,10 @@ export function Agent() {
               setChat([])
               setMessage('')
               setDraft('')
+              setTemporary(false)
+              setFocus(undefined)
+              setRecall(false)
+              nav('/agent', { replace: true, state: null })
             }}
             disabled={waiting}
           >
@@ -147,9 +236,68 @@ export function Agent() {
       >
         {t('个人 Agent', 'My Agent')}
       </Title>
+      <nav className="row wrap" aria-label={t('问答方式', 'Ways to ask')}>
+        <Link className="chip" to="/explore">
+          {t('查资料', 'Find resources')}
+        </Link>
+        <Link className="chip" to="/ask">
+          {t('请社区一起解答', 'Ask the community')}
+        </Link>
+        <span className="chip on" aria-current="page">
+          {t('问我的 Agent', 'Ask my Agent')}
+        </span>
+        <Link className="text-link push" to="/attempts">
+          {t('我的尝试', 'My attempts')}
+        </Link>
+      </nav>
       <div className="agent-grid">
         <section className="panel stack">
-          {!chat.length && (
+          <label className="row between">
+            {t('临时会话 · 不保存经验或自动公开', 'Temporary chat · no capture or auto-sharing')}
+            <input
+              type="checkbox"
+              role="switch"
+              checked={temporary}
+              disabled={waiting || chat.length > 0}
+              onChange={(e) => {
+                setTemporary(e.target.checked)
+                if (e.target.checked) setRecall(false)
+              }}
+            />
+          </label>
+          {focus && (
+            <Link
+              className="inset stack-sm"
+              to={loc.state?.answerId ? '/answers/' + loc.state.answerId : '/i/' + focus}
+            >
+              <small>
+                {loc.state?.answerId
+                  ? t('正在讨论这份公开解答', 'Discussing this public answer')
+                  : t('正在讨论', 'Discussing')}
+              </small>
+              <strong>{loc.state?.title ?? s.items.find((i) => i.id === focus)?.title} ↗</strong>
+            </Link>
+          )}
+          {!temporary && (
+            <label className="row">
+              <input
+                type="checkbox"
+                checked={recall}
+                disabled={waiting || !!chat.length}
+                onChange={(e) => setRecall(e.target.checked)}
+              />
+              {t(
+                '本次参考我的私密经验（每次提问最多 3 条会发送给所选模型）',
+                'Use my private notes for this chat (up to 3 per message sent to the selected model)',
+              )}
+            </label>
+          )}
+          {noSharing && (
+            <small>
+              {t('此对话不会自动保存或公开。', 'Auto-save and sharing are off for this chat.')}
+            </small>
+          )}
+          {!chat.length && !focus && (
             <div className="welcome">
               <Sparkles size={35} />
               <h1>{t('今天想探索什么？', 'What are you curious about?')}</h1>
@@ -169,13 +317,51 @@ export function Agent() {
                 Symbia Agent
               </h3>
               <Rich body={x.answer} />
+              {x.experienceSaved && (
+                <Link className="text-link" to="/experiences">
+                  <Check />
+                  {t('摘要已存入个人经验库', 'Summary saved privately')}
+                </Link>
+              )}
+              {x.experienceSaveFailed && (
+                <small role="status">
+                  {t(
+                    '经验未保存，请检查保存方式或稍后手动记录。',
+                    'Summary not saved. Check your settings or save manually later.',
+                  )}
+                </small>
+              )}
               {x.sources.length > 0 && (
                 <div className="inset stack-sm">
                   <h3>{t('参考内容', 'Sources')}</h3>
-                  {x.sources.map((y) => (
-                    <MiniLink key={y.id} item={y} />
+                  {x.sources.map((y, index) => (
+                    <div className="stack-sm" key={y.id}>
+                      <div className="row wrap">
+                        <small>
+                          [{index + 1}] · v{y.version}
+                        </small>
+                        <MiniLink item={y} />
+                      </div>
+                      {y.conditions && <small>{y.conditions}</small>}
+                      {!temporary && y.type !== 'question' && <StartAttemptButton item={y} />}
+                    </div>
                   ))}
                 </div>
+              )}
+              {!!x.practiceSources.length && (
+                <div className="stack-sm">
+                  <h3>{t('参考实践', 'Practice reports')}</h3>
+                  {x.practiceSources.map((p) => (
+                    <Link className="text-link" key={p.id} to={'/p/' + p.id}>
+                      {p.title} ↗
+                    </Link>
+                  ))}
+                </div>
+              )}
+              {recall && (
+                <small>
+                  {t('本次参考的私密经验', 'Private notes used')} · {x.privateCount}
+                </small>
               )}
               {x.sharedId && (
                 <Link className="text-link" to={'/i/' + x.sharedId}>
@@ -185,7 +371,7 @@ export function Agent() {
               )}
             </article>
           ))}
-          {latest?.needsReview && (
+          {!noSharing && latest?.needsReview && (
             <small>
               {t(
                 '内容可能含有私人信息。请移除敏感信息再决定是否发布。',
@@ -193,7 +379,7 @@ export function Agent() {
               )}
             </small>
           )}
-          {latest && !latest.sharedId && (
+          {!noSharing && latest && !latest.sharedId && (
             <details className="inset">
               <summary>{t('预览问题草稿', 'Preview question draft')}</summary>
               <textarea value={draft} onChange={(e) => setDraft(e.target.value)} />
@@ -209,50 +395,90 @@ export function Agent() {
               </button>
             </details>
           )}
-          {latest?.sources[0] && (
+          {!noSharing && !!latest?.sources.length && (
             <div className="row wrap">
-              <small>
-                {t('第一条参考内容对你有帮助吗？', 'Did the first source help?')}
-                {s.consent.outcomes && t(' 选择后将公开结果。', ' Select to share publicly.')}
-              </small>
-              {s.consent.outcomes ? (
-                ['success', 'partial', 'failure'].map((outcome) => (
-                  <button
-                    className={'chip ' + (done === outcome ? 'on' : '')}
-                    key={outcome}
-                    disabled={!!done}
-                    onClick={async () => {
-                      if (
-                        await send('/outcomes', {
-                          itemId: latest.sources[0]!.id,
-                          outcome,
-                          body: '',
-                          automatic: true,
-                        })
-                      ) {
-                        setDone(outcome)
-                        notice(t('已公开反馈', 'Feedback shared'))
-                      }
-                    }}
+              <label style={{ maxWidth: '100%' }}>
+                {t('我实际试过的内容', 'Source I tried')}
+                <select
+                  value={targetId}
+                  onChange={(event) => {
+                    setTargetId(event.target.value)
+                    setTested(false)
+                    setDone('')
+                  }}
+                >
+                  <option value="">{t('选择引用', 'Choose a source')}</option>
+                  {latest.sources.map((s, i) => (
+                    <option key={s.id} value={s.id}>
+                      [{i + 1}] {s.title} · v{s.version}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {target && (
+                <>
+                  <small>
+                    {t('记录实际尝试的效果', 'Report a real attempt')} · {target.title}
+                    {s.consent.outcomes &&
+                      t(
+                        ' 将公开你的署名、试用版本和结果。',
+                        ' Shares your name, tried version and outcome.',
+                      )}
+                  </small>
+                  {s.consent.outcomes && (
+                    <label className="row">
+                      <input
+                        type="checkbox"
+                        checked={tested}
+                        onChange={(e) => setTested(e.target.checked)}
+                      />
+                      {t('我已实际尝试', 'I tried this myself')} v{target.version}
+                    </label>
+                  )}
+                  {s.consent.outcomes
+                    ? ['success', 'partial', 'failure'].map((outcome) => (
+                        <button
+                          className={'chip ' + (done === outcome ? 'on' : '')}
+                          key={outcome}
+                          disabled={!tested || !!done}
+                          onClick={async () => {
+                            setDone('pending')
+                            const ok = await send('/outcomes', {
+                              itemId: target.id,
+                              outcome,
+                              body: '',
+                              usedVersion: target.version,
+                              expectedVersion: target.version,
+                              confirmed: true,
+                            })
+                            setDone(ok ? outcome : '')
+                            if (ok) notice(t('已公开反馈', 'Feedback shared'))
+                          }}
+                        >
+                          {t('公开', 'Share')} · {name(outcome)}
+                        </button>
+                      ))
+                    : null}
+                  <Link
+                    className="text-link"
+                    to={'/i/' + target.id + '#feedback'}
+                    state={{ triedVersion: target.version }}
                   >
-                    {name(outcome)}
-                  </button>
-                ))
-              ) : (
-                <Link className="text-link" to={'/i/' + latest.sources[0].id + '#feedback'}>
-                  {t('手动反馈', 'Report manually')}
-                </Link>
+                    {t('手动反馈', 'Report manually')}
+                  </Link>
+                </>
               )}
             </div>
           )}
-          {ready && (
+          {s.personalReady && (
             <form
-              className="composer"
+              className="composer chat-form"
               onSubmit={(e) => {
                 e.preventDefault()
                 void ask()
               }}
             >
+              {model.disclosure}
               <textarea
                 maxLength={6000}
                 aria-label={t('输入问题', 'Your question')}
@@ -262,37 +488,47 @@ export function Agent() {
                 onChange={(e) => setMessage(e.target.value)}
               />
               <div className="row between">
-                <select
-                  aria-label={t('选择模型', 'Model')}
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                >
-                  {s.models.length ? (
-                    s.models.map((m) => <option key={m}>{m}</option>)
-                  ) : (
-                    <option>{t('演示模型', 'Demo model')}</option>
-                  )}
-                </select>
+                {model.picker(waiting || !!chat.length)}
                 <button
                   className="btn"
                   aria-label={t('发送', 'Send')}
-                  disabled={!message.trim() || waiting}
+                  disabled={!ready || !message.trim() || waiting}
                 >
                   {waiting ? <Loader className="animate-spin" /> : <ArrowUp />}
                 </button>
               </div>
             </form>
           )}
-          {(!ready || s.demo) && <Connect />}
+          {(!s.personalReady || s.demo) && <Connect />}
+          {!ready && s.personalReady && (
+            <p role="status">
+              {t(
+                '原连接不可用，请开启新对话并选择连接。',
+                'This connection is unavailable. Start a new chat to choose another.',
+              )}
+            </p>
+          )}
           <small>
             {t(
-              '私人对话仅在本页保留，离开即清空。模型回答可能有误，请核对原文。',
-              'Private messages last only on this page. Verify generated claims against their sources.',
+              '离开本页会清空对话。模型服务仍会处理消息。请核对生成内容。',
+              'Leaving clears the chat. Your model provider still processes messages. Verify generated claims.',
             )}
           </small>
         </section>
         <section className="panel stack">
-          <Consent />
+          <Link className="text-link" to="/experiences">
+            <BookOpen />
+            {t('个人经验库', 'My experiences')}
+          </Link>
+          <small>
+            {noSharing || s.experienceMode !== 'private'
+              ? t('本次不会自动保存经验。', 'Auto-save is off for this chat.')
+              : t(
+                  '会自动保存亲身尝试的私密摘要。',
+                  'First-hand attempts can be summarized and saved privately.',
+                )}
+          </small>
+          {!noSharing && <Consent />}
           <Link className="text-link" to="/settings">
             <Settings />
             {t('模型与 MCP 设置', 'Model & MCP settings')}
@@ -305,6 +541,7 @@ export function Agent() {
 
 function Volunteer({ task: x }: { task: Task }) {
   const { s, t, date, send } = useStore()
+  const model = usePersonalModel()
   const item = s.items.find((i) => i.id === x.itemId)
   const [result, set] = useState('')
   const [source, setSource] = useState('')
@@ -347,24 +584,28 @@ function Volunteer({ task: x }: { task: Task }) {
           }}
         >
           {s.demo || s.personalReady ? (
-            <button
-              type="button"
-              className="btn outline"
-              disabled={waiting}
-              onClick={async () => {
-                setWaiting(true)
-                const response = await send<Reply>('/ask', {
-                  message: x.title,
-                  taskId: x.id,
-                  model: s.models[0],
-                })
-                if (response) set(response.answer)
-                setWaiting(false)
-              }}
-            >
-              <Sparkles />
-              {t('用个人 Agent 起草（个人额度）', 'Draft with Agent · your credits')}
-            </button>
+            <>
+              {model.picker(waiting)}
+              {model.disclosure}
+              <button
+                type="button"
+                className="btn outline"
+                disabled={waiting || !model.ready}
+                onClick={async () => {
+                  setWaiting(true)
+                  const response = await send<Reply>('/ask', {
+                    message: x.title,
+                    taskId: x.id,
+                    ...model.fields,
+                  })
+                  if (response) set(response.answer)
+                  setWaiting(false)
+                }}
+              >
+                <Sparkles />
+                {t('用个人 Agent 起草（个人额度）', 'Draft with Agent · your credits')}
+              </button>
+            </>
           ) : (
             <Connect />
           )}
@@ -440,7 +681,8 @@ export function Tasks() {
   const { s, t } = useStore()
   const [tab, setTab] = useState(0)
   const tasks = s.tasks.filter(
-    (x) => [true, x.status === 'open', !!s.user && x.owner === s.user.id, x.status === 'submitted'][tab],
+    (x) =>
+      [true, x.status === 'open', !!s.user && x.owner === s.user.id, x.status === 'submitted'][tab],
   )
   return (
     <>
@@ -513,9 +755,15 @@ export function Preferences() {
           )}
         </section>
         <Auth>
+          <Link className="text-link" to="/experiences">
+            <BookOpen />
+            {t('打开个人经验库', 'Open my library')}
+          </Link>
+          <ExperienceSettings />
           <section className="panel stack">
             <h2>{t('个人模型', 'Personal model')}</h2>
             <Connect />
+            <ConnectionSettings />
             {!s.demo && (
               <small>
                 {t(
@@ -582,13 +830,23 @@ export function Preferences() {
                 placeholder={t('令牌名称，例如：工作电脑', 'Token name, e.g. work laptop')}
               />
               <div className="row wrap">
-                {['read', 'write', 'tasks'].map((k) => (
+                {[
+                  'read',
+                  'write',
+                  'tasks',
+                  'experience:read',
+                  'experience:write',
+                  'attempt:read',
+                  'attempt:write',
+                ].map((k) => (
                   <label key={k} className="row">
                     <input
                       type="checkbox"
                       checked={scopes.includes(k)}
                       onChange={() =>
-                        setScopes(scopes.includes(k) ? scopes.filter((x) => x !== k) : [...scopes, k])
+                        setScopes(
+                          scopes.includes(k) ? scopes.filter((x) => x !== k) : [...scopes, k],
+                        )
                       }
                     />
                     {name(k)}
@@ -627,6 +885,8 @@ type Overview = {
   audit: { action: string; target: string; createdAt: string; actor: string }[]
   budget: number
   spent: number
+  answerSpent: number
+  answerBudget: number
   queue: { status: string; count: number }[]
   metrics: Record<string, number>
 }
@@ -635,7 +895,8 @@ export function Admin() {
   const { data, error } = useResource<Overview>('/admin')
   const [tab, setTab] = useState(0)
   const act = (action: string, target: string) => {
-    if (confirm(t('确认执行此操作？', 'Confirm this action?'))) void send('/admin', { action, target })
+    if (confirm(t('确认执行此操作？', 'Confirm this action?')))
+      void send('/admin', { action, target })
   }
   if (!data) return <Loading error={error} />
   return (
@@ -669,6 +930,10 @@ export function Admin() {
               {t('本月公共预算', 'Monthly model spend')} · ${Number(data.spent).toFixed(4)} / $
               {data.budget}
             </h2>
+            <small>
+              {t('其中社区公开解答', 'Public answers within total')} · $
+              {Number(data.answerSpent).toFixed(4)} / ${data.answerBudget}
+            </small>
             <p>
               {data.queue.map((q) => name(q.status) + ' ' + q.count).join(' · ') ||
                 t('没有排队任务', 'Queue is empty')}
@@ -732,7 +997,10 @@ export function Admin() {
               <Status value={u.role} />
               {u.role !== 'admin' && u.id !== 'symbia' && (
                 <>
-                  <button className="chip push" onClick={() => act(u.banned ? 'unban' : 'ban', u.id)}>
+                  <button
+                    className="chip push"
+                    onClick={() => act(u.banned ? 'unban' : 'ban', u.id)}
+                  >
                     {u.banned ? t('解封', 'Unban') : t('封禁', 'Ban')}
                   </button>
                   <button className="chip" onClick={() => act('promote', u.id)}>
@@ -775,8 +1043,20 @@ export function About({ privacy = false }: { privacy?: boolean }) {
           </p>
           <p>
             {t(
-              '登录使用 GitHub 的公开身份。个人 Agent 将提问发送给所选模型服务商。社区不存档私人会话，仅在明确授权后分享简化问题或结果。公开帖和反馈可能被其他人引用。',
-              'Sign-in uses your public GitHub identity. Your questions go to the selected model provider. The community does not archive private chat. Simplified questions and results are shared only with permission. Public contributions can be cited by others.',
+              '使用 GitHub 公开身份登录。消息会发送给所选模型服务商。共栖不归档个人对话。私密摘要与个人尝试保存在站点数据库，只有本人和授权客户端可通过应用读取。站点管理员可接触数据库和备份。公开分享的副本可能被他人引用。',
+              'GitHub sign-in uses your public identity. Messages go to the selected model provider. Symbia does not archive chats. With auto-save, private summaries go to the site database. Only you and authorized clients can read them through the app. Operators have database and backup access. Public copies may be cited.',
+            )}
+          </p>
+          <p>
+            {t(
+              '社区解答对所有人可见。公开问题先发布，即使模型未能解答也会保留。个人模型不可用时不会自动改用公共额度。',
+              'Community answers are public. Submitted questions remain public even if generation fails. Private requests never fall back to community credits.',
+            )}
+          </p>
+          <p>
+            {t(
+              '普通帖子默认不触发公共 Agent 整理。选择参考私密经验后，每次提问最多将三条相关记录发给所选模型。分享为帖子和公开实践需要分别确认。公开图片会被重新编码，画面内的信息仍可被看到。',
+              'Community analysis of new posts is opt-in. Enabling private recall sends up to three relevant records per question to the selected model. Posts and public reports require separate review. Re-encoding public images preserves visible information.',
             )}
           </p>
           <p>

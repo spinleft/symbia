@@ -7,8 +7,16 @@ import {
   useCallback,
   type ReactNode,
 } from 'react'
-import { translator, relative, label, type Lang, type Translate } from '../../../packages/i18n/index.ts'
+import {
+  translator,
+  relative,
+  label,
+  type Lang,
+  type Translate,
+} from '../../../packages/i18n/index.ts'
 import { Leaf, RefreshCcw } from 'lucide-react'
+import type { ExperienceMode, Experience } from '../../../packages/protocol/index.ts'
+import type { ModelState } from './connections'
 
 export type User = {
   id: string
@@ -17,7 +25,13 @@ export type User = {
   avatar: string | null
   banned: boolean
 }
-export type Board = { id: string; name: string; en: string; description: string; descriptionEn: string }
+export type Board = {
+  id: string
+  name: string
+  en: string
+  description: string
+  descriptionEn: string
+}
 export type Kind = 'post' | 'question' | 'knowledge'
 export type Item = {
   id: string
@@ -39,6 +53,14 @@ export type Item = {
   bookmarks: number
   evidence: number
   demands: number
+  likes: number
+  invite: string
+  analyze: boolean
+  images: { id: string; caption: string }[]
+  reports: Record<
+    'sources' | 'total' | 'success' | 'partial' | 'failure' | 'challenge' | 'unverified',
+    number
+  >
 }
 export type Task = {
   id: string
@@ -49,11 +71,49 @@ export type Task = {
   result: string | null
   createdAt: string
 }
+export type Practice = {
+  id: string
+  author: string
+  entry: Experience
+  source: string
+  boards: string[]
+  createdAt: string
+  links: {
+    id: string
+    title: string
+    type: Kind
+    version: number
+    linkedVersion: number
+    usedVersion: number | null
+    evidenceId: string | null
+    status: string
+  }[]
+}
+export type PublicAnswer = {
+  id: string
+  questionId: string
+  version: number
+  requestedBy: string
+  answer: string
+  createdAt: string
+  sources: {
+    id: string
+    title: string
+    type: Kind | 'practice'
+    version?: number
+    conditions: string
+    outcome?: string
+    supplementId?: string
+  }[]
+}
 export type Details = {
+  answers: PublicAnswer[]
+  practices: Practice[]
   item: Item
   related: Item[]
   source: Item | null
   comments: {
+    parent: string | null
     id: string
     body: string
     author: string
@@ -66,6 +126,8 @@ export type Details = {
     author: string
     source: string
     outcome: string
+    usedVersion: number | null
+    linkedVersion: number | null
     body: string
     createdAt: string
   }[]
@@ -79,8 +141,8 @@ export type Details = {
     createdAt: string
   }[]
 }
-type Mark = 'bookmark' | 'subscribe' | 'follow'
-export type State = {
+type Mark = 'like' | 'creator' | 'bookmark' | 'subscribe' | 'follow'
+export type State = ModelState & {
   demo: boolean
   user: User | null
   users: User[]
@@ -88,7 +150,15 @@ export type State = {
   items: Item[]
   tasks: Task[]
   marks: { kind: Mark; target: string }[]
-  notifications: { id: string; itemId: string; text: string; read: boolean; createdAt: string }[]
+  notifications: {
+    id: string
+    itemId: string
+    title: string
+    commentId: string | null
+    text: string
+    read: boolean
+    createdAt: string
+  }[]
   tokens: { id: string; name: string; scopes: string[] }[]
   models: string[]
   modelsEnabled: boolean
@@ -96,24 +166,47 @@ export type State = {
   githubReady: boolean
   publicReady: boolean
   consent: { questions: boolean; outcomes: boolean }
+  experienceMode: ExperienceMode
   agents: { id: string; name: string; role: string; enabled: boolean; owner: string | null }[]
 }
 export type Reply = {
+  privateCount: number
+  practiceSources: { id: string; title: string }[]
   answer: string
   sources: Item[]
   draft: string
   sharedId: string | null
+  experienceSaved: boolean
+  experienceSaveFailed: boolean
   needsReview: boolean
 }
 
-export async function request<T>(path: string, body?: unknown, method?: string): Promise<T> {
+export class RequestError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+export async function request<T>(
+  path: string,
+  body?: unknown,
+  method?: string,
+  idempotencyKey?: string,
+): Promise<T> {
   const response = await fetch('/api/v1' + path, {
     method: method || (body !== undefined ? 'POST' : 'GET'),
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    headers: {
+      ...(body !== undefined && { 'Content-Type': 'application/json' }),
+      ...(idempotencyKey && { 'Idempotency-Key': idempotencyKey }),
+    },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
   const data = await response.json().catch(() => null)
-  if (!response.ok) throw Error(data?.error ?? 'HTTP ' + response.status)
+  if (!response.ok)
+    throw new RequestError(response.status, data?.error ?? 'HTTP ' + response.status)
   return data ?? {}
 }
 
@@ -178,7 +271,12 @@ export function Provider({ children }: { children: ReactNode }) {
   }, [load])
   async function send<R = object>(path: string, body: unknown = {}, method?: string) {
     try {
-      const result = await request<R>(path, method === 'DELETE' ? undefined : body, method)
+      const result = await request<R>(
+        path,
+        method === 'DELETE' ? undefined : body,
+        method,
+        path === '/ask' ? crypto.randomUUID() : undefined,
+      )
       await load()
       return result
     } catch (e) {

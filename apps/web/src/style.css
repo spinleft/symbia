@@ -948,6 +948,48 @@ footer {
   grid-template-columns: minmax(0, 1fr) var(--sidebar);
   align-items: start;
 }
+.library-mode {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.library-mode:has(:checked) {
+  background: var(--light);
+  border-color: var(--green);
+  color: var(--green);
+}
+.library-mode input[type='radio'] {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  margin-top: 4px;
+  accent-color: var(--accent);
+}
+.library-mode small {
+  display: block;
+  margin-top: 3px;
+}
+.library-empty {
+  align-items: center;
+  text-align: center;
+  padding: 42px 24px;
+  gap: 12px;
+  background: linear-gradient(150deg, var(--light), var(--card) 70%);
+}
+.library-empty svg {
+  color: var(--green);
+}
+.library-text {
+  white-space: pre-wrap;
+}
+.library .quiet svg {
+  width: 16px;
+  height: 16px;
+}
 .divide > * + *,
 .comment + .comment {
   border-top: 1px solid var(--line);
@@ -1359,5 +1401,210 @@ details[open] > div {
   }
   .tabs button {
     font-size: 13px;
+  }
+}
+/* Keep practice details behind the reading and discussion controls. */
+.follow-author {
+  font-size: 13px;
+  color: var(--green);
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: var(--light);
+}
+.follow-author[aria-pressed='true'] {
+  background: transparent;
+  color: var(--muted);
+  font-weight: 400;
+}
+.actions > .like[aria-pressed='true'] {
+  color: var(--alert);
+}
+.actions {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.explore-links {
+  justify-content: space-around;
+}
+.explore-links a,
+.card-reports {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+}
+.explore-links svg {
+  width: 17px;
+  color: var(--green);
+}
+.card-reports {
+  width: fit-content;
+  margin: -4px 0 13px;
+  color: var(--muted);
+}
+.practice-hint {
+  font-size: 13px;
+  color: var(--body);
+  line-height: 1.65;
+}
+.practice-hint strong,
+.caution {
+  color: var(--warn);
+  font-weight: 500;
+}
+.practice-bar,
+.more-info {
+  padding-block: 15px;
+}
+.practice-bar .panel,
+.more-info .panel {
+  box-shadow: none;
+}
+.report-card {
+  overflow-wrap: anywhere;
+}
+.report-card h2 {
+  font-size: 17px;
+}
+.comment,
+.practice-bar,
+#feedback,
+#comments {
+  scroll-margin-top: calc(var(--top) + 14px);
+}
+.comment.nested {
+  margin-left: 22px;
+  padding-left: 16px;
+  border-left: 2px solid var(--line);
+}
+.comment:target {
+  background: var(--light);
+  border-radius: 10px;
+  padding: 12px;
+}
+.comment button.quiet {
+  align-self: flex-start;
+  font-size: 13px;
+}
+.reply-quote {
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.gallery {
+  display: grid;
+  gap: 6px;
+  margin-top: 14px;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.gallery figure {
+  margin: 0;
+  min-width: 0;
+}
+.gallery img {
+  display: block;
+  width: 100%;
+  object-fit: cover;
+  aspect-ratio: 1.65;
+}
+.gallery.grid-2,
+.gallery.grid-4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.gallery.grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.gallery.grid-3 img {
+  aspect-ratio: 1;
+}
+.gallery.full {
+  margin: 0;
+  gap: 16px;
+}
+.gallery.full img {
+  aspect-ratio: auto;
+  max-height: 85vh;
+  object-fit: contain;
+  background: var(--wash);
+  border-radius: 10px;
+}
+.gallery figcaption {
+  font-size: 13px;
+  text-align: center;
+  color: var(--muted);
+  padding-top: 5px;
+}
+.post-editor .post-title {
+  font-size: 19px;
+  font-weight: 600;
+}
+.post-editor .upload {
+  position: relative;
+  display: inline-flex;
+  flex-direction: row;
+  gap: 6px;
+  align-items: center;
+  overflow: hidden;
+}
+.post-editor .upload:focus-within {
+  outline: 2px solid var(--green);
+}
+.upload input[type='file'] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.post-editor .image-edit img {
+  width: 78px;
+  height: 62px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+.post-editor .image-edit input,
+.step-editor input {
+  min-width: 0;
+}
+.sheet:has(.post-editor) {
+  width: min(100%, 760px);
+}
+.sheet .post-editor {
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+.sheet .chip.on {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+@media (max-width: 540px) {
+  .actions {
+    column-gap: 12px;
+  }
+  .actions > button,
+  .actions > a {
+    gap: 4px;
+    font-size: 12px;
+  }
+  .practice-bar .push {
+    margin-left: 0;
+  }
+  .practice-bar .panel,
+  .more-info .panel {
+    padding: 12px;
+  }
+  .explore-links {
+    justify-content: flex-start;
+    gap: 15px;
+  }
+  .post-editor .btn {
+    white-space: nowrap;
+  }
+  .comment.nested {
+    margin-left: 8px;
+    padding-left: 10px;
   }
 }

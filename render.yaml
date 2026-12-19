@@ -18,3 +18,5 @@ services:
         sync: false
       - key: PUBLIC_BUDGET_USD
         value: "2"
+      - key: PUBLIC_ANSWER_BUDGET_USD
+        value: "0"

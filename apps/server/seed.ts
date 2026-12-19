@@ -1,3 +1,4 @@
+import { publishPractice } from './practices.ts'
 import type { DB } from '../../packages/database/index.ts'
 import { create, offerTask, revise } from '../../packages/domain/index.ts'
 import { item } from '../../packages/protocol/index.ts'
@@ -245,6 +246,8 @@ export async function seed(db: DB, demo: boolean) {
           body,
           boards,
           tags,
+          invite:
+            id === 'p-night' ? '同一盏灯、相同构图，只改变快门速度。记录照片中的条纹有什么变化。' : '',
           sourceId,
           kind: type === 'knowledge' ? 'method' : 'experience',
           conditions: type === 'knowledge' ? '演示案例，仅供讨论。' : '',
@@ -267,7 +270,35 @@ export async function seed(db: DB, demo: boolean) {
       `INSERT INTO comments(id,author,item,body,board_id) VALUES ('c1','bob','p-night','我在地铁里也遇到过。可以补充一下你当时的快门模式吗？','photo'),('c2','carol','p-night','建议对比同一盏灯在不同亮度下的结果。','tech'),('c3','alice','p-moss','有刻度尺做参考，细节看得更清楚了。','nature')`,
     )
     await t.rows(
-      "INSERT INTO marks(owner,kind,target) VALUES ('alice','follow','photo'),('alice','follow','nature'),('bob','bookmark','p-night'),('carol','bookmark','p-night'),('alice','subscribe','q-night')",
+      "INSERT INTO marks(owner,kind,target) VALUES ('alice','follow','photo'),('alice','follow','nature'),('bob','like','p-night'),('carol','like','p-night'),('alice','creator','bob'),('bob','bookmark','p-night'),('carol','bookmark','p-night'),('alice','subscribe','q-night')",
     )
+    await publishPractice(t, 'alice', {
+      confirmed: true,
+      boards: ['photo', 'tech'],
+      itemIds: ['p-night', 'k-night'],
+      entry: {
+        title: '夜景横纹与曝光时间',
+        summary: '放慢快门后，灯下的横纹变浅，仍有少量残留。',
+        conditions: '夜间，固定机位，LED 路灯',
+        outcome: 'partial',
+        details: {
+          problem: '照片里有横纹',
+          steps: [{ action: '快门从 1/500 秒调至 1/50 秒', observation: '横纹变浅' }],
+          hypotheses: [{ text: '光源频闪可能影响条纹', origin: 'human' }],
+          limitations: ['只测了一处光源，未排除相机模式的影响。'],
+        },
+      },
+    })
+    await publishPractice(t, 'bob', {
+      confirmed: true,
+      boards: ['photo'],
+      itemIds: ['p-night'],
+      entry: {
+        title: '地铁灯下的对照',
+        summary: '改慢快门后仍有明显条纹。',
+        conditions: '车厢内，手机自动模式',
+        outcome: 'failure',
+      },
+    })
   })
 }

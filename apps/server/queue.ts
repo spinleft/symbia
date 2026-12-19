@@ -11,22 +11,8 @@ import {
   audit,
 } from '../../packages/domain/index.ts'
 import { item } from '../../packages/protocol/index.ts'
+import { reserveOfficial, settle, type Runtime } from './budget.ts'
 
-export interface Runtime {
-  demo: boolean
-  publicKey: string
-  budget: number
-}
-const reserve = 0.01
-export async function spent(db: DB) {
-  return Number(
-    (
-      await db.one(
-        "SELECT COALESCE(sum(amount),0) AS usd FROM usage_ledger WHERE created_at>=date_trunc('month',now() at time zone 'UTC') at time zone 'UTC'",
-      )
-    )?.usd,
-  )
-}
 // A bounded work burst on startup, writes and real visits. No keepalive or idle polling.
 export function scheduler(db: DB, config: Runtime) {
   let busy: Promise<void> | undefined
@@ -35,12 +21,9 @@ export function scheduler(db: DB, config: Runtime) {
   async function step() {
     if (!config.demo && !config.publicKey) return false
     const job = await db.tx(async (t) => {
-      // Serialize budget reservations across processes via one stable row.
-      await t.rows("SELECT id FROM agents WHERE id='curator' FOR UPDATE")
       await t.rows(
         "UPDATE events SET status='failed' WHERE status='running' AND attempts>=3 AND updated_at<now()-interval '3 minutes'",
       )
-      if (!config.demo && (await spent(t)) + reserve > config.budget + 1e-8) return null
       const event = await t.one(`SELECT id,item,kind,attempts FROM events WHERE 
     (status='pending' AND run_at<=now() OR status='running' AND updated_at<now()-interval '3 minutes') AND attempts<3
     ORDER BY run_at LIMIT 1 FOR UPDATE SKIP LOCKED`)
@@ -49,24 +32,25 @@ export function scheduler(db: DB, config: Runtime) {
       const active = new Set(
         (await t.rows('SELECT id FROM agents WHERE enabled AND owner IS NULL')).map((r) => r.id),
       )
-      if (!row || !active.size) {
+      if (!row || !active.size || (row.type === 'post' && !row.analyze)) {
         await t.rows("UPDATE events SET status='cancelled' WHERE id=$1", [event.id])
         return { skip: true } as const
       }
-      const debit = uid()
+      const debit = await reserveOfficial(t, config, event.id, 'maintenance')
+      if (!debit) return null
       await t.rows(
         "UPDATE events SET status='running',attempts=attempts+1,updated_at=now() WHERE id=$1",
         [event.id],
       )
-      await t.rows('INSERT INTO usage_ledger(id,event,amount) VALUES($1,$2,$3)', [
-        debit,
-        event.id,
-        config.demo ? 0 : reserve,
-      ])
       const comments = await t.rows(
-        `SELECT body FROM (
-    SELECT created_at,body FROM comments WHERE item=$1 UNION ALL
-    SELECT created_at,outcome || ' ' || body FROM evidence WHERE item=$1) c ORDER BY created_at DESC LIMIT 4`,
+        `SELECT body,practice FROM (
+    SELECT created_at,body,NULL::text AS practice FROM comments WHERE item=$1 UNION ALL
+    SELECT created_at,'v'||coalesce(used_version::text,'?')||' '||outcome||' '||body,NULL
+    FROM evidence e WHERE item=$1 AND NOT EXISTS(
+      SELECT FROM practice_links l JOIN practices p ON p.id=l.practice WHERE l.evidence_id=e.id AND NOT p.withdrawn
+    ) UNION ALL
+    SELECT p.created_at,'v'||coalesce(l.used_version::text,'?')||' '||(p.entry->>'outcome')||' '||(p.entry->>'conditions')||' '||(p.entry->>'summary'),p.id
+    FROM practices p JOIN practice_links l ON p.id=l.practice WHERE l.item=$1 AND NOT p.withdrawn) c ORDER BY created_at DESC LIMIT 4`,
         [row.id],
       )
       const boardIds = (await t.rows('SELECT id FROM boards')).map((r) => r.id)
@@ -76,12 +60,16 @@ export function scheduler(db: DB, config: Runtime) {
         row,
         debit,
         boardIds,
+        practices: comments.map((r) => r.practice).filter(Boolean),
         comments: comments.reverse().map((r) => r.body),
       } as const
     })
     if (!job) return false
     if (job.skip) return true
     const { event, row, debit, boardIds, comments } = job
+    // The locked claim incremented attempts. A later claim owns the event even
+    // while this attempt still needs to settle its own provider charge.
+    const attempt = event.attempts + 1
     try {
       const result = await analyze({
         key: config.publicKey || null,
@@ -91,19 +79,28 @@ export function scheduler(db: DB, config: Runtime) {
         boardIds,
       })
       await db.tx(async (t) => {
-        const current = await t.one('SELECT status,version FROM items WHERE id=$1 FOR UPDATE', [row.id])
+        const reports = await t.rows(
+          'SELECT id FROM practices WHERE id=ANY($1::text[]) AND NOT withdrawn ORDER BY id FOR SHARE',
+          [job.practices],
+        )
+        const current = await t.one('SELECT status,version FROM items WHERE id=$1 FOR UPDATE', [
+          row.id,
+        ])
         const active = new Set(
           (await t.rows('SELECT id FROM agents WHERE enabled AND owner IS NULL')).map((r) => r.id),
         )
-        await t.rows("UPDATE usage_ledger SET status='charged',amount=$2 WHERE id=$1", [
-          debit,
-          config.demo ? 0 : result.cost,
-        ])
+        await settle(t, debit, 'maintenance', result.costKnown ? result.cost : undefined)
         const live = await t.one(
-          "UPDATE events SET status='done' WHERE id=$1 AND status='running' RETURNING id",
-          [event.id],
+          "UPDATE events SET status='done' WHERE id=$1 AND status='running' AND attempts=$2 RETURNING id",
+          [event.id, attempt],
         )
-        if (!live || !current || current.status === 'withdrawn' || row.version !== current.version)
+        if (
+          !live ||
+          reports.length !== job.practices.length ||
+          !current ||
+          current.status === 'withdrawn' ||
+          row.version !== current.version
+        )
           return
         const boards = active.has('connector') ? result.boards : row.boards
         if (boards.length > row.boards.length) {
@@ -168,11 +165,11 @@ export function scheduler(db: DB, config: Runtime) {
     } catch {
       // A timeout may still be billable. Keep the reservation until the monthly window ends.
       await db.tx(async (t) => {
-        await t.rows("UPDATE usage_ledger SET status='uncertain' WHERE id=$1", [debit])
+        await settle(t, debit, 'maintenance', undefined)
         await t.rows(
           `UPDATE events SET status=CASE WHEN attempts>=3 THEN 'failed' ELSE 'pending' END,
-      run_at=now()+interval '1 minute'*attempts WHERE id=$1 AND status='running'`,
-          [event.id],
+      run_at=now()+interval '1 minute'*attempts WHERE id=$1 AND status='running' AND attempts=$2`,
+          [event.id, attempt],
         )
       })
     }

@@ -25,6 +25,9 @@ const { app } = await buildApp(db, {
   encryptionKey: demo ? '' : env.ENCRYPTION_KEY || '',
   publicKey: demo ? '' : env.OPENROUTER_API_KEY || '',
   budget: Number(env.PUBLIC_BUDGET_USD ?? 2),
+  answerBudget:
+    env.PUBLIC_ANSWER_BUDGET_USD === undefined ? undefined : Number(env.PUBLIC_ANSWER_BUDGET_USD),
+  modelProviders: !demo && env.MODEL_PROVIDERS_JSON ? JSON.parse(env.MODEL_PROVIDERS_JSON) : [],
   web: resolve('apps/web/dist'),
 })
 await app.listen({ host: demo ? '127.0.0.1' : '0.0.0.0', port })

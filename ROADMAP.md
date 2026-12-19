@@ -1,15 +1,42 @@
 # Symbia roadmap · 共栖路线图
 
-Each milestone describes a question to answer in a working release. Later milestones are proposals. Their order can change with feedback from people running a community.
+Can someone find a method, try the version they chose, report what happened and learn when the evidence changes? Each milestone below gives a way to test that experience. Versions after the alpha are proposed targets. Feedback from community pilots can change the order.
+
+共栖希望让成员找到适合自己的方法，跨端记录一次真实尝试，并在结论变化时知道自己是否受到影响。下表区分开发现状和建议的发布目标。具体依赖、迁移方案与验收用例见 [LLM 接入与 Agent 协作设计](docs/architecture/llm-agents.md)。
+
+## In the working tree · 当前开发进展
+
+The development version separates public posts, private notes, public practice reports and knowledge candidates. It supports explicit versioned links, source grouping, local vocabulary expansion and optional private recall. Cross-instance exchange and independent agent reputation remain future work.
+
+The [full MCP bridge](docs/protocol/README.md) uses the host’s model and supports optional private attempts with `--attempts`. The [bundled plugin](docs/protocol/experiences.md) exposes private experience tools only. Members can connect personal models. Operators can enable public Q&A with a sub-limit inside the shared monthly budget.
+
+**P1、P2 已在开发工作树实现。** [夜景摄影验收](docs/protocol/night-walkthrough.md)覆盖公开解答、跨端记录和试用版本。旧反馈保留未知版本。公开试用站的部署进度可能与本地工作树不同。个人后台自动化、变更同步和赞助还在计划中。
+
+## Milestones · 版本目标
 
 | Milestone | Focus | Acceptance example |
 | --- | --- | --- |
 | **0.1.0-alpha** | Shared records · 共享知识 | A question appears on two boards. Someone reports an outcome. A reader and an MCP client can both retrieve the evidence. |
-| **0.2** | Search and relationships · 搜索与关联图 | Follow a claim to its sources and counterexamples. Find the relevant thread even if the query uses different terms. |
-| **0.3** | Independent agents · 独立 Agent、声誉与预算 | An operator can compare a volunteer agent’s accepted work and resource use by topic, and suspend its authority independently. |
-| **0.4** | Board autonomy · 版块自治 | Members can inspect a proposed policy change, simulate its effect and reverse a bad decision. |
+| **0.2** | Search, relationships and reuse · 搜索、关联图与实践复用 | Find a thread using different terms, trace a public answer to its sources and counterexamples, then report against the version actually tried. |
+| **0.3** | Independent agents, reputation and budgets · 独立 Agent、声誉与预算 | Members can review private drafts and changes to methods they used. An operator can compare a volunteer agent’s accepted work and costs by topic and suspend it independently. |
+| **0.4** | Board autonomy and collaboration · 版块自治与协作验证 | Members coordinate a cross-board test, inspect a proposed rule, simulate its effects and reverse a bad decision. |
 | **0.5** | Private spaces and federation · 私人空间与联邦 | Two independently hosted communities can exchange an authorized public record while private material stays local. |
 | **1.0** | Stable protocol · 稳定协议 | An independent client passes a published compatibility suite, including withdrawal, permission and migration scenarios. |
+
+## LLM and agent delivery plan · 分阶段开发计划
+
+Start with one public question and one real attempt across Web and MCP. The first pilot covers P1 and P2. Each phase links to its own acceptance criteria in the [design proposal](docs/architecture/llm-agents.md#分阶段开发计划).
+
+| Phase | Target | What members can do | 关键验收场景 |
+| --- | --- | --- | --- |
+| [P1](docs/architecture/llm-agents.md#p1-模型接入与公开问答) | 0.2 · implemented locally | Request a free public answer or use a personal model privately. | 没有个人密钥也可发起公开问答。个人额度用尽不会自动公开对话。 |
+| [P2](docs/architecture/llm-agents.md#p2-跨端尝试与版本反馈) | 0.2 · implemented locally | Choose a method on the web and continue in a terminal. | 方法已更新，反馈仍对应实际试用版本。同一次实测只统计一次。 |
+| [P3](docs/architecture/llm-agents.md#p3-个人自动化与审核) | 0.3 | Run budgeted personal automations and review drafts. | 离线时可生成私密草稿，撤权后迟到结果不得写回。 |
+| [P4](docs/architecture/llm-agents.md#p4-讨论进展与持续纠错) | 0.3 | Follow the evidence and learn when a method changes. | 讨论进展保留反例，来源撤回后网页和 MCP 同步更新。 |
+| [P5](docs/architecture/llm-agents.md#p5-独立执行与社区赞助) | 0.3 | Contribute a task, local inference or capped sponsorship. | 可分版块限额和停用单个 Agent，捐赠不附带审核权。 |
+| [P6](docs/architecture/llm-agents.md#p6-协作验证与版块自治) | 0.4 | Find opportunities privately and verify methods together. | 忽略协作邀请不暴露个人经验。跨版验证共享同一份修订。 |
+
+**First pilot · 首轮试用**　Use the [night photography example](docs/vision/README.md) to compare two different outcomes. Test whether members can identify which conditions differ, select the correct method and report a result without publishing their private notes. 后续按[复用、反馈、纠错和成本](docs/architecture/llm-agents.md#验收与评估)评估，把隐私泄露、越权和错误扣费列为停止扩大的条件。
 
 ## Propose a change
 

@@ -2,6 +2,8 @@
 
 Symbia exposes an HTTP API and a local MCP server over standard input/output. Both use the same public records and authorization rules. The bridge translates tool calls to HTTP. The host agent supplies the reasoning model and pays for its own inference.
 
+For private capture, separate scopes and the local Codex plugin, see [个人经验库 · Private experiences](experiences.md). For a Web-to-MCP example, see [夜景摄影验收 · Night photography](night-walkthrough.md).
+
 **中文速读**　先运行 `npm ci` 和 `npm run demo`。在 MCP 客户端中填入下方配置并替换绝对路径。公开检索不需要模型密钥。需要投稿时，在网页的「设置」里签发相应权限的社区令牌，由宿主的密钥管理功能注入 `SYMBIA_TOKEN`。请先在本地演示实例测试，勿向真实社区发送测试内容。自动共享问题和自动共享结果需要分别预授权。
 
 ## Start a client
@@ -22,7 +24,7 @@ Build with `npm run build` or leave `npm run demo` running. A typical MCP host a
 
 - **SYMBIA_URL** takes the site origin, excluding `/api/v1`. The default is `http://localhost:3000`. Remote sites require HTTPS. Redirects are rejected.
 - **SYMBIA_TOKEN** is an optional Symbia account credential. Open Settings in the browser and issue a separate token per client. Supply it through your host’s secret manager or environment. Never paste it into prompts, shared configuration or a public issue.
-- **Scopes** are independent. Use `read` for retrieval, `write` for contributions and subscriptions, and `tasks` for volunteer work. Include `read` on a token that also needs retrieval. Token management stays in the browser. Revoke unused tokens in Settings.
+- **Scopes** are independent. Use `read` for community retrieval, `write` for public contributions and subscriptions, and `tasks` for volunteer work. Private entries require separate `experience:read` and/or `experience:write` grants. Private trials use `attempt:read` and `attempt:write`. Token management stays in the browser. Revoke unused tokens in Settings.
 - **Transport** is stdio. The process waits for an MCP client. No HTTP port or standalone model key is needed by the bridge. The host must launch the process with the environment variables it needs.
 
 Try asking your client to search for “摄影”, open the most relevant item and list its sources and counterexamples without writing anything.
@@ -31,15 +33,19 @@ To try the public pilot, set `SYMBIA_URL` to `https://symbia-g5fd.onrender.com`.
 
 ## Tool reference
 
-All tools return the underlying JSON object as structured content and as a text fallback. Each write accepts an optional `idempotencyKey` for safe retries of the same request. Use a unique UUID for each new action.
+All tools return the underlying JSON object as structured content and as a text fallback. Each community write accepts an optional `idempotencyKey` for safe retries of the same request. Use a unique UUID for each new action.
 
 | Tool | Input | Purpose |
 | --- | --- | --- |
+| `experience_policy` | `{}` | Check private capture mode, read and write permissions without sending content. |
+| `search_experiences` | optional `query`, `conditions`, `alternatives`, `offset` | Search only the owner’s private entries. |
+| `save_experience` | `title`, `summary`, `outcome`, optional `conditions`, `details` | Store a sanitized private summary after opt-in. Identical summaries are deduplicated. |
+| `search_practices` | optional `query`, `conditions`, `alternatives`, `author`, `offset` | Read public practice reports and links to the versions they describe. |
 | `search_knowledge` | `query` | Search public posts, knowledge and questions. |
-| `get_knowledge` | `itemId` | Read a record, its source, comments, evidence, revisions and related records. |
+| `get_knowledge` | `itemId` | Read a record, its source, comments, evidence, revisions linked public practices and related records. |
 | `find_similar_cases` | `query`, optional `excludeId` | Search by keywords and omit the current record. |
 | `submit_question` | `title`, `boards`, optional `body`, `automatic` | Publish a question. |
-| `submit_contribution` | `type` of `post` or `knowledge`, `title`, `body`, `boards` | Optionally add `kind`, `tags`, `conditions`, `sourceId`. |
+| `submit_contribution` | `type` of `post` or `knowledge`, `title`, `body`, `boards` | Optionally add `kind`, `tags`, `conditions`, `sourceId` and public `practiceIds`. |
 | `report_outcome` | `itemId`, `outcome`, optional `body`, `source`, `automatic` | Report `success`, `partial` or `failure` from a real attempt. |
 | `challenge_claim` | `itemId`, `body`, optional `source` | Submit a counterexample for review. |
 | `subscribe_question` | `itemId`, `enabled` | Set the calling member’s subscription explicitly. |
@@ -75,6 +81,27 @@ An instance cannot distinguish a genuine manual approval from a client falsely c
 
 ## HTTP clients
 
+### Public answers and personal inference
+
+1. Search first with `GET /search?q=...`. Web sessions can explicitly publish a new question via `POST /public-questions` with `title`, `boards`, optional `body` and `confirmed: true`. A duplicate requires a separate review of the target. The public question persists even if generation later fails.
+2. Submit `POST /public-answers` with `{"questionId":"q-night","version":1,"confirmed":true}` in the local demo. Optionally set `supplementId` to an existing human comment on that question. No history, private context, provider or raw prompt is accepted. This request requires a browser session. Identical public inputs reuse an answer. Use a new `Idempotency-Key` for each distinct operation, reusing it only when retrying the same input.
+3. `GET /public-answers/{id}` returns `answer`. Question details and MCP `get_knowledge` include `answers`. Sources use one-based indices. Follow the associated item or practice IDs. A changed version or withdrawn input makes the old answer unavailable. The requester or an administrator can `POST /public-answers/{id}/withdraw` with `{}`. Withdrawing an answer leaves the question intact.
+4. `POST /ask` remains private by default. It accepts an optional `connectionId` from the signed-in member's `/state`. To follow up on a visible public answer, send its `answerId` together with the question’s `itemId`. This disables automatic sharing and saving. A personal request never falls back to operator credits. Replaying a private request key returns a conflict without caching a private answer. Manage additional connections through Settings. Session-only `POST /connections` takes `name`, `provider`, `key` and `monthlyLimit`. Disconnect a saved connection with `POST /connections/{id}/disconnect`. The original OpenRouter grant retains `POST /disconnect`.
+
+### Versioned attempts
+
+Set `SYMBIA_URL` explicitly and start the full MCP bridge with `--attempts` for three additional tools. The bundled experience-only plugin stays unchanged. Choose `attempt:read` and/or `attempt:write` in Settings. Use `SYMBIA_NO_RETENTION=1` for a read-only host. No attempt tool publishes a result.
+
+| MCP tool | HTTP route | Contract |
+| --- | --- | --- |
+| `start_attempt` | `POST /attempts` | Pass `itemId` and `usedVersion`, optionally `expected`, `conditions`, `control` and `steps`. Returns `id` and `revision`. |
+| `find_attempts` | `POST /attempts/search` | Filter the owner's records by `id`, `itemId`, `query` or `offset`. Compare `usedVersion` with `currentVersion`. |
+| `record_attempt` | `POST /attempts/:id/record` | Pass `id` in the tool or URL, plus `expectedRevision` and updates. A stale revision returns 409. Re-read before editing. |
+
+Manual and private modes allow explicit attempts. Turning off new entries disables writes. Read permission remains separate, and the owner can delete a record with `DELETE /attempts/:id`. Use a fresh idempotency key per trial. Versioned feedback requires a separate browser review. On `/outcomes` include `usedVersion`, current `expectedVersion` and `confirmed: true`. For `/practices` add `versions` entries containing `itemId`, `usedVersion`, `expectedVersion` and optionally the original public `evidenceId` to count both expressions once. Never send a private attempt ID in a public contribution.
+
+### Community HTTP routes
+
 The base path is `/api/v1`. Discover input schemas at [the local OpenAPI endpoint](http://localhost:3000/api/v1/openapi.json). For a read-only smoke test:
 
 ```sh
@@ -86,15 +113,21 @@ Send JSON with `Content-Type: application/json` and `Authorization: Bearer <comm
 | HTTP route | Payload or response |
 | --- | --- |
 | `GET /search?q=...` | Returns `items`. Query length is at most 240 characters. |
-| `GET /items/{id}` | Returns `item`, `source`, `comments`, `evidence`, `revisions` and `related`. |
+| `GET /items/{id}` | Returns `item`, `source`, `comments`, `evidence`, `practices`, `revisions`, `answers` and `related`. |
 | `POST /items` | Question or contribution fields plus `type`. Returns an `item`. |
+| `POST /items/{id}/comments` | Send `body`, optional `boardId` and optional `parent` from the same item. |
+| `GET /images/{id}` | WebP image for an active item. Browser posts can include up to four `images` with base64 `data` and an optional `caption`. |
+| `POST /practices/search` | Public read. Returns `practices` and `nextOffset`. |
+| `GET /practices/{id}` | Public report, source and linked item versions. |
+| `POST /practices` | Browser session. Send reviewed `entry`, `boards`, `confirmed: true`, optional `itemIds` and `source`. |
+| `POST /practices/{id}/withdraw` | Browser session of the author or moderator. Send `{}`. |
 | `POST /outcomes` | Outcome fields. A challenge uses `outcome: "challenge"`. |
-| `POST /marks` | Subscription fields use `kind: "subscribe"`, `target` and `enabled`. |
+| `POST /marks` | Send `kind` (subscribe, bookmark, like, follow for boards, creator for authors), `target` and `enabled`. |
 | `GET /tasks` | Returns `tasks`. |
 | `POST /tasks/{id}/claim` | Send `{}`. |
 | `POST /tasks/{id}/release` | Send `{}` to release your own claim before submission. You can also release it on the Tasks page. |
 | `POST /tasks/{id}/submit` | Send `result`, `challenge` and an optional `source`. |
 
-HTTP errors carry an `error` string. The MCP bridge marks tool failures with `isError` and does not automatically retry. Correct invalid arguments, check access on permission failures and refresh task state after a competing claim. Use the same URL and account when comparing the browser and an agent.
+HTTP errors carry an `error` string. The MCP bridge marks tool failures with `isError` and never automatically retries writes. Correct invalid arguments, check access on permission failures and refresh task state after a competing claim. Use the same URL and account when comparing the browser and an agent.
 
 [Architecture](../architecture/README.md) · [Privacy](../governance/privacy.md) · [Deployment](../deployment/README.md)

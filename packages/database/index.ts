@@ -1,9 +1,8 @@
 import { PGlite } from '@electric-sql/pglite'
 import pg from 'pg'
-import { drizzle as lite } from 'drizzle-orm/pglite'
-import { drizzle as node } from 'drizzle-orm/node-postgres'
-import { desc, sql } from 'drizzle-orm'
-import { ddl, items } from './schema.ts'
+import { ddl } from './schema.ts'
+import { expanded, rankedSQL } from './search.ts'
+export { terms } from './search.ts'
 export interface DB {
   rows<T = any>(query: string, args?: any[]): Promise<T[]>
   one<T = any>(query: string, args?: any[]): Promise<T | undefined>
@@ -33,7 +32,6 @@ export async function openStore(config: { url?: string; dir?: string } = {}): Pr
     : undefined
   pool?.on('error', () => console.error('Postgres idle connection closed'))
   const p = pool ? null : new PGlite(config.dir)
-  const orm = pool ? node(pool) : lite(p!)
   const db = pool
     ? adapter(
         (s, a) => pool.query(s, a),
@@ -63,47 +61,17 @@ export async function openStore(config: { url?: string; dir?: string } = {}): Pr
     ...db,
     close: () => (pool ? pool.end() : p!.close()),
     async search(text) {
-      const tokens = terms(text)
-      if (!tokens.length) return []
-      const doc = sql`lower(${items.title} || ' ' || ${items.body} || ' ' || array_to_string(${items.tags},' ') || ' ' || ${items.conditions})`
-      const score = sql.join(
-        tokens.map(
-          (t) =>
-            sql`case when strpos(lower(${items.title}),${t})>0 then 4 when strpos(${doc},${t})>0 then 1 else 0 end`,
-        ),
-        sql` + `,
+      if (!text.trim()) return []
+      const rows = await db.rows(
+        rankedSQL(
+          `SELECT id,created_at,title,conditions,
+          body || ' ' || array_to_string(tags,' ') || ' ' || conditions || ' ' || invite AS document
+         FROM items WHERE status NOT IN ('withdrawn','superseded','draft')`,
+          1,
+        ) + ' LIMIT 40',
+        [expanded(text), []],
       )
-      const found = await orm
-        .select({ id: items.id })
-        .from(items)
-        .where(sql`${items.status} not in ('withdrawn','superseded','draft') and (${score})>0`)
-        .orderBy(sql`(${score}) desc`, desc(items.createdAt))
-        .limit(40)
-      return found.map((row) => row.id)
+      return rows.map((r) => r.id)
     },
   }
-}
-export function terms(text: string) {
-  const words = Array.from(new Intl.Segmenter('zh', { granularity: 'word' }).segment(text.toLowerCase()))
-    .filter((x) => x.isWordLike)
-    .map((x) => x.segment)
-    .filter(
-      (x) =>
-        x.length > 1 &&
-        ![
-          '怎么',
-          '为什么',
-          '出现',
-          '什么',
-          '一个',
-          '这个',
-          '可以',
-          'the',
-          'how',
-          'what',
-          'are',
-          'and',
-        ].includes(x),
-    )
-  return [...new Set(words.length ? words : [text.trim().toLowerCase()].filter(Boolean))].slice(0, 12)
 }

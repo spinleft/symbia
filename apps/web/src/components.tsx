@@ -14,6 +14,8 @@ import {
   Boxes,
   Bot,
   MessageCircle,
+  Heart,
+  UsersRound,
   Bookmark,
   Share2,
   BellPlus,
@@ -198,6 +200,7 @@ export function Tabs({
     <nav className="tabs">
       {values.map((x, i) => (
         <button
+          type="button"
           key={x}
           aria-pressed={value === i}
           className={value === i ? 'chosen' : ''}
@@ -292,11 +295,78 @@ export function BoardPicker({ value, set }: { value: string[]; set: (x: string[]
     </fieldset>
   )
 }
+export function FollowCreator({ id }: { id: string }) {
+  const { s, marked, toggle, t } = useStore()
+  if (!s.user || s.user.id === id || id === 'symbia') return null
+  const follows = marked('creator', id)
+  return (
+    <button
+      type="button"
+      className="follow-author push"
+      aria-pressed={follows}
+      onClick={() => toggle('creator', id)}
+    >
+      {follows ? t('已关注', 'Following') : t('＋ 关注', '＋ Follow')}
+    </button>
+  )
+}
+export function Gallery({ item, full = false }: { item: Item; full?: boolean }) {
+  if (!item.images.length) return null
+  return (
+    <div className={'gallery ' + (full ? 'full' : 'grid-' + item.images.length)}>
+      {item.images.map((im) => {
+        const url = '/api/v1/images/' + im.id
+        const picture = <img loading="lazy" src={url} alt={im.caption || item.title} />
+        return (
+          <figure key={im.id}>
+            {full ? (
+              <a target="_blank" rel="noopener noreferrer" href={url}>
+                {picture}
+              </a>
+            ) : (
+              picture
+            )}
+            {full && im.caption && <figcaption>{im.caption}</figcaption>}
+          </figure>
+        )
+      })}
+    </div>
+  )
+}
+export function PracticeHint({ item }: { item: Item }) {
+  const { t } = useStore()
+  const r = item.reports
+  return (
+    <span className="practice-hint">
+      {t('社区实践', 'Community reports')} · {r.total} {t('条', 'reports')} · {r.sources}{' '}
+      {t('个来源', 'sources')}
+      {r.success > 0 && (
+        <span>
+          {' '}
+          · {r.success} {t('有效', 'worked')}
+        </span>
+      )}
+      {r.partial > 0 && (
+        <span>
+          {' '}
+          · {r.partial} {t('部分有效', 'partial')}
+        </span>
+      )}
+      {r.failure + r.challenge > 0 && (
+        <strong>
+          {' '}
+          · {r.failure + r.challenge} {t('失败或质疑', 'failures or challenges')}
+        </strong>
+      )}
+    </span>
+  )
+}
 export function Actions({ item }: { item: Item }) {
   const { marked, toggle, t, notice, send, s } = useStore()
   const [report, setReport] = useState(false)
   const [reason, setReason] = useState('')
   const [copy, setCopy] = useState('')
+  const liked = marked('like', item.id)
   const sub = marked('subscribe', item.id)
   const saved = marked('bookmark', item.id)
   async function share() {
@@ -310,6 +380,18 @@ export function Actions({ item }: { item: Item }) {
   }
   return (
     <div className="actions">
+      {item.type === 'post' && (
+        <button
+          className="like"
+          aria-pressed={liked}
+          title={t('喜欢', 'Like')}
+          aria-label={t('喜欢', 'Like')}
+          onClick={() => toggle('like', item.id)}
+        >
+          <Heart fill={liked ? 'currentColor' : 'none'} />
+          {item.likes}
+        </button>
+      )}
       <Link aria-label={t('评论', 'Replies')} to={'/i/' + item.id + '#comments'}>
         <MessageCircle />
         {item.comments}
@@ -386,12 +468,15 @@ export function Card({ item }: { item: Item }) {
               <CircleHelp size={14} />
               {name(item.type)}
             </span>
-          ) : null}
+          ) : (
+            <FollowCreator id={item.author} />
+          )}
         </div>
       </div>
       <Link className="post-main" to={path}>
         <h2>{item.title}</h2>
         <p>{item.body.replace(/[*#_>`]/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')}</p>
+        <Gallery item={item} />
         {item.id === 'example-night' ? <Cover id="p-night" /> : s.demo && <Cover id={item.id} />}
       </Link>
       <div className="row wrap categories">
@@ -405,10 +490,16 @@ export function Card({ item }: { item: Item }) {
         ))}
         {item.type === 'knowledge' && (
           <span className="tiny push">
-            {t('证据', 'Evidence')} {item.evidence} · v{item.version}
+            {t('证据', 'Evidence')} {item.reports.total} · v{item.version}
           </span>
         )}
       </div>
+      {item.type === 'post' && item.reports.total > 0 && (
+        <Link className="card-reports" to={path + '#practice'}>
+          <PracticeHint item={item} />
+          <ChevronRight size={14} />
+        </Link>
+      )}
       <Actions item={item} />
     </article>
   )
@@ -484,10 +575,34 @@ export function Rail() {
     .filter((i) => i.type === 'question' && !['reviewed', 'withdrawn', 'superseded'].includes(i.status))
     .sort((a, b) => b.demands - a.demands)
     .slice(0, 4)
-  const knowledge = s.items.filter((i) => i.type === 'knowledge').slice(0, 3)
+  const invites = s.items.filter((i) => i.type === 'post' && i.invite).slice(0, 3)
+  const recent = s.notifications.filter((n) => !n.read).slice(0, 3)
   return (
     <>
       <AskBox />
+      {!!recent.length && (
+        <section className="panel rail-box">
+          <div className="row between">
+            <h3>
+              <BellRing size={17} />
+              {t('最近进展', 'Recent updates')}
+            </h3>
+            <Link to="/notifications" aria-label={t('查看通知', 'See notifications')}>
+              <ArrowRight size={16} />
+            </Link>
+          </div>
+          {recent.map((n) => (
+            <Link
+              className="stack-sm"
+              key={n.id}
+              to={'/i/' + n.itemId + (n.commentId ? '#c-' + n.commentId : '')}
+            >
+              <span>{n.title}</span>
+              <small>{t(n.text.split(' · ')[0], n.text.split(' · ')[1] ?? n.text)}</small>
+            </Link>
+          ))}
+        </section>
+      )}
       {!!open.length && (
         <section className="panel rail-box">
           <div className="row between">
@@ -512,19 +627,17 @@ export function Rail() {
           ))}
         </section>
       )}
-      {!!knowledge.length && (
+      {!!invites.length && (
         <section className="panel rail-box">
-          <div className="row between">
-            <h3>
-              <Library size={18} />
-              {t('知识更新', 'Knowledge updates')}
-            </h3>
-            <Link to="/knowledge" aria-label={t('全部知识', 'All knowledge')}>
-              <ArrowRight size={16} />
+          <h3>
+            <UsersRound size={18} />
+            {t('一起探索', 'Try together')}
+          </h3>
+          {invites.map((i) => (
+            <Link key={i.id} className="stack-sm" to={'/i/' + i.id + '#practice'}>
+              <strong>{i.title}</strong>
+              <small>{i.invite}</small>
             </Link>
-          </div>
-          {knowledge.map((i) => (
-            <MiniLink key={i.id} item={i} />
           ))}
         </section>
       )}

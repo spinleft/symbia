@@ -1,7 +1,10 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { DB } from '../../packages/database/index.ts'
+import type { ModelProvider } from '../../packages/agents/providers.ts'
+import { connectionSchema, grantSchema } from '../../packages/protocol/index.ts'
+import { modelConnections } from './connections.ts'
 
 export interface AuthConfig {
   demo: boolean
@@ -10,6 +13,7 @@ export interface AuthConfig {
   githubSecret: string
   adminGithubId: string
   encryptionKey: string
+  modelProviders?: ModelProvider[]
 }
 interface User {
   id: string
@@ -31,6 +35,7 @@ interface TokenInfo {
 }
 export interface Auth {
   resolve(req: FastifyRequest, reply: FastifyReply, autoDemo?: boolean): Promise<Identity | null>
+  connections: ReturnType<typeof modelConnections>
   key(userId: string): Promise<string | null>
   tokens(userId: string): Promise<TokenInfo[]>
 }
@@ -38,36 +43,10 @@ export interface Auth {
 const ttl = 30 * 24 * 60 * 60
 const random = () => randomBytes(32).toString('base64url')
 const digest = (value: string) => createHash('sha256').update(value).digest('base64url')
-const grantSchema = z
-  .object({
-    name: z.string().trim().min(1).max(60),
-    scopes: z
-      .array(z.enum(['read', 'write', 'tasks']))
-      .min(1)
-      .max(3),
-  })
-  .strict()
 const callbackSchema = z.object({
   code: z.string().min(1).max(2048),
   state: z.string().length(43),
 })
-
-// Bind each ciphertext to the account it authorizes. The AES key lives outside the DB.
-function seal(master: Buffer, uid: string, secret: string) {
-  const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', master, iv)
-  cipher.setAAD(Buffer.from('symbia/openrouter/v1/' + uid))
-  const data = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()])
-  return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64')
-}
-
-function open(master: Buffer, uid: string, encrypted: string) {
-  const bytes = Buffer.from(encrypted, 'base64')
-  const cipher = createDecipheriv('aes-256-gcm', master, bytes.subarray(0, 12))
-  cipher.setAAD(Buffer.from('symbia/openrouter/v1/' + uid))
-  cipher.setAuthTag(bytes.subarray(12, 28))
-  return Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString('utf8')
-}
 
 async function remote(url: string, options: RequestInit): Promise<unknown> {
   const response = await fetch(url, {
@@ -137,6 +116,11 @@ const tables = [
   `CREATE TABLE IF NOT EXISTS auth_router (
     owner_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, encrypted text NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS auth_connections (
+    id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name text NOT NULL, provider text NOT NULL, encrypted text NOT NULL, monthly_limit numeric(14,8) NOT NULL
+  )`,
+  'CREATE INDEX IF NOT EXISTS auth_connection_owner ON auth_connections(owner_id)',
   'CREATE INDEX IF NOT EXISTS auth_session_expiry ON auth_sessions(expires_at)',
   'CREATE INDEX IF NOT EXISTS auth_pending_expiry ON auth_pending(expires_at)',
   'CREATE INDEX IF NOT EXISTS auth_tokens_owner ON auth_tokens(owner_id)',
@@ -153,6 +137,7 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
     throw new Error('Demo authentication disabled in production')
   }
   for (const sql of tables) await db.rows(sql)
+  const connections = modelConnections(db, master, config.demo, config.modelProviders)
 
   const cookie = { path: '/', httpOnly: true, sameSite: 'lax' as const, secure }
   const prefix = secure ? '__Host-symbia_' : 'symbia_'
@@ -172,7 +157,9 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
         [id],
       )
       if (!user) return null
-      await tx.rows('DELETE FROM auth_sessions WHERE digest=$1 OR expires_at<=now()', [sessionHash(req)])
+      await tx.rows('DELETE FROM auth_sessions WHERE digest=$1 OR expires_at<=now()', [
+        sessionHash(req),
+      ])
       await tx.rows(`INSERT INTO auth_sessions(digest,owner_id,expires_at) VALUES($1,$2,$3)`, [
         digest(secret),
         id,
@@ -227,11 +214,16 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
     const github = provider === 'github'
     app.get(route, async (req, reply) => {
       reply.header('Cache-Control', 'no-store')
-      if (req.headers.authorization !== undefined) return reply.code(403).send({ error: 'session_only' })
-      if (config.demo || (github ? !config.githubId || !config.githubSecret : master.length !== 32)) {
+      if (req.headers.authorization !== undefined)
+        return reply.code(403).send({ error: 'session_only' })
+      if (
+        config.demo ||
+        (github ? !config.githubId || !config.githubSecret : master.length !== 32)
+      ) {
         return reply.redirect('/?authError=unavailable')
       }
-      if (!github && !(await member(req, reply))) return reply.redirect('/?authError=login_required')
+      if (!github && !(await member(req, reply)))
+        return reply.redirect('/?authError=login_required')
       const state = random()
       const browser = random()
       const verifier = random()
@@ -293,7 +285,7 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
         await db.rows(
           `INSERT INTO auth_router(owner_id,encrypted) VALUES($1,$2)
            ON CONFLICT(owner_id) DO UPDATE SET encrypted=excluded.encrypted`,
-          [user.id, seal(master, user.id, grant.key)],
+          [user.id, connections.sealLegacy(user.id, grant.key)],
         )
         return reply.redirect('/settings')
       } catch {
@@ -315,20 +307,46 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
     })
   }
   app.post(base + '/logout', async (req, reply) => {
-    if (req.headers.authorization !== undefined) return reply.code(403).send({ error: 'session_only' })
+    if (req.headers.authorization !== undefined)
+      return reply.code(403).send({ error: 'session_only' })
     await db.rows('DELETE FROM auth_sessions WHERE digest=$1', [sessionHash(req)])
     if (config.demo) reply.setCookie(sid, 'out', { ...cookie, maxAge: ttl })
     else reply.clearCookie(sid, cookie)
     return { ok: true }
   })
+  async function disconnectRouter(owner: string, req: FastifyRequest) {
+    await db.tx(async (t) => {
+      await t.rows('DELETE FROM auth_router WHERE owner_id=$1', [owner])
+      await t.rows('DELETE FROM auth_pending WHERE session_hash=$1 AND provider=$2', [
+        sessionHash(req),
+        'openrouter',
+      ])
+    })
+    return { ok: true }
+  }
   app.post(base + '/disconnect', async (req, reply) => {
     const user = await member(req, reply)
     if (!user) return reply.code(403).send({ error: 'session_required' })
-    await db.rows('DELETE FROM auth_router WHERE owner_id=$1', [user.id])
-    await db.rows('DELETE FROM auth_pending WHERE session_hash=$1 AND provider=$2', [
-      sessionHash(req),
-      'openrouter',
-    ])
+    return disconnectRouter(user.id, req)
+  })
+  app.post(base + '/connections', async (req, reply) => {
+    const user = await member(req, reply)
+    if (!user) return reply.code(403).send({ error: 'session_required' })
+    const input = connectionSchema.safeParse(req.body)
+    if (!input.success) return reply.code(400).send({ error: 'Invalid model connection' })
+    return connections.add(user.id, input.data)
+  })
+  app.post<{ Params: { id: string } }>(base + '/connections/:id/disconnect', async (req, reply) => {
+    const user = await member(req, reply)
+    if (!user) return reply.code(403).send({ error: 'session_required' })
+    if (!z.strictObject({}).safeParse(req.body).success)
+      return reply.code(400).send({ error: 'Invalid request' })
+    if (req.params.id === 'openrouter') return disconnectRouter(user.id, req)
+    const row = await db.one(
+      'DELETE FROM auth_connections WHERE owner_id=$1 AND id=$2 RETURNING id',
+      [user.id, req.params.id],
+    )
+    if (!row) return reply.code(404).send({ error: 'Connection unavailable' })
     return { ok: true }
   })
   app.post(base + '/tokens', async (req, reply) => {
@@ -338,13 +356,10 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_grant' })
     const token = 'sym_' + random()
     const { name, scopes } = parsed.data
-    await db.rows('INSERT INTO auth_tokens(id,owner_id,digest,name,scopes) VALUES($1,$2,$3,$4,$5)', [
-      randomUUID(),
-      user.id,
-      digest(token),
-      name,
-      [...new Set(scopes)],
-    ])
+    await db.rows(
+      'INSERT INTO auth_tokens(id,owner_id,digest,name,scopes) VALUES($1,$2,$3,$4,$5)',
+      [randomUUID(), user.id, digest(token), name, [...new Set(scopes)]],
+    )
     reply.header('Cache-Control', 'no-store')
     return { token }
   })
@@ -356,6 +371,7 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
   })
   return {
     resolve,
+    connections,
     async tokens(userId) {
       return db.rows<TokenInfo>(
         'SELECT id,name,scopes FROM auth_tokens WHERE owner_id=$1 ORDER BY name,id',
@@ -363,18 +379,7 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
       )
     },
     async key(userId) {
-      if (master.length !== 32) return null
-      const stored = await db.one<{ encrypted: string }>(
-        'SELECT encrypted FROM auth_router WHERE owner_id=$1',
-        [userId],
-      )
-      if (!stored) return null
-      try {
-        return open(master, userId, stored.encrypted)
-      } catch {
-        // An account with a revoked or mismatched encryption key can reconnect.
-        return null
-      }
+      return (await connections.load(db, userId, 'openrouter'))?.key ?? null
     },
   }
 }

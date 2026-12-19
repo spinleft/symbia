@@ -1,9 +1,10 @@
 import { defineConfig } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-const baseURL = 'http://127.0.0.1:3199'
+const port = process.env.SYMBIA_TEST_PORT || '3199'
+const baseURL = 'http://127.0.0.1:' + port
 export default defineConfig({
   testDir: './tests',
-  testMatch: 'browser.spec.ts',
+  testMatch: ['browser.spec.ts', 'night.spec.ts'],
   workers: 1,
   timeout: 45000,
   use: {
@@ -15,6 +16,10 @@ export default defineConfig({
     command: 'node apps/server/dist/index.js --demo',
     url: baseURL + '/healthz',
     timeout: 60000,
-    env: { PORT: '3199', SYMBIA_DEMO_DIR: '.data/test-' + randomUUID() },
+    env: {
+      PORT: port,
+      PUBLIC_ANSWER_BUDGET_USD: '1',
+      SYMBIA_DEMO_DIR: '.data/test-' + randomUUID(),
+    },
   },
 })

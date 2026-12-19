@@ -13,6 +13,9 @@ import {
 import type { DB } from '../../packages/database/index.ts'
 import { isSensitive } from '../../packages/agents/index.ts'
 import type { Auth } from './auth.ts'
+import { modeFor } from './experiences.ts'
+import { publishPractice, withdrawPractice } from './practices.ts'
+import { unsafeSummary } from '../../packages/protocol/experience-safety.ts'
 
 export type Member = NonNullable<Awaited<ReturnType<Auth['resolve']>>>
 export async function consent(db: DB, owner: string) {
@@ -38,6 +41,19 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
   const author = member.user.id
   const admin = member.user.role === 'admin' && member.scopes === null
   const session = member.scopes === null
+  if (path === '/outcomes' && (data.usedVersion || data.expectedVersion || data.confirmed)) {
+    check(session && !data.automatic, 403, 'Review in the browser first')
+    check(
+      data.confirmed && data.usedVersion && data.expectedVersion && data.outcome !== 'challenge',
+      400,
+      'Confirm the tried and current revisions',
+    )
+    check(
+      !unsafeSummary({ title: data.source ?? '', summary: data.body }),
+      422,
+      'Remove credentials, personal paths and contact details',
+    )
+  }
   const signature = createHash('sha256')
     .update(JSON.stringify([path, id, data]))
     .digest('hex')
@@ -59,7 +75,17 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
     }
   }
   let result: any = { ok: true }
+  if (data.automatic && (path === '/items' || path === '/outcomes'))
+    check((await modeFor(db, author, true)) === 'manual', 403, 'Automatic sharing disabled in this mode')
   switch (path) {
+    case '/practices':
+      check(session, 403, 'Review in the browser first')
+      result = await publishPractice(db, author, data)
+      break
+    case '/practices/:id/withdraw':
+      check(session, 403, 'Browser session required')
+      result = await withdrawPractice(db, author, admin, id)
+      break
     case '/items': {
       if (data.automatic) {
         check((await consent(db, author)).questions, 403, 'Question sharing disabled')
@@ -76,6 +102,17 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
       }
       const agent = !session || data.automatic ? await identity(db, author, 'personal') : null
       const created = await create(db, author, data, agent)
+      for (const [position, image] of data.images.entries()) {
+        const id = uid()
+        await db.rows('INSERT INTO item_images(id,item,position,caption,data) VALUES($1,$2,$3,$4,$5)', [
+          id,
+          created.id,
+          position,
+          image.caption,
+          Buffer.from(image.data, 'base64'),
+        ])
+        created.images.push({ id, caption: image.caption })
+      }
       result = { item: created }
       if (data.type === 'question')
         await db.rows(
@@ -88,8 +125,14 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
       const row = await getItem(db, id, true)
       check(!data.boardId || row.boards.includes(data.boardId))
       const comment = uid()
+      if (data.parent)
+        check(
+          await db.one('SELECT id FROM comments WHERE id=$1 AND item=$2', [data.parent, id]),
+          400,
+          'Reply must belong to this post',
+        )
       await db.rows(
-        'INSERT INTO comments(id,item,author,agent,body,board_id) VALUES($1,$2,$3,$4,$5,$6)',
+        'INSERT INTO comments(id,item,author,agent,body,board_id,parent) VALUES($1,$2,$3,$4,$5,$6,$7)',
         [
           comment,
           id,
@@ -97,10 +140,18 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
           session ? null : await identity(db, author, 'personal'),
           data.body,
           data.boardId ?? null,
+          data.parent ?? null,
         ],
       )
-      await notify(db, id, '收到新讨论 · New comment')
-      await emit(db, id, 'comment', comment)
+      await notify(
+        db,
+        id,
+        data.parent ? '收到新回复 · New reply' : '收到新讨论 · New comment',
+        author,
+        data.parent,
+        comment,
+      )
+      await emit(db, id, 'comment', comment, row.type !== 'post' || row.analyze)
       break
     }
     case '/items/:id/review': {
@@ -121,7 +172,20 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
       if (data.enabled) {
         if (data.kind === 'follow')
           check(await db.one('SELECT id FROM boards WHERE id=$1', [data.target]), 404, 'Board not found')
-        else await getItem(db, data.target)
+        else if (data.kind === 'creator') {
+          check(data.target !== author, 400, 'You cannot follow yourself')
+          check(
+            await db.one(
+              `SELECT id FROM users WHERE id=$1 AND NOT banned AND
+            (EXISTS (SELECT FROM items WHERE author=$1 AND status NOT IN ('draft','withdrawn'))
+              OR EXISTS(SELECT FROM comments c JOIN items i ON c.item=i.id WHERE c.author=$1 AND i.status NOT IN ('draft','withdrawn'))
+              OR EXISTS(SELECT FROM practices WHERE author=$1 AND NOT withdrawn))`,
+              [data.target],
+            ),
+            404,
+            'Creator unavailable',
+          )
+        } else await getItem(db, data.target)
       }
       await db.rows(
         data.enabled
@@ -144,6 +208,12 @@ export async function mutate(db: DB, member: Member, path: string, id: string, d
       await db.rows('UPDATE notices SET seen=true WHERE owner=$1', [author])
       break
     case '/consent':
+      if (data.questions || data.outcomes)
+        check(
+          (await modeFor(db, author, true)) === 'manual',
+          403,
+          'Automatic sharing disabled in this mode',
+        )
       await db.rows(
         'INSERT INTO consents(owner,questions,outcomes) VALUES($1,$2,$3) ON CONFLICT(owner) DO UPDATE SET questions=excluded.questions,outcomes=excluded.outcomes',
         [author, data.questions, data.outcomes],

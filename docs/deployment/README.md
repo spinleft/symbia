@@ -27,6 +27,8 @@ Use the hosting provider’s secret store, or export environment variables befor
 | `ENCRYPTION_KEY` | Stable 32-byte random value encoded as Base64. Store it separately from backups. |
 | `OPENROUTER_API_KEY` | Optional operator credential for public model work. Leave unset to avoid billable public inference. |
 | `PUBLIC_BUDGET_USD` | Monthly application budget for public model work. Start with `2` USD or leave the operator key unset. |
+| `PUBLIC_ANSWER_BUDGET_USD` | Monthly sub-limit for public answers, included in the total above. Defaults to zero in production. Existing answers remain readable. |
+| `MODEL_PROVIDERS_JSON` | Optional array of operator-approved endpoints for personal connections. Defaults to `[]`. Personal API keys belong in the signed-in member's settings. |
 | `POSTGRES_PASSWORD` | Password for the database in the Compose example. Use an independent random value. |
 
 Generate a fresh encryption key locally and save it securely:
@@ -38,6 +40,20 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 Set the GitHub OAuth app’s homepage to the public origin. Register `https://community.example.org/api/v1/auth/github/callback` after substituting your domain. The optional member OpenRouter flow returns to `/api/v1/auth/openrouter/callback` on the same origin. The personal grant and the operator’s public credential are independent.
 
 A GitHub user can join a configured public instance without an invitation. Sign in as the chosen operator first and confirm access to Moderation. A later change to an environment variable alone may not change the role of an existing account. Verify roles before opening registration to a wider audience.
+
+### Enabling public answers and personal connections
+
+Set `OPENROUTER_API_KEY`, `PUBLIC_BUDGET_USD` and a positive `PUBLIC_ANSWER_BUDGET_USD` to allow public Q&A. For example a $2 total and a $0.50 answer cap leave at least $1.50 for maintenance if only answers have run. Both use the same UTC month. A new answer reserves $0.01 before inference. A confirmed duplicate reuses a published answer. A timeout or a missing cost keeps a reservation pending reconciliation. Set the answer sub-limit to `0` and restart to stop new generations. In demo mode, omit this variable for free deterministic answers or set it to `0` to exercise the disabled state.
+
+Existing personal OpenRouter grants still work. With `ENCRYPTION_KEY` configured, members can add separate keys with a monthly spending limit per connection. OpenRouter uses a $0.05 reservation per interactive request. To offer another service, set the following example JSON as one environment value, using your own approved endpoint, model and maximum charge.
+
+```json
+[{"id":"lab","name":"Lab gateway","endpoint":"https://gateway.example.org/v1/chat/completions","models":["lab-model"],"maxCost":0.03}]
+```
+
+Only configure trusted HTTPS endpoints that accept structured chat completions with strict JSON schemas and enforce the indicated per-request USD ceiling. Use provider-side spending controls too. A missing `usage.cost` leaves the full reservation counted. The application rejects redirects. Changing a connection's destination can require the member to reconnect. Do not send private documents to a provider without checking its data policy.
+
+Back up the database before upgrading. Startup adds the answer, connection and attempt records and extends the ledger. Existing operator spend remains in the maintenance category. Older versions do not understand the new accounting categories or versioned feedback. Before rolling back, stop paid traffic, reconcile pending calls and restore a compatible backup in a separate database. Keep the original encryption key with the backup.
 
 ### Option A · Existing PostgreSQL and Node.js
 
@@ -95,6 +111,6 @@ Run the repository scripts from a trusted machine with compatible PostgreSQL cli
 
 本机运行 `npm ci` 和 `npm run demo` 即可体验，演示身份切换只能用于本机。公开试用请使用独立 PostgreSQL、HTTPS 与 GitHub OAuth。配置表见上文。首次登录前先设置运营者的 GitHub 数字 ID，回调地址为站点根地址加 `/api/v1/auth/github/callback`。加密密钥必须稳定保存，并与数据库备份分开放置。
 
-可选择 Node.js、Docker Compose 或新加坡区 Render 网页服务搭配 Neon PostgreSQL。免费服务会休眠，休眠时公共任务暂停，持久数据应放在外部数据库。个人助手使用成员自己的 OpenRouter 授权。先留空公共模型密钥，测试权限、自动贡献、撤回、跨版记录及备份恢复，再按预算开启公共推理。
+可选择 Node.js、Docker Compose 或新加坡区 Render 网页服务搭配 Neon PostgreSQL。免费服务会休眠，休眠时公共任务暂停，持久数据应放在外部数据库。个人助手可使用成员自己的 OpenRouter 授权或由实例批准的兼容连接。先留空公共模型密钥，测试权限、自动贡献、撤回、跨版记录及备份恢复，再按预算开启公共推理。公开问答需要单独设置 `PUBLIC_ANSWER_BUDGET_USD`，计入公共月总额。正式实例每个账号每分钟最多发起 10 次新生成，复用已有答复不扣额度。
 
 生产备份使用 `DATABASE_URL`。恢复必须指定指向独立空库的 `RESTORE_DATABASE_URL`。请在隔离环境中核对备份，确认版本、权限和记录完整后再切换流量。

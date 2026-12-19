@@ -13,6 +13,7 @@
   ],
   "scripts": {
     "build": "npm run compile && vite build apps/web",
+    "plugin": "npm run compile && node scripts/plugin.mjs",
     "compile": "esbuild apps/server/index.ts --bundle --packages=external --platform=node --format=esm --outfile=apps/server/dist/index.js && esbuild apps/mcp/index.ts --bundle --packages=external --platform=node --format=esm --outfile=apps/mcp/dist/index.js",
     "demo": "npm run build && node apps/server/dist/index.js --demo",
     "start": "node apps/server/dist/index.js",
@@ -36,6 +37,7 @@
     "react-markdown": "^10",
     "react-router-dom": "^7",
     "remark-gfm": "^4",
+    "sharp": "^0.35.6",
     "zod": "^4"
   },
   "devDependencies": {

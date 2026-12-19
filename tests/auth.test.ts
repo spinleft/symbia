@@ -237,6 +237,59 @@ describe('agent boundaries', () => {
     expect(result).toMatchObject({ needsReview: true, draft: '' })
   })
 
+  it('requests a private summary only with opt-in and drops unsafe model output', async () => {
+    const note = {
+      title: 'Exposure test',
+      summary: 'Longer exposures reduced stripes.',
+      conditions: 'Street lighting',
+      outcome: 'partial',
+      details: {
+        steps: [{ action: 'Longer exposure', observation: 'Lighter stripes' }],
+        hypotheses: [],
+        limitations: [],
+      },
+    }
+    const reply = (summary = note.summary) =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                answer: 'Check with a second lamp.',
+                draft: '',
+                needsReview: false,
+                experience: { ...note, summary },
+              }),
+            },
+          },
+        ],
+      })
+    const provider = vi
+      .fn()
+      .mockResolvedValueOnce(reply())
+      .mockResolvedValueOnce(reply())
+      .mockResolvedValueOnce(reply('api_key=unsafe'))
+      .mockResolvedValueOnce(reply())
+    vi.stubGlobal('fetch', provider)
+    const input = {
+      ...query,
+      key: 'demo-key',
+      demo: false,
+      message: 'I tried a longer exposure and saw lighter stripes.',
+    }
+    expect((await ask(input)).experience).toBeUndefined()
+    expect((await ask({ ...input, summarize: true })).experience).toEqual(note)
+    expect((await ask({ ...input, summarize: true })).experience).toBeUndefined()
+    expect(
+      (await ask({ ...input, summarize: true, history: [{ role: 'user', content: 'private' }] }))
+        .experience,
+    ).toBeUndefined()
+    expect(
+      provider.mock.calls.map(([, init]) =>
+        Boolean(JSON.parse(init.body).response_format.json_schema.schema.properties.experience),
+      ),
+    ).toEqual([false, true, true, false])
+  })
   it('fails closed without credentials or for unknown models', async () => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)

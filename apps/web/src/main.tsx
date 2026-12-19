@@ -1,4 +1,4 @@
-import { useState, useEffect, type ReactNode } from 'react'
+import { useState, useEffect, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   BrowserRouter,
@@ -17,6 +17,7 @@ import {
   Bell,
   Home,
   BookOpen,
+  NotebookPen,
   CircleHelp,
   ListChecks,
   Settings,
@@ -48,6 +49,7 @@ import {
 import { Provider, useStore, useResource, type Item } from './store'
 import {
   BoardLink,
+  FollowCreator,
   Author,
   Avatar,
   Tabs,
@@ -62,20 +64,22 @@ import {
   MiniLink,
   icons,
 } from './components'
-import { DetailsPage, Compose } from './discussion'
+import { DetailsPage } from './discussion'
+import { Compose } from './composer'
+import { Practices, PracticePage } from './practices'
 import { Agent, Tasks, Preferences, Admin, About } from './workspace'
+import { Experiences } from './experiences'
+import { Attempts } from './attempts'
+import { CommunityAsk, AnswerPage } from './public-qa'
 import './style.css'
 
 function Sidebar({ close }: { close: () => void }) {
   const { s, t, marked, lang, setLang, dark, setDark } = useStore()
   const followed = s.boards.filter((b) => marked('follow', b.id))
   const links = [
-    ['/', Home, t('社区动态', 'Home')],
-    ['/explore', Compass, t('探索版块', 'Explore')],
-    ['/knowledge', BookOpen, t('知识库', 'Knowledge')],
-    ['/questions', CircleHelp, t('问题广场', 'Questions')],
-    ['/tasks', ListChecks, t('公共任务', 'Tasks')],
-    ['/agent', Sparkles, t('个人 Agent', 'My Agent')],
+    ['/', Home, t('首页', 'Home')],
+    ['/explore', Compass, t('探索', 'Explore')],
+    ['/agent', Sparkles, t('我的 Agent', 'My Agent')],
   ] as const
   return (
     <nav className="menu-stack">
@@ -89,11 +93,20 @@ function Sidebar({ close }: { close: () => void }) {
         <NavLink key={to} className="menu-entry" to={to}>
           <Icon />
           {title}
-          {to === '/tasks' && s.tasks.some((x) => x.status === 'open') && (
-            <span className="count">{s.tasks.filter((x) => x.status === 'open').length}</span>
-          )}
         </NavLink>
       ))}
+      {s.user && (
+        <>
+          <NavLink className="menu-entry" to="/attempts">
+            <ListChecks />
+            {t('我的尝试', 'My attempts')}
+          </NavLink>
+          <NavLink className="menu-entry" to="/saved">
+            <Bookmark />
+            {t('收藏', 'Saved')}
+          </NavLink>
+        </>
+      )}
       <div className="side-line" />
       <Link className="side-heading row between" to="/explore">
         {followed.length ? t('我的版块', 'My boards') : t('兴趣版块', 'Boards')}
@@ -104,9 +117,9 @@ function Sidebar({ close }: { close: () => void }) {
       ))}
       <div className="side-line" />
       {s.user && (
-        <NavLink className="menu-entry" to={'/u/' + s.user.id + '?tab=saved'}>
-          <Bookmark />
-          {t('我的收藏', 'Bookmarks')}
+        <NavLink className="menu-entry" to={'/u/' + s.user.id}>
+          <UserRound />
+          {t('我的主页', 'My profile')}
         </NavLink>
       )}
       <NavLink className="menu-entry" to="/settings">
@@ -158,15 +171,24 @@ function Shell() {
   const nav = useNavigate()
   const loc = useLocation()
   const uid = s.user?.id
-  useEffect(() => {
+  useLayoutEffect(() => {
     setDrawer(false)
     setMenu(false)
     setSearch(false)
     if (new URLSearchParams(loc.search).has('authError')) {
       notice(
-        t('授权失败，请检查连接后重试。', 'Authorization failed. Check your connection and try again.'),
+        t(
+          '授权失败，请检查连接后重试。',
+          'Authorization failed. Check your connection and try again.',
+        ),
       )
       nav(loc.pathname, { replace: true })
+    } else if (loc.state?.draft || (loc.pathname === '/new' && loc.state?.body)) {
+      // The mounted editor has copied the draft. Keep it out of Back/Forward
+      // navigation, including after another member signs in on this device.
+      const { itemId, title, answerId } = loc.state
+      const state = itemId ? { itemId, title, answerId } : null
+      nav(loc.pathname + loc.search + loc.hash, { replace: true, state })
     }
     setQuery(new URLSearchParams(loc.search).get('q') || '')
     if (!loc.hash) window.scrollTo({ top: 0 })
@@ -181,13 +203,17 @@ function Shell() {
       if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) {
         e.preventDefault()
         setSearch(true)
-        requestAnimationFrame(() => document.getElementById('keyword')?.focus())
+        requestAnimationFrame(() =>
+          (document.getElementById('library-query') ?? document.getElementById('keyword'))?.focus(),
+        )
       }
     }
     document.addEventListener('keydown', key)
     return () => document.removeEventListener('keydown', key)
   }, [])
-  const wide = ['/admin', '/explore', '/agent', '/settings', '/new'].includes(loc.pathname)
+  const library = loc.pathname === '/experiences' || loc.pathname === '/attempts'
+  const wide =
+    library || ['/admin', '/explore', '/agent', '/settings', '/new'].includes(loc.pathname)
   function change(id?: string) {
     setMenu(false)
     void send(id ? '/auth/demo' : '/logout', id ? { userId: id } : {}).then((ok) => {
@@ -212,32 +238,37 @@ function Shell() {
               <span>共栖</span>
             </Link>
           </div>
-          <form
-            className={`search-box ${search ? 'show' : ''}`}
-            onSubmit={(e) => {
-              e.preventDefault()
-              nav('/search?q=' + encodeURIComponent(query.trim()))
-            }}
-          >
-            <Search size={18} />
-            <input
-              value={query}
-              maxLength={240}
-              type="search"
-              id="keyword"
-              placeholder={t('搜索讨论、知识与问题…', 'Search discussions, knowledge, questions…')}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <kbd>/</kbd>
-            <button type="button" className="ib mobile-only" onClick={() => setSearch(false)}>
-              <X />
-            </button>
-          </form>
+          {library ? (
+            <div />
+          ) : (
+            <form
+              className={`search-box ${search ? 'show' : ''}`}
+              onSubmit={(e) => {
+                e.preventDefault()
+                nav('/search?q=' + encodeURIComponent(query.trim()))
+              }}
+            >
+              <Search size={18} />
+              <input
+                value={query}
+                maxLength={240}
+                type="search"
+                id="keyword"
+                placeholder={t('搜索帖子、问题和知识…', 'Search posts, questions and knowledge…')}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <kbd>/</kbd>
+              <button type="button" className="ib mobile-only" onClick={() => setSearch(false)}>
+                <X />
+              </button>
+            </form>
+          )}
           <div className="row tools">
             <button
               className="ib mobile-only"
               aria-label={t('搜索', 'Search')}
               onClick={() => {
+                if (library) return document.getElementById('library-query')?.focus()
                 setSearch(true)
                 requestAnimationFrame(() => document.getElementById('keyword')?.focus())
               }}
@@ -250,7 +281,11 @@ function Shell() {
             </Link>
             {s.user ? (
               <>
-                <Link className="ib bell" aria-label={t('通知', 'Notifications')} to="/notifications">
+                <Link
+                  className="ib bell"
+                  aria-label={t('通知', 'Notifications')}
+                  to="/notifications"
+                >
                   <Bell />
                   {s.notifications.some((n) => !n.read) && <i />}
                 </Link>
@@ -267,6 +302,10 @@ function Shell() {
                   <>
                     <div className="dismiss" onClick={() => setMenu(false)} />
                     <div className="account panel">
+                      <Link to="/experiences">
+                        <NotebookPen />
+                        {t('个人经验库', 'My experiences')}
+                      </Link>
                       <Link to={'/u/' + uid}>
                         <UserRound />
                         {s.user.name}
@@ -320,17 +359,49 @@ function Shell() {
             <Route path="/b/:id" element={<Channel mode="board" />} />
             <Route path="/i/:id" element={<DetailsPage />} />
             <Route
+              path="/ask"
+              element={
+                <Auth>
+                  <CommunityAsk key={loc.search} />
+                </Auth>
+              }
+            />
+            <Route path="/answers/:id" element={<AnswerPage />} />
+            <Route
+              path="/attempts"
+              element={
+                <Auth>
+                  <Attempts />
+                </Auth>
+              }
+            />
+            <Route
               path="/new"
               element={
                 <Auth>
-                  <Compose />
+                  <Compose key={loc.search} />
+                </Auth>
+              }
+            />
+            <Route path="/practices" element={<Practices key={loc.search} />} />
+            <Route path="/p/:id" element={<PracticePage />} />
+            <Route
+              path="/saved"
+              element={
+                <Auth>
+                  <Title>{t('我的收藏', 'Saved')}</Title>
+                  <Feed
+                    items={s.items.filter((i) =>
+                      s.marks.some((m) => m.kind === 'bookmark' && m.target === i.id),
+                    )}
+                  />
                 </Auth>
               }
             />
             <Route path="/explore" element={<Explore />} />
             <Route path="/knowledge" element={<Channel mode="knowledge" />} />
             <Route path="/questions" element={<Channel mode="question" />} />
-            <Route path="/search" element={<Results />} />
+            <Route path="/search" element={<Results key={loc.search} />} />
             <Route
               path="/notifications"
               element={
@@ -341,6 +412,14 @@ function Shell() {
             />
             <Route path="/u/:id" element={<Profile key={loc.search} />} />
             <Route path="/tasks" element={<Tasks />} />
+            <Route
+              path="/experiences"
+              element={
+                <Auth>
+                  <Experiences />
+                </Auth>
+              }
+            />
             <Route
               path="/agent"
               element={
@@ -374,7 +453,7 @@ function Shell() {
         </main>
         {!wide && (
           <aside className="right">
-            <Rail />
+            <Rail key={uid} />
           </aside>
         )}
       </div>
@@ -400,18 +479,12 @@ function Channel({ mode = 'home' }: { mode?: 'board' | 'home' | 'knowledge' | 'q
     ? [
         t('推荐', 'For you'),
         t('关注', 'Following'),
-        t('热门讨论', 'Popular'),
-        t('最新知识', 'Knowledge'),
-        t('待解决', 'Open'),
+        t('热门', 'Popular'),
+        t('最新', 'Latest'),
+        t('待解', 'Open'),
       ]
     : b
-      ? [
-          t('全部', 'All'),
-          t('讨论', 'Discussions'),
-          t('知识', 'Knowledge'),
-          t('问题', 'Questions'),
-          t('关于', 'About'),
-        ]
+      ? [t('帖子', 'Posts'), t('问题', 'Questions'), t('知识', 'Knowledge'), t('关于', 'About')]
       : mode === 'knowledge'
         ? [
             t('全部知识', 'All'),
@@ -427,23 +500,43 @@ function Channel({ mode = 'home' }: { mode?: 'board' | 'home' | 'knowledge' | 'q
           ]
   function pick(i: Item) {
     if (i.status === 'withdrawn') return false
-    if (b) return !tab || i.type === ['', 'post', 'knowledge', 'question'][tab]
+    if (b) return i.type === ['post', 'question', 'knowledge'][tab]
     if (dashboard)
       return [
         i.type === 'post',
-        i.boards.some((x) => marked('follow', x)) || marked('subscribe', i.id),
+        i.type === 'post' &&
+          (i.boards.some((x) => marked('follow', x)) ||
+            marked('creator', i.author) ||
+            marked('subscribe', i.id)),
         i.type === 'post',
-        i.type === 'knowledge',
+        i.type === 'post',
         i.type === 'question' && !['reviewed', 'superseded'].includes(i.status),
       ][tab]
     if (i.type !== mode) return false
-    if (mode === 'knowledge') return !tab || i.status === ['', 'reviewed', 'candidate', 'disputed'][tab]
+    if (mode === 'knowledge')
+      return !tab || i.status === ['', 'reviewed', 'candidate', 'disputed'][tab]
     return [true, i.status !== 'reviewed', marked('subscribe', i.id), i.status === 'reviewed'][tab]
   }
   const list = entries.filter(pick)
-  if ((tab === 2 && dashboard) || sort === 'hot')
-    list.sort((a, b) => b.comments + b.bookmarks + b.demands - a.comments - a.bookmarks - a.demands)
-  else list.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+  const popular = (i: Item) => 2 * i.comments + i.likes + i.bookmarks + i.demands
+  const recent = (a: Item, b: Item) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+  if (dashboard && !tab) {
+    const interests = new Set(
+      s.items
+        .filter((x) => marked('bookmark', x.id) || marked('like', x.id))
+        .flatMap((x) => x.tags),
+    )
+    const now = Date.now()
+    const score = (i: Item) =>
+      (marked('creator', i.author) ? 3 : 0) +
+      (i.boards.some((b) => marked('follow', b)) ? 2 : 0) +
+      (i.tags.some((t) => interests.has(t)) ? 2 : 0) +
+      Math.log1p(popular(i)) -
+      Math.log1p(Math.max(0, now - Date.parse(i.createdAt)) / 86400000)
+    list.sort((a, b) => score(b) - score(a) || recent(a, b))
+  } else if ((tab === 2 && dashboard) || sort === 'hot')
+    list.sort((a, b) => popular(b) - popular(a) || recent(a, b))
+  else list.sort(recent)
   if (mode === 'board' && !b) return <Empty />
   const Icon = b ? icons[b.id] || LayoutGrid : LayoutGrid
   return (
@@ -504,7 +597,7 @@ function Channel({ mode = 'home' }: { mode?: 'board' | 'home' | 'knowledge' | 'q
       )}
       <div className="row tabline">
         <Tabs values={tabs} value={tab} onChange={setTab} />
-        {!(dashboard && tab === 2) && (
+        {!dashboard && (
           <label className="sorter">
             <SlidersHorizontal size={16} />
             <select
@@ -518,7 +611,7 @@ function Channel({ mode = 'home' }: { mode?: 'board' | 'home' | 'knowledge' | 'q
           </label>
         )}
       </div>
-      {b && tab === 4 ? (
+      {b && tab === 3 ? (
         <div className="panel stack">
           <h3>{t('维护 Agent', 'Board agents')}</h3>
           {!s.publicReady && (
@@ -550,7 +643,9 @@ function Channel({ mode = 'home' }: { mode?: 'board' | 'home' | 'knowledge' | 'q
       ) : (
         <Empty title={t('还没有符合条件的内容', 'No matching posts yet')}>
           <Link className="text-link" to={tab === 1 && dashboard ? '/explore' : '/new'}>
-            {tab === 1 && dashboard ? t('探索版块', 'Explore boards') : t('发布新内容', 'Create a post')}
+            {tab === 1 && dashboard
+              ? t('探索版块', 'Explore boards')
+              : t('发布新内容', 'Create a post')}
             <ArrowRight size={16} />
           </Link>
         </Empty>
@@ -602,10 +697,29 @@ function Explore() {
         })}
       </section>
       <br />
+      <section className="panel row wrap explore-links">
+        <Link to="/questions">
+          <CircleHelp />
+          {t('问题广场', 'Questions')}
+        </Link>
+        <Link to="/practices">
+          <NotebookPen />
+          {t('公开实践', 'Practices')}
+        </Link>
+        <Link to="/knowledge">
+          <BookOpen />
+          {t('知识库', 'Knowledge')}
+        </Link>
+        <Link to="/tasks">
+          <ListChecks />
+          {t('公共任务', 'Tasks')} · {s.tasks.filter((x) => x.status === 'open').length}
+        </Link>
+      </section>
+      <br />
       <Title>{t('跨版块交流', 'Across boards')}</Title>
       <div className="panel divide">
         {s.items
-          .filter((i) => i.boards.length > 1)
+          .filter((i) => i.type === 'post' && i.boards.length > 1)
           .slice(0, 12)
           .map((i) => (
             <div className="stack-sm" key={i.id}>
@@ -625,11 +739,29 @@ function Results() {
   const { t, board, s } = useStore()
   const [params] = useSearchParams()
   const q = params.get('q') ?? ''
+  const [tab, setTab] = useState<number>()
   const { data, error } = useResource<{ items: Item[] }>('/search?q=' + encodeURIComponent(q))
+  const groups = ['post', 'question', 'knowledge'].map(
+    (kind) => data?.items.filter((item) => item.type === kind) ?? [],
+  )
+  const selected =
+    tab ??
+    Math.max(
+      0,
+      groups.findIndex((entries) => entries.length > 0),
+    )
   return (
     <>
       <Title>{t('搜索结果', 'Search results')}</Title>
       <p className="hint">{q}</p>
+      <div className="row wrap">
+        <Link to={'/ask?q=' + encodeURIComponent(q)} className="text-link">
+          <CircleHelp /> {t('请社区一起解答', 'Ask the community')}
+        </Link>
+        <Link to="/agent" state={{ draft: q }} className="quiet">
+          <Sparkles /> {t('问我的 Agent', 'Ask my Agent')}
+        </Link>
+      </div>
       <div className="row wrap">
         {s.boards
           .filter((b) => (b.name + b.en).toLowerCase().includes(q.toLowerCase()))
@@ -638,7 +770,19 @@ function Results() {
           ))}
       </div>
       <br />
-      {data ? <Feed items={data.items} /> : <Loading error={error} />}
+      <div className="row tabline wrap">
+        <Tabs
+          values={[t('帖子', 'Posts'), t('问题', 'Questions'), t('知识', 'Knowledge')].map(
+            (label, i) => label + (data ? ' · ' + groups[i].length : ''),
+          )}
+          value={selected}
+          onChange={setTab}
+        />
+        <Link className="tiny push" to={'/practices?q=' + encodeURIComponent(q)}>
+          {t('查找实践，比较条件', 'Compare practice reports')} ↗
+        </Link>
+      </div>
+      {data ? <Feed items={groups[selected]} /> : <Loading error={error} />}
     </>
   )
 }
@@ -653,9 +797,9 @@ function Profile() {
   const authored = s.items.filter((i) => i.author === id)
   const list =
     tab === 0
-      ? authored.filter((i) => !i.agent)
+      ? authored.filter((i) => i.type === 'post')
       : tab === 1
-        ? authored.filter((i) => i.agent)
+        ? authored.filter((i) => i.type !== 'post')
         : s.items.filter((i) => marked(tab === 2 ? 'bookmark' : 'subscribe', i.id))
   return (
     <>
@@ -666,6 +810,7 @@ function Profile() {
             <h2>{u.name}</h2>
             <small>{name(u.role)}</small>
           </div>
+          <FollowCreator id={u.id} />
           {mine && (
             <Link className="ib push" to="/settings">
               <Settings />
@@ -677,6 +822,17 @@ function Profile() {
           {authored.reduce((a, b) => a + b.bookmarks, 0)} {t('次被收藏', 'bookmarks earned')} ·{' '}
           {authored.reduce((a, b) => a + b.comments, 0)} {t('条回应', 'replies')}
         </p>
+        <div className="row wrap">
+          <Link className="tiny" to={'/practices?author=' + encodeURIComponent(u.id)}>
+            {t('公开实践', 'Public reports')} ↗
+          </Link>
+          {mine && (
+            <Link className="text-link" to="/experiences">
+              <NotebookPen size={15} />
+              {t('个人经验库 · 仅自己可见', 'My private library')}
+            </Link>
+          )}
+        </div>
         {mine && (
           <div className="row wrap">
             {s.boards
@@ -693,7 +849,7 @@ function Profile() {
           onChange={setTab}
           values={[
             t('发布', 'Posts'),
-            t('Agent 贡献', 'Agent'),
+            t('其他贡献', 'Contributions'),
             ...(mine ? [t('收藏', 'Saved'), t('订阅', 'Subscriptions')] : []),
           ]}
         />
@@ -720,12 +876,16 @@ function Notifications() {
       ) : (
         <section className="panel divide">
           {s.notifications.map((n) => (
-            <Link key={n.id} className="stack-sm" to={'/i/' + n.itemId}>
+            <Link
+              key={n.id}
+              className="stack-sm"
+              to={'/i/' + n.itemId + (n.commentId ? '#c-' + n.commentId : '')}
+            >
               <strong>
                 {!n.read && '● '}
-                {n.text}
+                {t(n.text.split(' · ')[0], n.text.split(' · ')[1] ?? n.text)}
               </strong>
-              <span>{s.items.find((i) => i.id === n.itemId)?.title}</span>
+              <span>{n.title}</span>
               <small>{date(n.createdAt)}</small>
             </Link>
           ))}
