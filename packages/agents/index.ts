@@ -1,6 +1,7 @@
 import { experience, type Experience } from '../protocol/index.ts'
 import { unsafeSummary } from '../protocol/experience-safety.ts'
 import { invoke } from './adapter.ts'
+import type { ModelProvider } from './providers.ts'
 import {
   maintenanceOutput,
   personalOutput,
@@ -35,9 +36,11 @@ export async function publicReply(
   key: string,
   question: string,
   sources: { index: number; text: string }[],
+  provider?: ModelProvider,
 ) {
   const { data, cost } = await invoke({
     key,
+    provider,
     system: answerPrompt,
     input: { question, sources: sources.map(({ index, text }) => ({ index, text })) },
     output: publicOutput,
@@ -133,6 +136,7 @@ export async function analyze(
     ? { data: demoAnalysis(opts), cost: 0 }
     : await invoke({
         key: opts.key,
+        provider: opts.provider,
         system: publicPrompt,
         input: {
           item: {

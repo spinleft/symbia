@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import { existsSync, mkdirSync } from 'node:fs'
 import { openStore } from '../../packages/database/index.ts'
 import { buildApp } from './server.ts'
+import { publicInference } from './public-inference.ts'
 if (existsSync('.env')) process.loadEnvFile()
 const env = process.env
 const demo = process.argv.includes('--demo')
@@ -13,6 +14,7 @@ const origin = new URL(
   (!demo && (env.SITE_URL || env.RENDER_EXTERNAL_URL)) || 'http://localhost:' + port,
 ).origin
 if (demo) mkdirSync('.data', { recursive: true })
+const inference = publicInference(env, demo)
 const db = await openStore(
   demo ? { dir: env.SYMBIA_DEMO_DIR || '.data/demo' } : { url: env.DATABASE_URL },
 )
@@ -23,7 +25,7 @@ const { app } = await buildApp(db, {
   githubSecret: env.GITHUB_CLIENT_SECRET || '',
   adminGithubId: env.ADMIN_GITHUB_ID || '',
   encryptionKey: demo ? '' : env.ENCRYPTION_KEY || '',
-  publicKey: demo ? '' : env.OPENROUTER_API_KEY || '',
+  ...inference,
   budget: Number(env.PUBLIC_BUDGET_USD ?? 2),
   answerBudget:
     env.PUBLIC_ANSWER_BUDGET_USD === undefined ? undefined : Number(env.PUBLIC_ANSWER_BUDGET_USD),

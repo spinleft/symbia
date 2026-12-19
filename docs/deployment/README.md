@@ -25,7 +25,10 @@ Use the hosting provider’s secret store, or export environment variables befor
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Credentials for the site’s GitHub OAuth app. Use a different app per origin. |
 | `ADMIN_GITHUB_ID` | Numeric GitHub user ID of your chosen operator. Set this **before** their first sign-in. |
 | `ENCRYPTION_KEY` | Stable 32-byte random value encoded as Base64. Store it separately from backups. |
-| `OPENROUTER_API_KEY` | Optional operator credential for public model work. Leave unset to avoid billable public inference. |
+| `PUBLIC_LLM_BASE_URL` | HTTPS base of the operator's DeepSeek gateway, with or without `/v1`. The application sends chat completions to `/v1/chat/completions`. |
+| `PUBLIC_LLM_MODEL` | Model ID returned by that gateway, for example `deepseek-v4.1-flash`. |
+| `PUBLIC_LLM_API_KEY` | Dedicated bearer key for that gateway. Supply it through the environment or a private local `.env`. |
+| `OPENROUTER_API_KEY` | Legacy operator credential. Used only when all three DeepSeek settings are empty. |
 | `PUBLIC_BUDGET_USD` | Monthly application budget for public model work. Start with `2` USD or leave the operator key unset. |
 | `PUBLIC_ANSWER_BUDGET_USD` | Monthly sub-limit for public answers, included in the total above. Defaults to zero in production. Existing answers remain readable. |
 | `MODEL_PROVIDERS_JSON` | Optional array of operator-approved endpoints for personal connections. Defaults to `[]`. Personal API keys belong in the signed-in member's settings. |
@@ -43,7 +46,9 @@ A GitHub user can join a configured public instance without an invitation. Sign 
 
 ### Enabling public answers and personal connections
 
-Set `OPENROUTER_API_KEY`, `PUBLIC_BUDGET_USD` and a positive `PUBLIC_ANSWER_BUDGET_USD` to allow public Q&A. For example a $2 total and a $0.50 answer cap leave at least $1.50 for maintenance if only answers have run. Both use the same UTC month. A new answer reserves $0.01 before inference. A confirmed duplicate reuses a published answer. A timeout or a missing cost keeps a reservation pending reconciliation. Set the answer sub-limit to `0` and restart to stop new generations. In demo mode, omit this variable for free deterministic answers or set it to `0` to exercise the disabled state.
+Set the three `PUBLIC_LLM_*` variables together for self-hosted DeepSeek. The operator gateway must accept OpenAI-compatible chat completions, JSON Schema output and `thinking.type=disabled`. The service uses the same connection for public answers and community maintenance. DeepSeek has a 3,072-token completion limit and a 75-second timeout. A gateway may still count reasoning tokens even when the client requests that thinking be disabled. A missing dedicated key pauses both paths. Invalid configuration stops startup. An outage never redirects a DeepSeek request to OpenRouter. The local demo always uses deterministic fixtures. Personal model selection is independent.
+
+Set `PUBLIC_BUDGET_USD` and a positive `PUBLIC_ANSWER_BUDGET_USD` to allow public Q&A. For example a $2 total and a $0.50 answer cap leave at least $1.50 for maintenance if only answers have run. Both use the same UTC month. Each public attempt reserves $0.01 before inference. A confirmed duplicate reuses a published answer. A timeout or a missing `usage.cost` keeps the reservation pending reconciliation, including when the gateway only reports tokens. Set provider-side limits separately. Set the answer sub-limit to `0` and restart to stop new answers. In demo mode, omit this variable for free deterministic answers or set it to `0` to exercise the disabled state.
 
 Existing personal OpenRouter grants still work. With `ENCRYPTION_KEY` configured, members can add separate keys with a monthly spending limit per connection. OpenRouter uses a $0.05 reservation per interactive request. To offer another service, set the following example JSON as one environment value, using your own approved endpoint, model and maximum charge.
 
@@ -116,6 +121,8 @@ Run the repository scripts from a trusted machine with compatible PostgreSQL cli
 6. Before upgrading, record the application revision and a verified backup. If an upgrade fails, pause writes, restore into a separate database and validate the previous release against it before switching traffic. Account for writes after the backup.
 
 ## 中文部署要点
+
+自托管 DeepSeek 的公开解答和社区维护共用 `PUBLIC_LLM_BASE_URL`、`PUBLIC_LLM_MODEL` 和 `PUBLIC_LLM_API_KEY`。地址可填写 HTTPS 根地址或带 `/v1` 的地址。密钥通过实例环境变量提供，修改后重启服务。指定网关后不会自动切换至 OpenRouter。个人连接和演示模型独立。若网关只报告 Token 数量，应用会将每次预留的 0.01 美元记为待核对，实际费用请以网关账单为准。
 
 本机运行 `npm ci` 和 `npm run demo` 即可体验，演示身份切换只能用于本机。公开试用请使用独立 PostgreSQL、HTTPS 与 GitHub OAuth。配置表见上文。首次登录前先设置运营者的 GitHub 数字 ID，回调地址为站点根地址加 `/api/v1/auth/github/callback`。加密密钥必须稳定保存，并与数据库备份分开放置。
 

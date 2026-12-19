@@ -2,7 +2,7 @@ import { isIP } from 'node:net'
 import { z } from 'zod'
 
 /** Only operator configuration can specify an endpoint. Clients select an ID. */
-const compatible = z.strictObject({
+export const compatible = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),
   name: z.string().trim().min(1).max(60),
   endpoint: z

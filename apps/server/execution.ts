@@ -256,16 +256,17 @@ export async function prepareAnswer(t: DB, config: Runtime, plan: AnswerPlan) {
   await verify(t)
   const debit = await reserveOfficial(t, config, plan.event, 'answer')
   check(debit, 429, 'Public answer budget exhausted')
+  const provider = config.publicProvider ?? openRouter
   return prepare<AnswerResult>(
     t,
     debit,
     'answer',
-    config.demo ? 'demo' : openRouter.id,
-    openRouter.models[0],
+    config.demo ? 'demo' : provider.id,
+    provider.models[0],
     async () =>
       config.demo
         ? { answer: plan.demoReply(), cost: 0 }
-        : publicReply(config.publicKey, plan.question, plan.excerpts),
+        : publicReply(config.publicKey, plan.question, plan.excerpts, provider),
     verify,
   )
 }
@@ -276,7 +277,7 @@ export async function prepareMaintenance(
   t: DB,
   config: Runtime,
   event: string,
-  input: Omit<AnalysisOptions, 'key' | 'demo' | 'item'> & {
+  input: Omit<AnalysisOptions, 'key' | 'demo' | 'item' | 'provider'> & {
     item: AnalysisOptions['item'] & { version: number }
     practices: string[]
   },
@@ -293,18 +294,20 @@ export async function prepareMaintenance(
   if (!initial.length) return 'disabled' as const
   const debit = await reserveOfficial(t, config, event, 'maintenance')
   if (!debit) return null
+  const provider = config.publicProvider ?? openRouter
   return prepare(
     t,
     debit,
     'maintenance',
-    config.demo ? 'demo' : openRouter.id,
-    openRouter.models[0],
+    config.demo ? 'demo' : provider.id,
+    provider.models[0],
     () =>
       analyze({
         item: input.item,
         boardIds: input.boardIds,
         comments: input.comments,
         key: config.publicKey || null,
+        provider,
         demo: config.demo,
       }),
     async (tx) => {

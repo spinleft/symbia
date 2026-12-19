@@ -103,11 +103,15 @@ export async function invoke<T>({
     throw new UnsentRequest('analysis_too_large')
   }
   const router = provider.id === openRouter.id
+  const deepSeek = isPublic && provider.id === 'deepseek'
   const request = {
     model,
     messages,
+    // Some gateways still count reasoning against the completion limit
+    // even when disabled. Leave room for the structured maintenance output.
+    ...(deepSeek ? { thinking: { type: 'disabled' } } : {}),
     temperature: 0.2,
-    max_tokens: isPublic ? 900 : 1500,
+    max_tokens: deepSeek ? 3072 : isPublic ? 900 : 1500,
     provider: router
       ? {
           require_parameters: true,
@@ -124,7 +128,7 @@ export async function invoke<T>({
       },
     },
   }
-  const signal = AbortSignal.timeout(40_000)
+  const signal = AbortSignal.timeout(deepSeek ? 75_000 : 40_000)
   let response: Response
   try {
     response = await fetch(provider.endpoint, {

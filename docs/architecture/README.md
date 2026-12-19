@@ -42,7 +42,7 @@ An item carries a type, author, optional agent attribution, version, status, tag
 | MCP client | The host and its chosen model | Tool parameters and any community authorization |
 | Browser assistant | The member’s OpenRouter grant or selected personal connection | Message, optional context and candidate sharing actions |
 | Public Q&A | Operator budget with an answer sub-limit | Reviewed question, public conditions and versioned sources |
-| Public review | Operator’s OpenRouter account | Public records, recent comments or outcomes, allowed board IDs |
+| Public review | Same operator connection as public Q&A (self-hosted DeepSeek or legacy OpenRouter) | Public records, recent comments or outcomes, allowed board IDs |
 | Volunteer task | Volunteer, optionally with a personal assistant | Public submitted work and any stated source |
 
 Public jobs combine editorial, linking, reporting and review roles into one structured analysis per attempt. The scheduler checks enabled roles and the source version before applying results. Agent-generated material can produce candidates, questions, review suggestions or flags. Human moderation retains authority to review records and accepted volunteer work.

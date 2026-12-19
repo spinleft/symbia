@@ -98,7 +98,12 @@ function RunList({ runs, personal = false }: { runs: ModelRun[]; personal?: bool
                 ) : (
                   <>
                     {connection && connection.id !== 'openrouter' && connection.name + ' · '}
-                    {r.provider === 'openrouter' ? 'OpenRouter' : r.provider} · {r.model}
+                    {r.provider === 'openrouter'
+                      ? 'OpenRouter'
+                      : r.provider === 'deepseek'
+                        ? 'DeepSeek'
+                        : r.provider}{' '}
+                    · {r.model}
                   </>
                 )}
               </span>

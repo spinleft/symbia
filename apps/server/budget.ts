@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto'
 import type { DB } from '../../packages/database/index.ts'
 import { check, uid } from '../../packages/domain/index.ts'
+import type { ModelProvider } from '../../packages/agents/providers.ts'
 
 export interface Runtime {
   demo: boolean
   publicKey: string
+  publicProvider?: ModelProvider
   budget: number
   answerBudget?: number
 }
 
-const officialReserve = 0.01
+export const officialReserve = 0.01
 const period = "created_at >= date_trunc('month',now() at time zone 'UTC') at time zone 'UTC'"
 
 async function hasCapacity(db: DB, config: Runtime, purpose: 'maintenance' | 'answer') {

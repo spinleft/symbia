@@ -5,8 +5,8 @@
 | 方式 | 做法 |
 | --- | --- |
 | 自有服务器 | 执行 `npm ci --include=dev`、`npm run build`、`npm start`，通过 HTTPS 反向代理提供服务。 |
-| Docker Compose | 按[配置模板](https://github.com/spinleft/symbia/blob/v0.1.0-alpha/.env.example)配置独立数据库密码及应用密钥，运行 `docker compose up --build`。 |
-| Render + Neon | 在同一地区建立数据库与单个 Web 服务。用 [Render Blueprint](https://github.com/spinleft/symbia/blob/v0.1.0-alpha/render.yaml)部署。先填写数据库连接和加密密钥，取得站点域名后配置 OAuth。 |
+| Docker Compose | 按[配置模板](https://github.com/spinleft/symbia/blob/main/.env.example)配置独立数据库密码及应用密钥，运行 `docker compose up --build`。 |
+| Render + Neon | 在同一地区建立数据库与单个 Web 服务。用 [Render Blueprint](https://github.com/spinleft/symbia/blob/main/render.yaml)部署。先填写数据库连接和加密密钥，取得站点域名后配置 OAuth。 |
 
 ## 初次登录前
 
@@ -17,7 +17,7 @@
 
 ## 公共分析与费用
 
-不配置 `OPENROUTER_API_KEY` 时，公共模型分析暂停。开放公共模型前设置专用凭据，并在服务商侧设置独立限额。应用通过 `PUBLIC_BUDGET_USD` 设定公共月预算，试用起点为 2 美元。预算值只控制应用内公共推理，请另行监测托管和数据库用量。
+公开解答和公共维护可共用自托管 DeepSeek。设置 `PUBLIC_LLM_BASE_URL`、`PUBLIC_LLM_MODEL`、`PUBLIC_LLM_API_KEY`，并在网关侧设置独立限额。只有三项均为空时应用才使用旧版 `OPENROUTER_API_KEY`。未配置有效凭据时公共调用暂停。`PUBLIC_BUDGET_USD` 是公共月度总额，公开解答还需设置正数的 `PUBLIC_ANSWER_BUDGET_USD` 子限额。仅返回 Token 数量的调用按预留额计入预算，等待核对。
 
 每次尝试先预留预算，成功后按返回费用记账。超时的请求可能已产生费用，预留额可能继续计入当月预算。模型服务恢复或预算恢复后，应用在启动和访问时继续处理持久队列。实例休眠期间任务会等待。请在管理后台核对预算、队列、Agent 开关和审计记录。
 
@@ -34,4 +34,4 @@
 
 保留独立的数据库备份和对应加密密钥。使用 `npm run backup -- <新备份文件路径>` 备份。恢复时让 `RESTORE_DATABASE_URL` 指向单独的空库，再执行 `npm run restore -- <备份文件路径>`。在隔离环境核查条目、版本、权限和待处理任务，确认可恢复后再切换流量。
 
-[完整部署手册](https://github.com/spinleft/symbia/blob/v0.1.0-alpha/docs/deployment/README.md) · [治理与隐私](Governance.md)
+[完整部署手册](https://github.com/spinleft/symbia/blob/main/docs/deployment/README.md) · [治理与隐私](Governance.md)

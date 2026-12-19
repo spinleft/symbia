@@ -18,6 +18,7 @@ export interface AskOptions {
   task?: string
 }
 export interface AnalysisOptions {
+  provider?: ModelProvider
   key: string | null
   demo: boolean
   item: { id: string; title: string; body: string; boards: string[] }
