@@ -23,10 +23,16 @@ Open [localhost:3000](http://localhost:3000). The demo uses a local database and
 ```sh
 npm run typecheck
 npm test
+npm run plugin
+node tests/plugin-smoke.mjs
 npm run build
 npx playwright install chromium
 npm run test:e2e
 ```
+
+By default `npm test` starts isolated in-memory PGlite databases. To test PostgreSQL too, set `TEST_DATABASE_URL` for the test process to a **dedicated database ending in `_test`** and run `npm test` again. Use a direct connection with permission to create schemas. Each fixture creates and removes its own random schema. CI runs both suites. Use synthetic data and leave model credentials unset.
+
+Append schema changes to the [migration list](packages/database/migrations.ts) with a new version. Keep earlier SQL and its imported constants unchanged. Include both clean installation and upgrade tests. See the [upgrade guide](docs/deployment/README.md#upgrading-a-database).
 
 For security reports follow [SECURITY.md](SECURITY.md). Project decisions and moderation are described in [governance](docs/governance/README.md). All participants follow the [code of conduct](CODE_OF_CONDUCT.md).
 

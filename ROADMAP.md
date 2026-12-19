@@ -10,7 +10,7 @@ The development version separates public posts, private notes, public practice r
 
 The [full MCP bridge](docs/protocol/README.md) uses the host’s model and supports optional private attempts with `--attempts`. The [bundled plugin](docs/protocol/experiences.md) exposes private experience tools only. Members can connect personal models. Operators can enable public Q&A with a sub-limit inside the shared monthly budget.
 
-**P1、P2 已在开发工作树实现。** [夜景摄影验收](docs/protocol/night-walkthrough.md)覆盖公开解答、跨端记录和试用版本。旧反馈保留未知版本。公开试用站的部署进度可能与本地工作树不同。个人后台自动化、变更同步和赞助还在计划中。
+**P1、P2、P2.5.1 和 P2.5.2 已在本地实现。** [夜景摄影验收](docs/protocol/night-walkthrough.md)覆盖公开解答、跨端记录和试用版本。旧反馈保留未知版本。公开试用站的部署进度可能与本地工作树不同。个人后台自动化、变更同步和赞助还在计划中。
 
 ## Milestones · 版本目标
 
@@ -25,12 +25,16 @@ The [full MCP bridge](docs/protocol/README.md) uses the host’s model and suppo
 
 ## LLM and agent delivery plan · 分阶段开发计划
 
-Start with one public question and one real attempt across Web and MCP. The first pilot covers P1 and P2. Each phase links to its own acceptance criteria in the [design proposal](docs/architecture/llm-agents.md#分阶段开发计划).
+Start with one public question and one real attempt across Web and MCP. P2.5 makes database upgrades repeatable and brings the four inference paths under a single execution policy before the first pilot. Each phase links to its own acceptance criteria in the [design proposal](docs/architecture/llm-agents.md#分阶段开发计划).
 
 | Phase | Target | What members can do | 关键验收场景 |
 | --- | --- | --- | --- |
 | [P1](docs/architecture/llm-agents.md#p1-模型接入与公开问答) | 0.2 · implemented locally | Request a free public answer or use a personal model privately. | 没有个人密钥也可发起公开问答。个人额度用尽不会自动公开对话。 |
 | [P2](docs/architecture/llm-agents.md#p2-跨端尝试与版本反馈) | 0.2 · implemented locally | Choose a method on the web and continue in a terminal. | 方法已更新，反馈仍对应实际试用版本。同一次实测只统计一次。 |
+| [P2.5.1](docs/architecture/llm-agents.md#p251-可重现的安装与升级) | 0.2 · implemented locally | Install from a clean checkout or upgrade an existing database. | 空库与历史库经相同迁移到达同一版本。双库测试和插件启动检查进入 CI。 |
+| [P2.5.2](docs/architecture/llm-agents.md#p252-统一执行授权与预算) | 0.2 · implemented locally | Check recent calls and charges separately for personal and public work. | 调用期间撤权可阻止写回。无效输出仍核对费用，重复请求不重复扣费。 |
+| [P2.5.3](docs/architecture/llm-agents.md#p253-与-p254-试用准备) | 0.2 · planned | Compare source quality and cost in an opt-in pilot. | 用夜景摄影的不同实测结果和反例校验真实模型的引用、费用和失败处理。 |
+| [P2.5.4](docs/architecture/llm-agents.md#p253-与-p254-试用准备) | 0.2 · planned | Resume an attempt and review pending work in one place. | 从个人工作台找到上次使用的版本，继续记录并预览将要公开的内容。 |
 | [P3](docs/architecture/llm-agents.md#p3-个人自动化与审核) | 0.3 | Run budgeted personal automations and review drafts. | 离线时可生成私密草稿，撤权后迟到结果不得写回。 |
 | [P4](docs/architecture/llm-agents.md#p4-讨论进展与持续纠错) | 0.3 | Follow the evidence and learn when a method changes. | 讨论进展保留反例，来源撤回后网页和 MCP 同步更新。 |
 | [P5](docs/architecture/llm-agents.md#p5-独立执行与社区赞助) | 0.3 | Contribute a task, local inference or capped sponsorship. | 可分版块限额和停用单个 Agent，捐赠不附带审核权。 |

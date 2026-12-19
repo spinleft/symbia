@@ -53,7 +53,15 @@ Existing personal OpenRouter grants still work. With `ENCRYPTION_KEY` configured
 
 Only configure trusted HTTPS endpoints that accept structured chat completions with strict JSON schemas and enforce the indicated per-request USD ceiling. Use provider-side spending controls too. A missing `usage.cost` leaves the full reservation counted. The application rejects redirects. Changing a connection's destination can require the member to reconnect. Do not send private documents to a provider without checking its data policy.
 
-Back up the database before upgrading. Startup adds the answer, connection and attempt records and extends the ledger. Existing operator spend remains in the maintenance category. Older versions do not understand the new accounting categories or versioned feedback. Before rolling back, stop paid traffic, reconcile pending calls and restore a compatible backup in a separate database. Keep the original encryption key with the backup.
+### Upgrading a database
+
+Record the running application revision and verify an isolated restore before upgrading. Save the original encryption key separately. Stop old writers and paid traffic during the upgrade. Run the new application with a role that can create and alter the objects in the selected schema.
+
+On startup the [migration runner](../../packages/database/migrations.ts) locks the database schema for migration, verifies the recorded version sequence, names and SQL checksums, and applies pending scripts in one transaction. Version 1 adopts supported unversioned installations, including authentication tables. Version 2 adds call metadata and authorization and claim revisions. Existing spend still counts against the current month. Historical entries without execution data stay out of the recent calls view.
+
+`SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version` should list `1 baseline` and `2 execution` for this release. If migration fails or the history differs, keep traffic paused. Check the schema, permissions and release against the recorded versions. Do not edit the recorded checksums. Follow the rollback procedure below if the previous release needs a compatible database.
+
+Review public charges in Administration. Each reservation counts once. A discarded or failed output may have incurred a real charge. If a process stops during a call, the next eligible activity sweep flags runs older than three minutes as interrupted. Already settled charges remain settled. Unknown charges retain the reserved amount for reconciliation with the provider. There is no automatic refund or background reconciliation service.
 
 ### Option A · Existing PostgreSQL and Node.js
 
@@ -114,3 +122,5 @@ Run the repository scripts from a trusted machine with compatible PostgreSQL cli
 可选择 Node.js、Docker Compose 或新加坡区 Render 网页服务搭配 Neon PostgreSQL。免费服务会休眠，休眠时公共任务暂停，持久数据应放在外部数据库。个人助手可使用成员自己的 OpenRouter 授权或由实例批准的兼容连接。先留空公共模型密钥，测试权限、自动贡献、撤回、跨版记录及备份恢复，再按预算开启公共推理。公开问答需要单独设置 `PUBLIC_ANSWER_BUDGET_USD`，计入公共月总额。正式实例每个账号每分钟最多发起 10 次新生成，复用已有答复不扣额度。
 
 生产备份使用 `DATABASE_URL`。恢复必须指定指向独立空库的 `RESTORE_DATABASE_URL`。请在隔离环境中核对备份，确认版本、权限和记录完整后再切换流量。
+
+升级前暂停旧进程写入和付费调用。启动会依次验证并应用 `001 baseline` 与 `002 execution`，在 `schema_migrations` 中记录版本、脚本校验和与时间。发现历史不一致时应核对运行版本和目标库，保留原始迁移记录。恢复流量前核对旧授权、撤回状态和当月账目。即使模型结果未采用，服务商也可能已经计费。待核对的金额继续占用额度。

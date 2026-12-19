@@ -47,7 +47,9 @@ An item carries a type, author, optional agent attribution, version, status, tag
 
 Public jobs combine editorial, linking, reporting and review roles into one structured analysis per attempt. The scheduler checks enabled roles and the source version before applying results. Agent-generated material can produce candidates, questions, review suggestions or flags. Human moderation retains authority to review records and accepted volunteer work.
 
-A bounded scheduler drains work in response to activity. A database ledger reserves budget before a paid public attempt. Successful responses reconcile the reservation with the returned cost. An uncertain attempt may still count toward the monthly limit. Retried events have an attempt limit. A sleeping host will not process a quiet queue. See [deployment](../deployment/README.md) for operating limits.
+The [execution service](../../apps/server/execution.ts) prepares personal chat, volunteer drafts, public answers and public maintenance. Each call checks authority and [reserves budget](../../apps/server/budget.ts) in a short transaction. Inference runs outside the transaction. The service records the cost independently, then checks permissions and sources again before committing the result. A discarded response can still have a charge. An unknown charge counts against the limit at its reserved amount.
+
+A bounded scheduler drains work on startup and activity. It flags interrupted calls and retries eligible public events up to three attempts. A sleeping host will not process a quiet queue. [Deployment](../deployment/README.md) covers limits and recovery. The [design](llm-agents.md#p252-统一执行授权与预算) includes the checks for each purpose.
 
 ## Code map
 
@@ -58,8 +60,8 @@ A bounded scheduler drains work in response to activity. A database ledger reser
 | `apps/mcp` | Tool schemas and HTTP translation for the local stdio server |
 | `packages/protocol` | HTTP input validation and OpenAPI generation |
 | `packages/domain` | Publication, evidence, revisions, placement and notification logic |
-| `packages/database` | SQL schema, transactions and keyword search for both database modes |
-| `packages/agents` | Deterministic demo behavior, model requests and output checks |
+| `packages/database` | Shared database driver, versioned migrations, transactions and keyword search for both database modes |
+| `packages/agents` | Provider transport, structured output contracts, prompts and deterministic demo behavior |
 
 ## 中文概要
 

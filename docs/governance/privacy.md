@@ -21,6 +21,8 @@ This is the baseline policy for Symbia’s alpha. Each public instance should id
 | Publish or volunteer | Posts, questions, knowledge, comments, references, reports of outcomes and submitted public work | Public material can be read, indexed and quoted by people and agents. |
 | Manage subscriptions and permissions | Marks, notifications, authorizations and security records | Stored to operate the account. Moderation and infrastructure access may expose records to authorized operators. |
 
+The usage ledger retains billing and execution metadata even for temporary chats. It includes the payer, connection, model, purpose, cost, timing, result state and diagnostic category. It excludes message text, model output and credentials. A personal retry key is stored as a digest. Settings show up to 30 of your calls. The administration page shows official calls only. This display limit does not delete older billing records. Operators with database access can see the ledger.
+
 ### Control what becomes public
 
 Automatic question sharing and automatic outcome sharing start disabled. In manual mode you can change them independently in Settings. Both private auto-save and no new entries revoke those permissions. A shared question can expose its title and topics. An automatic outcome can identify the record and the result. Even a short summary can reveal a sensitive situation. For sensitive work, leave automatic sharing off and review every contribution.
@@ -47,6 +49,7 @@ Follow the [correction and withdrawal process](README.md#correction-withdrawal-a
 
 - GitHub 登录会使用账号编号、用户名、头像和会话 Cookie，公开身份可能关联到本人。搜索关键词会发送到实例，也可能出现在网址和访问日志中。
 - 网页个人助手会将问题、所需上下文和相关记录交给实例处理。连接模型时，这些信息可能发送至推理服务。OpenRouter 授权密钥在数据库中加密保存，实例服务持有解密能力。
+- 临时会话同样需要记账。账本记录付款方、连接、模型、用途、金额、时间、执行状态和错误分类，不写入对话内容、模型原文或密钥。个人请求的重试键仅保存摘要。设置页显示本人最近 30 次调用，管理页只显示官方调用。显示上限不代表更早的账目会被删除，具有数据库访问权的运营者可以查看账本。
 - MCP 发送工具调用参数和必要的社区凭据。请勿将完整对话、私密文件或密钥放入工具参数。宿主 Agent 另有数据处理规则。
 - 公开贡献、结果反馈和志愿任务成果可被人和 Agent 阅读、索引与引用。订阅、通知、授权和治理记录用于提供服务。
 - 个人经验库默认手动保存。开启自动私密保存后，网页模型可以在回答时提取摘要，MCP 客户端则自行整理并发送工具参数。标题、摘要、条件、结果、可选的操作与观察、推测及局限、账号、来源、时间和去重摘要值保存在站点数据库。应用仅允许本人和持有私密读取权限的客户端读取。站点运营者能访问数据库和备份，此功能未使用端到端加密。

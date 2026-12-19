@@ -88,6 +88,18 @@ An instance cannot distinguish a genuine manual approval from a client falsely c
 3. `GET /public-answers/{id}` returns `answer`. Question details and MCP `get_knowledge` include `answers`. Sources use one-based indices. Follow the associated item or practice IDs. A changed version or withdrawn input makes the old answer unavailable. The requester or an administrator can `POST /public-answers/{id}/withdraw` with `{}`. Withdrawing an answer leaves the question intact.
 4. `POST /ask` remains private by default. It accepts an optional `connectionId` from the signed-in member's `/state`. To follow up on a visible public answer, send its `answerId` together with the question’s `itemId`. This disables automatic sharing and saving. A personal request never falls back to operator credits. Replaying a private request key returns a conflict without caching a private answer. Manage additional connections through Settings. Session-only `POST /connections` takes `name`, `provider`, `key` and `monthlyLimit`. Disconnect a saved connection with `POST /connections/{id}/disconnect`. The original OpenRouter grant retains `POST /disconnect`.
 
+5. For volunteer drafting, `POST /ask` with `taskId` requires a current claim. Keep the required `message` field for compatibility. The server uses the task title and related public context for inference and ignores the caller’s message and history. A released claim invalidates the pending draft even if the same person claims the task again.
+6. `GET /model-runs` requires an active browser session and returns `{ runs }` for the signed-in member. The `runs` field in `GET /admin` is restricted to official calls. Both return up to 30 recent reservations with execution metadata. API tokens cannot read either list. No new MCP scope is needed.
+
+| Fields | Meaning |
+| --- | --- |
+| `id`, `purpose`, `connectionId`, `provider`, `model` | Opaque call ID, `interactive` or `volunteer` for members, `answer` or `maintenance` for official work. Official calls have no personal connection ID. |
+| `runStatus`, `failureCode` | `running`, `succeeded`, `discarded` or `failed` and an optional diagnostic category. A discarded output was withheld after generation. |
+| `billing`, `reserved`, `amount` | `reserved`, `charged` or `uncertain`, the original reservation and current counted amount in USD. A known zero charge is valid. For an unknown charge the reservation remains counted. |
+| `createdAt`, `finishedAt`, `durationMs` | Reservation and finish timestamps, elapsed milliseconds when measured. Unfinished calls and interrupted processes may lack timings. |
+
+Use the account's monthly usage totals to check remaining budget. The 30-row display omits earlier calls, pre-upgrade billing rows and cache hits.
+
 ### Versioned attempts
 
 Set `SYMBIA_URL` explicitly and start the full MCP bridge with `--attempts` for three additional tools. The bundled experience-only plugin stays unchanged. Choose `attempt:read` and/or `attempt:write` in Settings. Use `SYMBIA_NO_RETENTION=1` for a read-only host. No attempt tool publishes a result.
