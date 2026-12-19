@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import { openRouter, type ModelProvider } from './providers.ts'
-import type { Output } from './contracts.ts'
+import type { Output, TokenUsage } from './contracts.ts'
+
+const publicInputBytes = 13_000
+const deepSeekCompletionTokens = 3_072
+// Allow one token per input byte plus headroom for the provider's chat template.
+export const publicTokenReserve = publicInputBytes + deepSeekCompletionTokens + 312
 
 // Rejection before fetch is the only case where no provider charge is possible.
 export class UnsentRequest extends Error {}
@@ -12,6 +17,7 @@ export class ModelCallError extends Error {
   constructor(
     readonly kind: FailureKind,
     readonly cost: number | undefined = undefined,
+    readonly tokens?: TokenUsage,
   ) {
     super(kind === 'invalid_response' ? 'invalid_model_response' : 'model_' + kind)
     this.name = 'ModelCallError'
@@ -27,9 +33,32 @@ type Call<T> = {
   output: Output<T>
 }
 
-const usage = z.object({
+const costFields = z.object({
   usage: z.object({ cost: z.number().nonnegative().optional() }).optional(),
 })
+const count = z.int().nonnegative().optional()
+const tokenFields = z.object({
+  usage: z.object({ total_tokens: count, prompt_tokens: count, completion_tokens: count }),
+})
+
+function readTokens(raw: unknown): TokenUsage | undefined {
+  const parsed = tokenFields.safeParse(raw)
+  if (!parsed.success) return
+  // Cache hits and reasoning tokens are already included in the provider's counts.
+  const {
+    total_tokens: total,
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+  } = parsed.data.usage
+  if (prompt !== undefined && completion !== undefined) {
+    const sum = prompt + completion
+    if (!Number.isSafeInteger(sum) || (total !== undefined && total !== sum)) return
+    return { total: total ?? sum, prompt, completion }
+  }
+  if (total === undefined || (prompt ?? completion ?? 0) > total) return
+  return { total }
+}
+
 const responseFields = z.object({
   choices: z
     .array(
@@ -48,7 +77,12 @@ function timedOut(signal: AbortSignal, error: unknown) {
   )
 }
 
-async function readCompletion<T>(response: Response, signal: AbortSignal, fields: z.ZodType<T>) {
+async function readCompletion<T>(
+  response: Response,
+  signal: AbortSignal,
+  fields: z.ZodType<T>,
+  isPublic: boolean,
+) {
   let raw: unknown
   try {
     raw = await response.json()
@@ -58,19 +92,19 @@ async function readCompletion<T>(response: Response, signal: AbortSignal, fields
     throw new ModelCallError(error instanceof TypeError ? 'network' : 'invalid_response')
   }
 
-  // An error, refusal or truncated output may still include a valid provider charge.
-  // Parse it independently of both the completion envelope and the task schema.
-  const billing = usage.safeParse(raw)
+  // Even an error or truncation can carry a bill. Validate USD and tokens independently.
+  const billing = costFields.safeParse(raw)
   const cost = billing.data?.usage?.cost
-  if (!response.ok) throw new ModelCallError('http', cost)
-  if (!billing.success) throw new ModelCallError('invalid_response')
+  const tokens = isPublic ? readTokens(raw) : undefined
+  if (!response.ok) throw new ModelCallError('http', cost, tokens)
+  if (!billing.success && !tokens) throw new ModelCallError('invalid_response')
   try {
     const { message, finish_reason } = responseFields.parse(raw).choices[0]
     if (finish_reason && finish_reason !== 'stop') throw new Error()
     const data = fields.parse(JSON.parse(message.content))
-    return { data, cost }
+    return { data, cost, tokens }
   } catch {
-    throw new ModelCallError('invalid_response', cost)
+    throw new ModelCallError('invalid_response', cost, tokens)
   }
 }
 
@@ -99,7 +133,9 @@ export async function invoke<T>({
   ]
   // OpenRouter max_price is in $/million tokens. For public work the input
   // byte ceiling and completion cap leave headroom inside a $0.01 reservation.
-  if (Buffer.byteLength(JSON.stringify([messages, schema])) > (isPublic ? 13_000 : 90_000)) {
+  if (
+    Buffer.byteLength(JSON.stringify([messages, schema])) > (isPublic ? publicInputBytes : 90_000)
+  ) {
     throw new UnsentRequest('analysis_too_large')
   }
   const router = provider.id === openRouter.id
@@ -111,7 +147,7 @@ export async function invoke<T>({
     // even when disabled. Leave room for the structured maintenance output.
     ...(deepSeek ? { thinking: { type: 'disabled' } } : {}),
     temperature: 0.2,
-    max_tokens: deepSeek ? 3072 : isPublic ? 900 : 1500,
+    max_tokens: deepSeek ? deepSeekCompletionTokens : isPublic ? 900 : 1500,
     provider: router
       ? {
           require_parameters: true,
@@ -145,5 +181,5 @@ export async function invoke<T>({
   } catch (error) {
     throw new ModelCallError(timedOut(signal, error) ? 'timeout' : 'network')
   }
-  return readCompletion(response, signal, fields)
+  return readCompletion(response, signal, fields, isPublic)
 }

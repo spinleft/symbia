@@ -18,6 +18,8 @@ export default defineConfig({
     timeout: 60000,
     env: {
       PORT: port,
+      PUBLIC_BUDGET_UNIT: 'usd',
+      PUBLIC_BUDGET_USD: '2',
       PUBLIC_ANSWER_BUDGET_USD: '1',
       SYMBIA_DEMO_DIR: '.data/test-' + randomUUID(),
     },

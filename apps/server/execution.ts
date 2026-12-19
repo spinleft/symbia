@@ -4,6 +4,7 @@ import {
   publicReply,
   ModelCallError,
   UnsentRequest,
+  type TokenUsage,
 } from '../../packages/agents/index.ts'
 import { openRouter } from '../../packages/agents/providers.ts'
 import type { AskOptions, AnalysisOptions } from '../../packages/agents/contracts.ts'
@@ -20,7 +21,7 @@ import {
 } from './budget.ts'
 
 type Purpose = PersonalUse | 'answer' | 'maintenance'
-type Metered = { cost?: number; costKnown?: boolean }
+type Metered = { cost?: number; costKnown?: boolean; tokens?: TokenUsage }
 type Apply<T, A, R> = (tx: DB, result: T, authority: A) => Promise<R>
 type Execution<T, A> = { run<R>(db: DB, apply: Apply<T, A, R>): Promise<R> }
 type Sources = {
@@ -100,7 +101,13 @@ async function prepare<T extends Metered, A = void>(
         const unsent = error instanceof UnsentRequest
         const failure = error instanceof ModelCallError ? error : undefined
         await db.tx(async (tx) => {
-          await settle(tx, debit, purpose, unsent ? 0 : failure?.cost)
+          await settle(
+            tx,
+            debit,
+            purpose,
+            unsent ? 0 : failure?.cost,
+            unsent ? { total: 0 } : failure?.tokens,
+          )
           await finish(tx, 'failed', unsent ? 'unsent' : (failure?.kind ?? 'provider'))
         })
         if (unsent) throw new Problem(400, 'Model request too large')
@@ -108,7 +115,13 @@ async function prepare<T extends Metered, A = void>(
       }
       // A response can be billed even when validation or a domain write fails.
       // Persist the charge independently of the transaction applying the result.
-      await settle(db, debit, purpose, result.costKnown === false ? undefined : result.cost)
+      await settle(
+        db,
+        debit,
+        purpose,
+        result.costKnown === false ? undefined : result.cost,
+        result.tokens,
+      )
       try {
         return await db.tx(async (tx) => {
           const authority = await authorize(tx)
@@ -265,7 +278,7 @@ export async function prepareAnswer(t: DB, config: Runtime, plan: AnswerPlan) {
     provider.models[0],
     async () =>
       config.demo
-        ? { answer: plan.demoReply(), cost: 0 }
+        ? { answer: plan.demoReply(), cost: 0, tokens: { total: 0 } }
         : publicReply(config.publicKey, plan.question, plan.excerpts, provider),
     verify,
   )
@@ -333,10 +346,16 @@ export async function expireInterruptedRuns(db: DB) {
 // Explicit projection. Do not expose owners, event IDs, provider replies,
 // idempotency keys, credentials or any part of a prompt in usage history.
 export function recentRuns(db: DB, payer: string) {
+  // Personal clients keep their existing, USD-only projection.
+  const measurement =
+    payer === 'official'
+      ? `unit,prompt_tokens::float8 AS "promptTokens",
+    completion_tokens::float8 AS "completionTokens",total_tokens::float8 AS "totalTokens",`
+      : ''
   return db.rows(
-    `SELECT id,purpose,provider,model,connection_id AS "connectionId",
-      run_status AS "runStatus",status AS billing,amount::float8 AS amount,
-      reserved::float8 AS reserved,failure_code AS "failureCode",
+    `SELECT id,purpose,provider,model,connection_id AS "connectionId",${measurement}
+      run_status AS "runStatus",status AS billing,COALESCE(token_amount,amount)::float8 AS amount,
+      COALESCE(token_reserved,reserved)::float8 AS reserved,failure_code AS "failureCode",
       created_at AS "createdAt",finished_at AS "finishedAt",duration_ms AS "durationMs"
       FROM usage_ledger WHERE payer=$1 AND run_status IS NOT NULL
       ORDER BY created_at DESC,id LIMIT 30`,

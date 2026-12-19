@@ -17,9 +17,11 @@
 
 ## 公共分析与费用
 
-公开解答和公共维护可共用自托管 DeepSeek。设置 `PUBLIC_LLM_BASE_URL`、`PUBLIC_LLM_MODEL`、`PUBLIC_LLM_API_KEY`，并在网关侧设置独立限额。只有三项均为空时应用才使用旧版 `OPENROUTER_API_KEY`。未配置有效凭据时公共调用暂停。`PUBLIC_BUDGET_USD` 是公共月度总额，公开解答还需设置正数的 `PUBLIC_ANSWER_BUDGET_USD` 子限额。仅返回 Token 数量的调用按预留额计入预算，等待核对。
+公开解答和公共维护可共用自托管 DeepSeek。设置 `PUBLIC_LLM_BASE_URL`、`PUBLIC_LLM_MODEL`、`PUBLIC_LLM_API_KEY`，并在网关侧设置独立限额。只有三项均为空时应用才使用旧版 `OPENROUTER_API_KEY`。未配置有效凭据时公共调用暂停。
 
-每次尝试先预留预算，成功后按返回费用记账。超时的请求可能已产生费用，预留额可能继续计入当月预算。模型服务恢复或预算恢复后，应用在启动和访问时继续处理持久队列。实例休眠期间任务会等待。请在管理后台核对预算、队列、Agent 开关和审计记录。
+自托管模型可设置 `PUBLIC_BUDGET_UNIT=tokens`，以 `PUBLIC_BUDGET_TOKENS` 限制每月公共总量，`PUBLIC_ANSWER_BUDGET_TOKENS` 限制其中可用于公开解答的数量。两项都设为 250000 时可共享 25 万 Token。每次真实调用先预留 16,384 Token，网关返回有效用量后按实结算。超时或用量未知时保留预留。重复读取已有回答不再扣减额度。
+
+未指定单位的旧实例仍使用 `PUBLIC_BUDGET_USD` 和 `PUBLIC_ANSWER_BUDGET_USD`。个人连接继续按美元管理。切换单位需重启服务，历史账目分开统计。模型服务恢复或预算恢复后，应用在启动和访问时继续处理持久队列。实例休眠期间任务会等待。请在管理后台核对预算、队列、Agent 开关和审计记录。
 
 | 角色 | 输出 |
 | --- | --- |

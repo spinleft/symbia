@@ -10,12 +10,14 @@ import {
   type AnalysisOptions,
   type Analysis,
   type PersonalAnswer,
+  type TokenUsage,
 } from './contracts.ts'
 import { demoAnalysis, demoAnswer } from './demo.ts'
 import { compact, privatePrompt, summaryPrompt, publicPrompt, answerPrompt } from './prompts.ts'
 
 export { models } from './providers.ts'
-export { UnsentRequest, ModelCallError } from './adapter.ts'
+export { UnsentRequest, ModelCallError, publicTokenReserve } from './adapter.ts'
+export type { TokenUsage } from './contracts.ts'
 
 // Heuristics can only increase the need for review. They cannot confer consent.
 const sensitivePatterns = [
@@ -38,14 +40,14 @@ export async function publicReply(
   sources: { index: number; text: string }[],
   provider?: ModelProvider,
 ) {
-  const { data, cost } = await invoke({
+  const { data, cost, tokens } = await invoke({
     key,
     provider,
     system: answerPrompt,
     input: { question, sources: sources.map(({ index, text }) => ({ index, text })) },
     output: publicOutput,
   })
-  return { answer: data.answer, cost }
+  return { answer: data.answer, cost, ...(tokens && { tokens }) }
 }
 
 function checkedNote(raw: unknown, message: string): Experience | undefined {
@@ -130,10 +132,14 @@ export async function ask(opts: AskOptions): Promise<PersonalAnswer> {
 
 export async function analyze(
   opts: AnalysisOptions,
-): Promise<Analysis & { cost: number; costKnown: boolean }> {
+): Promise<Analysis & { cost: number; costKnown: boolean; tokens?: TokenUsage }> {
   const { item } = opts
-  const { data: result, cost } = opts.demo
-    ? { data: demoAnalysis(opts), cost: 0 }
+  const {
+    data: result,
+    cost,
+    tokens,
+  } = opts.demo
+    ? { data: demoAnalysis(opts), cost: 0, tokens: { total: 0 } }
     : await invoke({
         key: opts.key,
         provider: opts.provider,
@@ -151,5 +157,11 @@ export async function analyze(
       })
   const valid = new Set(opts.boardIds)
   const boards = [...new Set([...opts.item.boards, ...result.boards])].filter((id) => valid.has(id))
-  return { ...result, boards, cost: cost ?? 0.01, costKnown: cost !== undefined }
+  return {
+    ...result,
+    boards,
+    cost: cost ?? 0.01,
+    costKnown: cost !== undefined,
+    ...(tokens && { tokens }),
+  }
 }

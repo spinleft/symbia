@@ -1,44 +1,97 @@
 import { createHash } from 'node:crypto'
 import type { DB } from '../../packages/database/index.ts'
 import { check, uid } from '../../packages/domain/index.ts'
+import { publicTokenReserve, type TokenUsage } from '../../packages/agents/index.ts'
 import type { ModelProvider } from '../../packages/agents/providers.ts'
 
+export type BudgetUnit = 'usd' | 'tokens'
 export interface Runtime {
   demo: boolean
   publicKey: string
   publicProvider?: ModelProvider
+  budgetUnit?: BudgetUnit
   budget: number
   answerBudget?: number
 }
 
 export const officialReserve = 0.01
-const period = "created_at >= date_trunc('month',now() at time zone 'UTC') at time zone 'UTC'"
+const period = `created_at >= date_trunc('month',now() at time zone 'UTC') at time zone 'UTC'
+ AND created_at < (date_trunc('month',now() at time zone 'UTC') + interval '1 month') at time zone 'UTC'`
 
+export function publicBudget(
+  env: Record<string, string | undefined>,
+): Pick<Runtime, 'budgetUnit' | 'budget' | 'answerBudget'> {
+  const budgetUnit = env.PUBLIC_BUDGET_UNIT?.trim().toLowerCase() || 'usd'
+  if (budgetUnit !== 'tokens' && budgetUnit !== 'usd')
+    throw Error('PUBLIC_BUDGET_UNIT must be tokens or usd')
+  const tokens = budgetUnit === 'tokens'
+  function limit(name: string) {
+    const raw = env[name]?.trim()
+    if (raw === undefined) return undefined
+    if (!raw) return 0
+    const n = Number(raw)
+    if (tokens ? !/^\d+$/.test(raw) || !Number.isSafeInteger(n) : !Number.isFinite(n) || n < 0)
+      throw Error('Invalid nonnegative ' + (tokens ? 'integer ' : '') + 'limit in ' + name)
+    return n
+  }
+  // Never reinterpret an existing dollar limit as tokens (or vice versa).
+  return {
+    budgetUnit,
+    budget: tokens ? (limit('PUBLIC_BUDGET_TOKENS') ?? 0) : (limit('PUBLIC_BUDGET_USD') ?? 2),
+    answerBudget: limit(tokens ? 'PUBLIC_ANSWER_BUDGET_TOKENS' : 'PUBLIC_ANSWER_BUDGET_USD'),
+  }
+}
+
+function publicMinimum(config: Runtime) {
+  return config.budgetUnit === 'tokens' ? publicTokenReserve : officialReserve
+}
+
+export function reservation(config: Runtime) {
+  return config.demo ? 0 : publicMinimum(config)
+}
+
+// Each ledger row uses exactly one unit. The unit filter is part of every
+// spending query so changing the active policy never revalues older records.
+const counted = 'COALESCE(token_amount,amount)'
 async function hasCapacity(db: DB, config: Runtime, purpose: 'maintenance' | 'answer') {
-  if (purpose === 'answer' && (config.answerBudget ?? (config.demo ? 1 : 0)) < officialReserve)
-    return false
+  const reserve = publicMinimum(config)
+  // An explicit sub-limit also controls availability in the zero-usage demo.
+  const answerLimit =
+    purpose === 'answer' ? (config.answerBudget ?? (config.demo ? reserve : 0)) : null
+  if (answerLimit !== null && answerLimit < reserve) return false
   if (config.demo) return true
-  if (!config.publicKey) return false
+  if (!config.publicKey || config.budget < reserve) return false
   const allowed = await db.one(
-    `SELECT COALESCE(sum(amount),0) + $1 <= $2 AND
-      ($3::numeric IS NULL OR COALESCE(sum(amount) FILTER (WHERE purpose='answer'),0) + $1 <= $3) AS ok
-     FROM usage_ledger WHERE payer='official' AND ${period}`,
-    [officialReserve, config.budget, purpose === 'answer' ? config.answerBudget : null],
+    `SELECT COALESCE(sum(${counted}),0) + $1 <= $2 AND
+      ($3::numeric IS NULL OR COALESCE(sum(${counted}) FILTER (WHERE purpose='answer'),0) + $1 <= $3) AS ok
+     FROM usage_ledger WHERE payer='official' AND unit=$4 AND ${period}`,
+    [reserve, config.budget, answerLimit, config.budgetUnit ?? 'usd'],
   )
   return !!allowed?.ok
 }
 
-// This is an advisory check for the UI. Recheck under the lock before a paid call.
+// This is an advisory check for the UI. Recheck under the lock before dispatch.
 export const answersReady = (db: DB, config: Runtime) => hasCapacity(db, config, 'answer')
 
-// Existing rows are official maintenance. The amount includes unsettled reservations.
-export async function spent(db: DB, purpose?: 'answer' | 'maintenance') {
-  const result = await db.one(
-    `SELECT COALESCE(sum(amount),0) AS usd FROM usage_ledger
-     WHERE payer='official' AND ${period} AND ($1::text IS NULL OR purpose=$1)`,
-    [purpose ?? null],
+// Read both figures from one snapshot. A concurrent settlement cannot leave
+// the answer subtotal larger than the total displayed alongside it.
+export async function publicUsage(db: DB, unit: BudgetUnit) {
+  const row = await db.one(
+    `SELECT COALESCE(sum(${counted}),0) AS total,
+            COALESCE(sum(${counted}) FILTER (WHERE purpose='answer'),0) AS answer,
+            COALESCE(sum(${counted}) FILTER (WHERE purpose='maintenance'),0) AS maintenance
+     FROM usage_ledger WHERE payer='official' AND unit=$1 AND ${period}`,
+    [unit],
   )
-  return Number(result?.usd)
+  return {
+    total: Number(row?.total),
+    answer: Number(row?.answer),
+    maintenance: Number(row?.maintenance),
+  }
+}
+
+export async function spent(db: DB, purpose?: 'answer' | 'maintenance', unit: BudgetUnit = 'usd') {
+  return (await publicUsage(db, unit))[purpose ?? 'total']
 }
 
 // Both public purposes share one budget, independent of which agents exist or
@@ -53,11 +106,13 @@ export async function reserveOfficial(
     "SELECT pg_advisory_xact_lock(hashtext('symbia.official_budget'),hashtext(current_schema()))",
   )
   if (!(await hasCapacity(t, config, purpose))) return null
-  const reserve = config.demo ? 0 : officialReserve
+  const reserve = reservation(config)
+  const unit = config.budgetUnit ?? 'usd'
   const id = uid()
   await t.rows(
-    'INSERT INTO usage_ledger(id,event,purpose,amount,reserved) VALUES($1,$2,$3,$4,$4)',
-    [id, event, purpose, reserve],
+    `INSERT INTO usage_ledger(id,event,purpose,unit,amount,reserved,token_amount,token_reserved)
+     VALUES($1,$2,$3,$4,$5,$5,$6,$6)`,
+    [id, event, purpose, unit, unit === 'usd' ? reserve : null, unit === 'tokens' ? reserve : null],
   )
   return id
 }
@@ -103,18 +158,32 @@ export async function reservePersonal(
   return id
 }
 
-// A missing cost is not zero. Retain the reservation until it can be reconciled.
+// The reservation fixes the unit for the lifetime of this attempt, even
+// across a policy change. A reported token count never settles a USD charge.
+const known = "CASE WHEN unit='tokens' THEN $4::bigint IS NOT NULL ELSE $3::numeric IS NOT NULL END"
 export async function settle(
   t: DB,
   id: string,
   purpose: 'maintenance' | 'answer' | PersonalUse,
   cost: number | undefined,
+  tokens?: TokenUsage,
 ) {
+  const usage = purpose === 'answer' || purpose === 'maintenance' ? tokens : undefined
   await t.rows(
-    `UPDATE usage_ledger SET amount=COALESCE($3::numeric,amount),
-       status=CASE WHEN $3::numeric IS NULL THEN 'uncertain' ELSE 'charged' END
+    `UPDATE usage_ledger SET
+       amount=CASE WHEN unit='usd' THEN COALESCE($3::numeric,amount) END,
+       token_amount=CASE WHEN unit='tokens' THEN COALESCE($4::bigint,token_amount) END,
+       total_tokens=$4, prompt_tokens=$5, completion_tokens=$6,
+       status=CASE WHEN ${known} THEN 'charged' ELSE 'uncertain' END
      WHERE id=$1 AND purpose=$2 AND (status='reserved'
-       OR (status='uncertain' AND failure_code='interrupted' AND $3::numeric IS NOT NULL))`,
-    [id, purpose, cost ?? null],
+       OR (status='uncertain' AND failure_code='interrupted' AND (${known})))`,
+    [
+      id,
+      purpose,
+      cost ?? null,
+      usage?.total ?? null,
+      usage?.prompt ?? null,
+      usage?.completion ?? null,
+    ],
   )
 }

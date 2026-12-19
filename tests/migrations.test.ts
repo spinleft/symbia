@@ -20,6 +20,14 @@ afterEach(async () => {
 })
 
 const history = () => db.rows('SELECT * FROM schema_migrations ORDER BY version')
+const legacyBudget = {
+  unit: 'usd',
+  token_amount: null,
+  token_reserved: null,
+  prompt_tokens: null,
+  completion_tokens: null,
+  total_tokens: null,
+}
 const extra: Migration = {
   version: migrations.length + 1,
   name: 'test_script',
@@ -99,10 +107,9 @@ it.each(['early', 'unversioned'])(
       owner_id: 'one',
       encrypted: 'opaque grant',
     })
-    expect(
-      await db.one('SELECT amount::float8, status, payer, purpose, run_status FROM usage_ledger'),
-    ).toEqual({
-      amount: 0.003,
+    expect(await db.one('SELECT *,amount::float8 AS usd FROM usage_ledger')).toMatchObject({
+      ...legacyBudget,
+      usd: 0.003,
       status: 'charged',
       payer: 'official',
       purpose: 'maintenance',
@@ -118,6 +125,66 @@ it.each(['early', 'unversioned'])(
     }
   },
 )
+
+it('upgrades version 002 without converting public or personal dollar entries to tokens', async () => {
+  await migrate(db, migrations.slice(0, 2))
+  await db.exec(`
+    INSERT INTO usage_ledger(id,payer,purpose,connection_id,amount,reserved,status,run_status)
+    VALUES ('a','official','maintenance',NULL,0.00000001,0.01,'charged','succeeded'),
+           ('b','official','answer',NULL,0.01,0.01,'uncertain','failed'),
+           ('c','member','interactive','connection',0.02,0.02,'reserved','running');
+  `)
+  const ledger = () => db.rows('SELECT * FROM usage_ledger ORDER BY id')
+  const before = await ledger()
+  const applied = await history()
+  await migrate(db)
+  expect((await history()).slice(0, 2)).toEqual(applied)
+  expect(await ledger()).toMatchObject(before.map((row) => ({ ...row, ...legacyBudget })))
+})
+
+it('keeps public token budgets separate from dollars and validates optional provider counts', async () => {
+  await migrate(db)
+  await db.exec(`
+    INSERT INTO usage_ledger(id,unit,purpose,token_amount,token_reserved,total_tokens)
+    VALUES ('answer','tokens','answer',500,500,NULL),
+           ('maintenance','tokens','maintenance',9007199254740991,0,9007199254740991);
+    INSERT INTO usage_ledger(id,amount,reserved,prompt_tokens,completion_tokens,total_tokens)
+    VALUES ('dollars',0.003,0.01,6,0,6);
+  `)
+  expect(await db.one("SELECT unit FROM usage_ledger WHERE id='dollars'")).toEqual({ unit: 'usd' })
+  for (const change of [
+    "unit='other',token_amount=NULL,token_reserved=NULL",
+    "unit='usd',token_amount=NULL",
+    "unit='usd',token_reserved=NULL",
+    "payer='member'",
+    "purpose='interactive'",
+    "connection_id='connection'",
+    'amount=0',
+    'reserved=0',
+    'token_amount=NULL',
+    'token_reserved=NULL',
+    'token_amount=-1',
+    'token_reserved=-1',
+    'token_amount=9007199254740992',
+    'token_reserved=9007199254740992',
+    'total_tokens=-1',
+    'total_tokens=9007199254740992',
+    'prompt_tokens=2,total_tokens=3',
+    'completion_tokens=1,total_tokens=3',
+    'prompt_tokens=2,completion_tokens=1',
+    'prompt_tokens=2,completion_tokens=1,total_tokens=4',
+    'prompt_tokens=-1,completion_tokens=2,total_tokens=1',
+    'prompt_tokens=2,completion_tokens=-1,total_tokens=1',
+  ]) {
+    await expect(
+      db.rows(`UPDATE usage_ledger SET ${change} WHERE id='answer'`),
+      change,
+    ).rejects.toMatchObject({ code: '23514' })
+  }
+  await expect(
+    db.rows("UPDATE usage_ledger SET unit=NULL WHERE id='dollars'"),
+  ).rejects.toMatchObject({ code: '23502' })
+})
 
 it('rejects unsupported history, gaps and changed scripts before applying any further SQL', async () => {
   await migrate(db)

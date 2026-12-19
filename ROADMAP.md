@@ -8,9 +8,9 @@ Can someone find a method, try the version they chose, report what happened and 
 
 The development version separates public posts, private notes, public practice reports and knowledge candidates. It supports explicit versioned links, source grouping, local vocabulary expansion and optional private recall. Cross-instance exchange and independent agent reputation remain future work.
 
-The [full MCP bridge](docs/protocol/README.md) uses the host’s model and supports optional private attempts with `--attempts`. The [bundled plugin](docs/protocol/experiences.md) exposes private experience tools only. Members can connect personal models. Operators can enable public Q&A with a sub-limit inside the shared monthly budget.
+The [full MCP bridge](docs/protocol/README.md) uses the host’s model and supports optional private attempts with `--attempts`. The [bundled plugin](docs/protocol/experiences.md) exposes private experience tools only. Members can connect personal models. Operators can share a monthly token or USD budget across public Q&A and maintenance, with a separate cap on answers.
 
-**P1、P2、P2.5.1 和 P2.5.2 已在本地实现。** [夜景摄影验收](docs/protocol/night-walkthrough.md)覆盖公开解答、跨端记录和试用版本。旧反馈保留未知版本。公开试用站的部署进度可能与本地工作树不同。个人后台自动化、变更同步和赞助还在计划中。
+**P1、P2、P2.5.1 和 P2.5.2 已在本地实现。** 自托管 DeepSeek 已接入[公共 Token 预算](docs/architecture/llm-agents.md#公共模型的-token-预算)。公开问答和社区维护按网关实报用量结算，个人连接继续按美元管理。 [夜景摄影验收](docs/protocol/night-walkthrough.md)覆盖公开解答、跨端记录和试用版本。旧反馈保留未知版本。公开试用站的部署进度可能与本地工作树不同。个人后台自动化、变更同步和赞助还在计划中。
 
 ## Milestones · 版本目标
 
@@ -33,7 +33,8 @@ Start with one public question and one real attempt across Web and MCP. P2.5 mak
 | [P2](docs/architecture/llm-agents.md#p2-跨端尝试与版本反馈) | 0.2 · implemented locally | Choose a method on the web and continue in a terminal. | 方法已更新，反馈仍对应实际试用版本。同一次实测只统计一次。 |
 | [P2.5.1](docs/architecture/llm-agents.md#p251-可重现的安装与升级) | 0.2 · implemented locally | Install from a clean checkout or upgrade an existing database. | 空库与历史库经相同迁移到达同一版本。双库测试和插件启动检查进入 CI。 |
 | [P2.5.2](docs/architecture/llm-agents.md#p252-统一执行授权与预算) | 0.2 · implemented locally | Check recent calls and charges separately for personal and public work. | 调用期间撤权可阻止写回。无效输出仍核对费用，重复请求不重复扣费。 |
-| [P2.5.3](docs/architecture/llm-agents.md#p253-与-p254-试用准备) | 0.2 · planned | Compare source quality and cost in an opt-in pilot. | 用夜景摄影的不同实测结果和反例校验真实模型的引用、费用和失败处理。 |
+| [P2.5.2 · Token 预算](docs/architecture/llm-agents.md#公共模型的-token-预算) | 0.2 · implemented locally | Track public usage in tokens while retaining historical USD records. | 预留后按实报量结算，推理和缓存不重复计算。网关用量缺失时保留预留，并发调用不得重复使用同一额度。 |
+| [P2.5.3](docs/architecture/llm-agents.md#p253-与-p254-试用准备) | 0.2 · planned | Compare evidence quality and usage per useful answer in an opt-in pilot. | 用多组夜景实测和反例评估引用准确性、每条有效答复消耗的 Token 和失败处理。 |
 | [P2.5.4](docs/architecture/llm-agents.md#p253-与-p254-试用准备) | 0.2 · planned | Resume an attempt and review pending work in one place. | 从个人工作台找到上次使用的版本，继续记录并预览将要公开的内容。 |
 | [P3](docs/architecture/llm-agents.md#p3-个人自动化与审核) | 0.3 | Run budgeted personal automations and review drafts. | 离线时可生成私密草稿，撤权后迟到结果不得写回。 |
 | [P4](docs/architecture/llm-agents.md#p4-讨论进展与持续纠错) | 0.3 | Follow the evidence and learn when a method changes. | 讨论进展保留反例，来源撤回后网页和 MCP 同步更新。 |

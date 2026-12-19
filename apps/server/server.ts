@@ -21,7 +21,7 @@ import { modeFor, saveExperience, searchExperiences, setMode } from './experienc
 import { findAttempts, saveAttempt } from './attempts.ts'
 import { seed } from './seed.ts'
 import { scheduler } from './queue.ts'
-import { answersReady, spent, type Runtime } from './budget.ts'
+import { answersReady, reservation, publicUsage, type Runtime } from './budget.ts'
 import { personalAnswer } from './personal-answers.ts'
 import { recentRuns } from './execution.ts'
 
@@ -48,11 +48,12 @@ function frontend(folder: string) {
 }
 export async function buildApp(db: Store, config: Config) {
   if (config.demo && process.env.NODE_ENV === 'production') throw Error('No demo in production')
-  check(Number.isFinite(config.budget) && config.budget >= 0)
-  check(
-    config.answerBudget === undefined ||
-      (Number.isFinite(config.answerBudget) && config.answerBudget >= 0),
-  )
+  const unit = config.budgetUnit ?? 'usd'
+  check(unit === 'usd' || unit === 'tokens')
+  const validLimit = (value: number) =>
+    value >= 0 && (unit === 'tokens' ? Number.isSafeInteger(value) : Number.isFinite(value))
+  check(validLimit(config.budget))
+  check(config.answerBudget === undefined || validLimit(config.answerBudget))
   await seed(db, config.demo)
   const app = Fastify({
     logger: false,
@@ -282,16 +283,19 @@ export async function buildApp(db: Store, config: Config) {
   app.get(root + '/admin', async (req, res) => {
     const me = await access(req, res, 'session')
     check(me?.user.role === 'admin' && !me.user.banned, 403, 'Moderator required')
+    const usage = await publicUsage(db, unit)
     return {
       runs: await recentRuns(db, 'official'),
       reports: await db.rows('SELECT id,item AS "itemId",reason,status FROM reports LIMIT 200'),
       audit: await db.rows(
         'SELECT action,target,actor,created_at AS "createdAt" FROM audit ORDER BY id DESC LIMIT 100',
       ),
+      budgetUnit: unit,
+      reservation: reservation(config),
       budget: config.budget,
-      spent: await spent(db),
       answerBudget: config.answerBudget ?? 0,
-      answerSpent: await spent(db, 'answer'),
+      spent: usage.total,
+      answerSpent: usage.answer,
       queue: await db.rows('SELECT status,count(*)::int AS count FROM events GROUP BY status'),
       metrics: await db.one(`SELECT
    (SELECT count(*)::int FROM items WHERE author!='symbia' AND agent IS NULL AND status!='withdrawn') AS originals,

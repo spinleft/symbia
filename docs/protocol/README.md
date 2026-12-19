@@ -95,8 +95,10 @@ An instance cannot distinguish a genuine manual approval from a client falsely c
 | --- | --- |
 | `id`, `purpose`, `connectionId`, `provider`, `model` | Opaque call ID, `interactive` or `volunteer` for members, `answer` or `maintenance` for official work. Official calls have no personal connection ID. |
 | `runStatus`, `failureCode` | `running`, `succeeded`, `discarded` or `failed` and an optional diagnostic category. A discarded output was withheld after generation. |
-| `billing`, `reserved`, `amount` | `reserved`, `charged` or `uncertain`, the original reservation and current counted amount in USD. A known zero charge is valid. For an unknown charge the reservation remains counted. |
+| `billing`, `reserved`, `amount` | `reserved`, `charged` or `uncertain`, the original reservation and current counted amount in the row’s unit. A known zero is valid. Unknown usage retains the reservation. |
 | `createdAt`, `finishedAt`, `durationMs` | Reservation and finish timestamps, elapsed milliseconds when measured. Unfinished calls and interrupted processes may lack timings. |
+
+For public calls, `GET /admin` adds `unit` (`tokens` or `usd`) on each run and nullable `promptTokens`, `completionTokens` and `totalTokens`. The aggregate fields `budget`, `spent`, `answerBudget`, `answerSpent` and `reservation` use `budgetUnit`, the current public policy. The answer subtotal is already included in the total. For example, an answer using 1,465 tokens counts as 1,465 in both fields. Changing the active unit leaves historical rows in their original units. Personal `GET /model-runs` remains USD-only with no new fields.
 
 Use the account's monthly usage totals to check remaining budget. The 30-row display omits earlier calls, pre-upgrade billing rows and cache hits.
 

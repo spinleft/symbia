@@ -17,7 +17,9 @@ services:
         sync: false
       - key: ENCRYPTION_KEY
         sync: false
-      - key: PUBLIC_BUDGET_USD
-        value: "2"
-      - key: PUBLIC_ANSWER_BUDGET_USD
+      - key: PUBLIC_BUDGET_UNIT
+        value: "tokens"
+      - key: PUBLIC_BUDGET_TOKENS
+        value: "250000"
+      - key: PUBLIC_ANSWER_BUDGET_TOKENS
         value: "0"

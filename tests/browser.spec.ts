@@ -267,8 +267,97 @@ test('model history opens on demand and separates personal calls from public spe
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
   await expect(personal.locator('li')).toHaveCount(0)
   await page.goto('/admin')
+  await expect(page.getByRole('region', { name: '本月公共预算' })).toContainText('$0.00 / $1.00')
   const official = page.getByRole('region', { name: '最近公共模型调用' })
   await expect(official).toContainText('公开解答')
   await expect(official).not.toContainText(/个人问答|志愿任务草稿|仅作个人对话的测试标记/)
   expect(reads).toBe(3)
+})
+
+test('the public token budget includes reservations and preserves historical USD calls', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const call = {
+    purpose: 'maintenance',
+    provider: 'deepseek',
+    model: 'deepseek-v3',
+    connectionId: null,
+    runStatus: 'succeeded',
+    billing: 'charged',
+    unit: 'tokens',
+    reserved: 8192,
+    promptTokens: null,
+    completionTokens: null,
+    totalTokens: null,
+    failureCode: null,
+    createdAt: '2026-12-01T00:00:00Z',
+    finishedAt: '2026-12-01T00:00:01Z',
+    durationMs: 1000,
+  }
+  await page.route('**/api/v1/admin', (route) =>
+    route.fulfill({
+      json: {
+        budgetUnit: 'tokens',
+        budget: 1_000_000,
+        spent: 9426,
+        answerBudget: 250_000,
+        answerSpent: 1234,
+        reservation: 8192,
+        queue: [],
+        metrics: {},
+        audit: [],
+        reports: [],
+        runs: [
+          {
+            ...call,
+            id: 'answer',
+            purpose: 'answer',
+            amount: 1234,
+            promptTokens: 1000,
+            completionTokens: 234,
+            totalTokens: 1234,
+          },
+          { ...call, id: 'unknown', billing: 'uncertain', amount: 8192 },
+          {
+            ...call,
+            id: 'legacy',
+            provider: 'openrouter',
+            model: 'legacy',
+            unit: 'usd',
+            amount: 0.003,
+            reserved: 0.01,
+          },
+        ],
+      },
+    }),
+  )
+  await page.goto('/admin')
+  const budget = page.getByRole('region', { name: '本月公共预算' })
+  await expect(budget).toContainText('9,426 / 1,000,000 Token')
+  await expect(budget).toContainText('1,234 / 250,000 Token')
+  await expect(budget).toContainText('每次调用预留 8,192 Token')
+  await expect(budget).not.toContainText('$')
+  const rows = page.getByRole('region', { name: '最近公共模型调用' }).getByRole('listitem')
+  await expect(rows.nth(0)).toContainText('已用 1,234 Token')
+  await expect(rows.nth(0)).toContainText('输入 1,000 · 输出 234')
+  await expect(rows.nth(0)).toContainText('原预留 8,192 Token')
+  await expect(rows.nth(0)).not.toContainText('$')
+  await expect(rows.nth(1)).toContainText('待核对 · 已预留 8,192 Token')
+  await expect(rows.nth(1)).not.toContainText(/\$|输入|输出|已用/)
+  await expect(rows.nth(2)).toContainText('已结算 $0.003')
+  await expect(rows.nth(2)).toContainText('原预留 $0.01')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+
+  await page.getByRole('button', { name: '菜单', exact: true }).click()
+  await page.getByRole('button', { name: 'English' }).first().click()
+  await page.keyboard.press('Escape')
+  const translated = page.getByRole('region', { name: 'Monthly public model budget' })
+  await expect(translated).toContainText('9,426 / 1,000,000 tokens')
+  await expect(translated).toContainText('Each call reserves 8,192 tokens')
+  const history = page.getByRole('region', { name: 'Recent public model calls' })
+  await expect(history).toContainText('Used 1,234 tokens')
+  await expect(history).toContainText('Unconfirmed · Reserved 8,192 tokens')
+  await expect(history).toContainText('Settled $0.003')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 })

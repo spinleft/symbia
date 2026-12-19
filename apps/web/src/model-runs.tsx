@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
+import type { Translate } from '../../../packages/i18n/index.ts'
 import { usd } from './connections'
 import { useResource, useStore } from './store'
 
@@ -20,6 +21,11 @@ const billing = {
   uncertain: ['待核对', 'Unconfirmed'],
   reserved: ['已预留', 'Reserved'],
 } as const
+const tokenUsage = {
+  charged: ['已用', 'Used'],
+  uncertain: ['待核对 · 已预留', 'Unconfirmed · Reserved'],
+  reserved: billing.reserved,
+} as const
 const failures = {
   interrupted: ['执行中断', 'Execution interrupted'],
   timeout: ['请求超时', 'Request timed out'],
@@ -34,6 +40,20 @@ const failures = {
   write: ['结果写入失败', 'Could not save result'],
 } as const
 
+export type BudgetUnit = 'tokens' | 'usd'
+const count = new Intl.NumberFormat('en-US').format
+
+export function formatUsage(
+  value: number,
+  unit: BudgetUnit | undefined,
+  t: Translate,
+  limit?: number,
+) {
+  if (unit !== 'tokens') return limit == null ? usd(value) : `${usd(value)} / ${usd(limit)}`
+  const quantity = limit == null ? count(value) : `${count(value)} / ${count(limit)}`
+  return quantity + ' ' + t('Token', (limit ?? value) === 1 ? 'token' : 'tokens')
+}
+
 export type ModelRun = {
   id: string
   purpose: keyof typeof purposes
@@ -42,8 +62,12 @@ export type ModelRun = {
   connectionId: string | null
   runStatus: keyof typeof states
   billing: keyof typeof billing
+  unit?: BudgetUnit
   amount: number
   reserved: number
+  promptTokens?: number | null
+  completionTokens?: number | null
+  totalTokens?: number | null
   failureCode: keyof typeof failures | null
   createdAt: string
   finishedAt: string | null
@@ -66,10 +90,15 @@ function RunList({ runs, personal = false }: { runs: ModelRun[]; personal?: bool
   return (
     <>
       <small>
-        {t(
-          '仅显示最近 30 次调用，不含对话正文。待核对金额按预留额显示。',
-          'Up to 30 recent calls, without conversation text. Unconfirmed amounts show the reservation.',
-        )}
+        {personal
+          ? t(
+              '仅显示最近 30 次调用，不含对话正文。待核对金额按预留额显示。',
+              'Up to 30 recent calls, without conversation text. Unconfirmed amounts show the reservation.',
+            )
+          : t(
+              '仅显示最近 30 次调用，不含对话正文。不同单位的用量分开统计。',
+              'Up to 30 recent calls, without conversation text. Usage is tallied separately for each unit.',
+            )}
       </small>
       <ol className="divide">
         {(all ? rows : rows.slice(0, 5)).map((r) => {
@@ -79,7 +108,13 @@ function RunList({ runs, personal = false }: { runs: ModelRun[]; personal?: bool
               : undefined
           const status = states[r.runStatus]
           const reason = r.failureCode && failures[r.failureCode]
-          const payment = billing[r.billing]
+          const usage = (r.unit === 'tokens' ? tokenUsage : billing)[r.billing]
+          const settled = r.billing === 'charged'
+          const breakdown = [
+            r.promptTokens != null && t('输入', 'Input') + ' ' + count(r.promptTokens),
+            r.completionTokens != null && t('输出', 'Output') + ' ' + count(r.completionTokens),
+            r.totalTokens != null && r.unit !== 'tokens' && formatUsage(r.totalTokens, 'tokens', t),
+          ].filter(Boolean)
           const purpose = purposes[r.purpose]
           const badge =
             r.runStatus === 'failed' ? 'b-failure' : r.runStatus === 'succeeded' ? '' : 'b-partial'
@@ -89,7 +124,7 @@ function RunList({ runs, personal = false }: { runs: ModelRun[]; personal?: bool
                 <strong>{t(purpose[0], purpose[1])}</strong>
                 <span className={'badge ' + badge}>{t(status[0], status[1])}</span>
                 <span className="push">
-                  {t(payment[0], payment[1])} {usd(r.amount)}
+                  {t(usage[0], usage[1])} {formatUsage(settled ? r.amount : r.reserved, r.unit, t)}
                 </span>
               </div>
               <span>
@@ -110,9 +145,10 @@ function RunList({ runs, personal = false }: { runs: ModelRun[]; personal?: bool
               <div className="row wrap">
                 <time dateTime={r.createdAt}>{time.format(new Date(r.createdAt))}</time>
                 {r.durationMs !== null && <small>{r.durationMs} ms</small>}
-                {r.billing === 'charged' && r.reserved > 0 && (
+                {breakdown.length > 0 && <small>{breakdown.join(' · ')}</small>}
+                {settled && r.reserved > 0 && (
                   <small>
-                    {t('原预留', 'Originally reserved')} {usd(r.reserved)}
+                    {t('原预留', 'Originally reserved')} {formatUsage(r.reserved, r.unit, t)}
                   </small>
                 )}
               </div>

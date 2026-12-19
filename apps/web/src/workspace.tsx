@@ -20,7 +20,7 @@ import {
 import { useStore, useResource, type Item, type Reply, type Task } from './store'
 import { ExperienceSettings } from './experiences'
 import { ConnectionSettings } from './connections'
-import { PersonalRuns, PublicRuns, type ModelRun } from './model-runs'
+import { PersonalRuns, PublicRuns, formatUsage, type BudgetUnit, type ModelRun } from './model-runs'
 import { StartAttemptButton } from './attempts'
 import {
   Auth,
@@ -886,6 +886,8 @@ type Overview = {
   runs: ModelRun[]
   reports: { id: string; itemId: string; reason: string; status: string }[]
   audit: { action: string; target: string; createdAt: string; actor: string }[]
+  budgetUnit: BudgetUnit
+  reservation: number
   budget: number
   spent: number
   answerSpent: number
@@ -902,6 +904,7 @@ export function Admin() {
       void send('/admin', { action, target })
   }
   if (!data) return <Loading error={error} />
+  const reserve = formatUsage(data.reservation, data.budgetUnit, t)
   return (
     <>
       <Title
@@ -929,14 +932,25 @@ export function Admin() {
       <section className="panel stack">
         {tab === 0 && (
           <>
-            <h2>
-              {t('本月公共预算', 'Monthly model spend')} · ${Number(data.spent).toFixed(4)} / $
-              {data.budget}
-            </h2>
-            <small>
-              {t('其中社区公开解答', 'Public answers within total')} · $
-              {Number(data.answerSpent).toFixed(4)} / ${data.answerBudget}
-            </small>
+            <section className="stack-sm" aria-labelledby="public-budget">
+              <h2 id="public-budget">{t('本月公共预算', 'Monthly public model budget')}</h2>
+              <div className="row between wrap">
+                {t('已用及预留', 'Used and reserved')}
+                <strong>{formatUsage(data.spent, data.budgetUnit, t, data.budget)}</strong>
+              </div>
+              <div className="row between wrap">
+                {t('其中公开解答', 'Public answers within total')}
+                <strong>
+                  {formatUsage(data.answerSpent, data.budgetUnit, t, data.answerBudget)}
+                </strong>
+              </div>
+              <small>
+                {t(
+                  `每次调用预留 ${reserve}。确认前按预留额度计入预算，确认后按实际用量计算。`,
+                  `Each call reserves ${reserve}. The reservation counts toward the budget until confirmed usage replaces it.`,
+                )}
+              </small>
+            </section>
             <p>
               {data.queue.map((q) => name(q.status) + ' ' + q.count).join(' · ') ||
                 t('没有排队任务', 'Queue is empty')}

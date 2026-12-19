@@ -32,7 +32,7 @@ npm run test:e2e -- tests/night.spec.ts
 
 ## 手动体验
 
-1. 运行 `npm run demo`，在演示设置切换到阿澈。使用新的演示数据时，方法从 v1 开始，手动操作可直接使用该版本。精确复现 v3 到 v5 请使用上面的自动测试。在本地演示中省略 `PUBLIC_ANSWER_BUDGET_USD` 即可启用确定性解答，显式设为 `0` 会禁用生成。
+1. 运行 `npm run demo`，在演示设置切换到阿澈。使用新的演示数据时，方法从 v1 开始，手动操作可直接使用该版本。精确复现 v3 到 v5 请使用上面的自动测试。本地演示省略当前单位的问答子限额即可启用确定性解答。Token 模式对应 `PUBLIC_ANSWER_BUDGET_TOKENS`，美元模式对应 `PUBLIC_ANSWER_BUDGET_USD`。显式设为 `0` 会禁用生成。
 2. 从[夜景问题](http://localhost:3000/i/q-night)进入「请社区一起解答」。预览公开署名、问题和条件，确认后查看引用。固定机位下的 LED 路灯记录中，快门从 1/500 秒改为 1/50 秒后横纹变浅，仍有残留。车厢内手机自动模式下，放慢快门仍有明显条纹。前者没有注明相机模式，后者没有注明光源类型。可据此规划下一组对照。
 3. 从引用的方法开始尝试，填入预期、控制条件和步骤。可直接在[我的尝试](http://localhost:3000/attempts)手动记录，也可在终端接续。手动路径无需额外令牌。
 4. 如使用终端，在同一账号的设置中签发仅含 `read`、`attempt:read`、`attempt:write` 的测试令牌。由宿主安全注入 `SYMBIA_TOKEN`，显式设置 `SYMBIA_URL=http://localhost:3000`。按 [MCP 配置](README.md#start-a-client)将 `--attempts` 加到启动参数中，放在 `apps/mcp/dist/index.js` 之后。经验专用插件仍只提供经验工具。

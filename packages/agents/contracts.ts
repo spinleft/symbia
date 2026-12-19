@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { experience, type Experience } from '../protocol/index.ts'
 import type { ModelProvider } from './providers.ts'
 
+export type TokenUsage = { total: number; prompt?: number; completion?: number }
+
 type Source = { id: string; title: string; body: string; status: string }
 export interface AskOptions {
   practices?: { entry: Experience; source: string; links: unknown[] }[]

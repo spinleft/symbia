@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { openStore } from '../../packages/database/index.ts'
 import { buildApp } from './server.ts'
 import { publicInference } from './public-inference.ts'
+import { publicBudget } from './budget.ts'
 if (existsSync('.env')) process.loadEnvFile()
 const env = process.env
 const demo = process.argv.includes('--demo')
@@ -15,6 +16,7 @@ const origin = new URL(
 ).origin
 if (demo) mkdirSync('.data', { recursive: true })
 const inference = publicInference(env, demo)
+const limits = publicBudget(env)
 const db = await openStore(
   demo ? { dir: env.SYMBIA_DEMO_DIR || '.data/demo' } : { url: env.DATABASE_URL },
 )
@@ -26,9 +28,7 @@ const { app } = await buildApp(db, {
   adminGithubId: env.ADMIN_GITHUB_ID || '',
   encryptionKey: demo ? '' : env.ENCRYPTION_KEY || '',
   ...inference,
-  budget: Number(env.PUBLIC_BUDGET_USD ?? 2),
-  answerBudget:
-    env.PUBLIC_ANSWER_BUDGET_USD === undefined ? undefined : Number(env.PUBLIC_ANSWER_BUDGET_USD),
+  ...limits,
   modelProviders: !demo && env.MODEL_PROVIDERS_JSON ? JSON.parse(env.MODEL_PROVIDERS_JSON) : [],
   web: resolve('apps/web/dist'),
 })
