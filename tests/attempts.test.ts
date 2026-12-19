@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { PGlite } from '@electric-sql/pglite'
 import type { Store } from '../packages/database/index.ts'
-import { closeTestApps, openTestStore } from './store.ts'
+import { closeTestApps, createTestDatabase, openTestStore } from './store.ts'
 import { attemptDDL } from '../packages/database/attempts.ts'
+import { connect } from '../packages/database/driver.ts'
+import { migrate } from '../packages/database/migrations.ts'
 import { ddl } from '../packages/database/schema.ts'
 import { buildApp } from '../apps/server/server.ts'
 import { createSymbiaMcp } from '../apps/mcp/index.ts'
@@ -288,7 +289,8 @@ it('rejects stale writes and isolates private attempt read/write permissions, de
 })
 
 it('migrates a pre-versioning database and restarts with identical feedback on two different versions', async () => {
-  const legacy = new PGlite()
+  const target = await createTestDatabase()
+  const legacy = connect({ url: target.url })
   try {
     // Reproduce the old data and index, before there are any version columns.
     await legacy.exec(ddl.replace(attemptDDL, ''))
@@ -303,26 +305,29 @@ it('migrates a pre-versioning database and restarts with identical feedback on t
         VALUES('p','bob','{}',ARRAY['photo'],'self:bob');
       INSERT INTO practice_links(practice,item,version) VALUES('p','k',2);
     `)
-    await legacy.exec(ddl)
+    await migrate(legacy)
     await legacy.exec(`
       INSERT INTO evidence(id,item,author,source,outcome,body,used_version,linked_version) VALUES
         ('first','k','bob','self:bob','failure','Same outcome',3,5),
         ('second','k','bob','self:bob','failure','Same outcome',5,5);
     `)
-    await legacy.exec(ddl)
+    await migrate(legacy)
     expect(
-      (await legacy.query('SELECT used_version,linked_version FROM evidence ORDER BY used_version'))
-        .rows,
+      await legacy.rows('SELECT used_version,linked_version FROM evidence ORDER BY used_version'),
     ).toEqual([
       { used_version: 3, linked_version: 5 },
       { used_version: 5, linked_version: 5 },
       { used_version: null, linked_version: null },
     ])
     expect(
-      (await legacy.query('SELECT version,used_version,evidence_id FROM practice_links')).rows,
+      await legacy.rows('SELECT version,used_version,evidence_id FROM practice_links'),
     ).toEqual([{ version: 2, used_version: null, evidence_id: null }])
   } finally {
-    await legacy.close()
+    try {
+      await legacy.close()
+    } finally {
+      await target.close()
+    }
   }
 })
 

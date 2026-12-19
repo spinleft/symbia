@@ -14,13 +14,20 @@ const manifest = json(resolve(plugin, '.codex-plugin/plugin.json'))
 const config = json(resolve(plugin, manifest.mcpServers)).mcpServers.symbia
 assert.equal(config.command, process.execPath)
 assert.deepEqual(config.args, [resolve('apps/mcp/dist/index.js'), '--experiences-only'])
+const host = {
+  SYMBIA_URL: 'http://localhost:3000',
+  SYMBIA_TOKEN: 'plugin-smoke-fixture',
+  SYMBIA_NO_RETENTION: '1',
+}
+assert.deepEqual(config.env_vars.toSorted(), Object.keys(host).sort())
+assert.equal(config.env, undefined)
 const client = new Client({ name: 'plugin-smoke', version: '1' })
 try {
   await client.connect(
     new StdioClientTransport({
       command: config.command,
       args: config.args,
-      env: { SYMBIA_URL: 'http://localhost:3000' },
+      env: Object.fromEntries(config.env_vars.map((key) => [key, host[key]])),
     }),
   )
   const result = await client.listTools()
@@ -29,6 +36,9 @@ try {
     'save_experience',
     'search_experiences',
   ])
+  const policy = await client.callTool({ name: 'experience_policy', arguments: {} })
+  assert.equal(policy.structuredContent?.mode, 'off')
+  assert.equal(policy.structuredContent?.canWrite, false)
 } finally {
   await client.close()
 }
