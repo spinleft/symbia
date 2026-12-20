@@ -5,6 +5,8 @@ import type { DB } from '../../packages/database/index.ts'
 import type { ModelProvider } from '../../packages/agents/providers.ts'
 import { connectionSchema, grantSchema } from '../../packages/protocol/index.ts'
 import { modelConnections } from './connections.ts'
+import { pauseRules } from './automation-data.ts'
+import { lockOwner } from './account.ts'
 
 export interface AuthConfig {
   demo: boolean
@@ -254,11 +256,15 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
         const user = await member(req, reply)
         if (!user || master.length !== 32) return reply.redirect('/?authError=login_required')
         const grant = await routerGrant(code, pending.verifier)
-        await db.rows(
-          `INSERT INTO auth_router(owner_id,encrypted) VALUES($1,$2)
-           ON CONFLICT(owner_id) DO UPDATE SET encrypted=excluded.encrypted`,
-          [user.id, connections.sealLegacy(user.id, grant.key)],
-        )
+        await db.tx(async (t) => {
+          await lockOwner(t, user.id)
+          await t.rows(
+            `INSERT INTO auth_router(owner_id,encrypted) VALUES($1,$2)
+             ON CONFLICT(owner_id) DO UPDATE SET encrypted=excluded.encrypted`,
+            [user.id, connections.sealLegacy(user.id, grant.key)],
+          )
+          await pauseRules(t, user.id, 'connection', undefined, 'openrouter')
+        })
         return reply.redirect('/settings')
       } catch {
         // OAuth exchange responses can contain credentials. Avoid logging or returning them.
@@ -288,6 +294,8 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
   })
   async function disconnectRouter(owner: string, req: FastifyRequest) {
     await db.tx(async (t) => {
+      await lockOwner(t, owner)
+      await pauseRules(t, owner, 'connection', undefined, 'openrouter')
       await t.rows('DELETE FROM auth_router WHERE owner_id=$1', [owner])
       await t.rows('DELETE FROM auth_pending WHERE session_hash=$1 AND provider=$2', [
         sessionHash(req),
@@ -314,10 +322,15 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
     if (!z.strictObject({}).safeParse(req.body).success)
       return reply.code(400).send({ error: 'Invalid request' })
     if (req.params.id === 'openrouter') return disconnectRouter(user.id, req)
-    const row = await db.one(
-      'DELETE FROM auth_connections WHERE owner_id=$1 AND id=$2 RETURNING id',
-      [user.id, req.params.id],
-    )
+    const row = await db.tx(async (t) => {
+      await lockOwner(t, user.id)
+      const removed = await t.one(
+        'DELETE FROM auth_connections WHERE owner_id=$1 AND id=$2 RETURNING id',
+        [user.id, req.params.id],
+      )
+      if (removed) await pauseRules(t, user.id, 'connection', undefined, req.params.id)
+      return removed
+    })
     if (!row) return reply.code(404).send({ error: 'Connection unavailable' })
     return { ok: true }
   })

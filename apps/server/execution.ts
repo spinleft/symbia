@@ -1,17 +1,25 @@
+import { createHash } from 'node:crypto'
 import {
   ask,
   analyze,
+  draftAutomation,
   publicReply,
   ModelCallError,
   UnsentRequest,
   type TokenUsage,
 } from '../../packages/agents/index.ts'
 import { openRouter } from '../../packages/agents/providers.ts'
-import type { AskOptions, AnalysisOptions } from '../../packages/agents/contracts.ts'
+import type {
+  AskOptions,
+  AnalysisOptions,
+  AutomationInput,
+} from '../../packages/agents/contracts.ts'
 import type { DB } from '../../packages/database/index.ts'
 import { check, Problem } from '../../packages/domain/index.ts'
+import { lockOwner } from './account.ts'
 import { identity, type Member } from './actions.ts'
 import type { Auth } from './auth.ts'
+import type { Connection } from './connections.ts'
 import {
   reserveOfficial,
   reservePersonal,
@@ -53,16 +61,6 @@ async function verifySources(tx: DB, input: Sources, official = false) {
     409,
     'Sources changed',
   )
-}
-
-async function account(t: DB, owner: string) {
-  const row = await t.one<{ revision: string; mode: string }>(
-    `SELECT model_policy_revision AS revision,experience_mode AS mode
-      FROM users WHERE id=$1 AND NOT banned FOR NO KEY UPDATE`,
-    [owner],
-  )
-  check(row, 403, 'Account unavailable')
-  return row
 }
 
 // Preparation runs inside the caller's transaction, including any business
@@ -179,7 +177,7 @@ export async function preparePersonal(t: DB, plan: PersonalPlan) {
     plan.noteIds.length === notes.length && Boolean(plan.answerId) === Boolean(input.publicAnswer),
   )
   const verify = async (tx: DB) => {
-    const user = await account(tx, owner)
+    const user = await lockOwner(tx, owner)
     await identity(tx, owner, role)
     await verifySources(tx, plan.sources)
     if (notes.length) {
@@ -251,6 +249,75 @@ export async function preparePersonal(t: DB, plan: PersonalPlan) {
   return { execution, mode }
 }
 
+// Store a fingerprint of the reviewed connection, never its encrypted key.
+// Re-authorizing the same id must not silently renew a background grant.
+export function grantVersion({ id, revision, provider, monthlyLimit }: Connection): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        id,
+        revision,
+        provider.id,
+        provider.endpoint,
+        provider.maxCost,
+        monthlyLimit,
+      ]),
+    )
+    .digest('hex')
+}
+
+type AutomationPlan = AutomationInput & {
+  owner: string
+  connections: Auth['connections']
+  connectionId: string
+  grantVersion: string
+  model: string
+  ruleId: string
+  monthlyLimit: number
+  jobId: string
+  verify: (tx: DB) => Promise<void>
+}
+
+export async function prepareAutomation(t: DB, plan: AutomationPlan) {
+  const { owner, connections, connectionId, model, ruleId, monthlyLimit, action } = plan
+  const verify = async (tx: DB) => {
+    const user = await lockOwner(tx, owner)
+    check(user.mode !== 'off', 403, 'Experience saving disabled')
+    await identity(tx, owner, 'personal')
+    const grant = await connections.load(tx, owner, connectionId, true)
+    check(grant && grantVersion(grant) === plan.grantVersion, 409, 'Personal connection changed')
+    check(grant.provider.models.includes(model), 409, 'Connection model unavailable')
+    // The worker owns the job lease, rule expiration and source revisions.
+    await plan.verify(tx)
+    return { grant, revision: user.revision }
+  }
+  const { grant, revision } = await verify(t)
+  const sources = plan.sources.map(({ title, body }) => ({ title, body }))
+  // A deliberate retry after a known failure gets its own bill. The job's
+  // private id is never used as a public event or a personal request key.
+  const debit = await reservePersonal(
+    t,
+    owner,
+    grant.id,
+    { ruleId, monthlyLimit },
+    grant.provider.maxCost,
+    grant.monthlyLimit,
+  )
+  const execution = await prepare(
+    t,
+    debit,
+    'automation',
+    grant.provider.id,
+    model,
+    () => draftAutomation({ key: grant.key, provider: grant.provider, model, action, sources }),
+    async (tx) => {
+      const active = await verify(tx)
+      check(active.revision === revision, 409, 'Privacy settings changed')
+    },
+  )
+  return { debit, execution }
+}
+
 type AnswerPlan = {
   owner: string
   event: string
@@ -263,7 +330,7 @@ type AnswerResult = Awaited<ReturnType<typeof publicReply>>
 
 export async function prepareAnswer(t: DB, config: Runtime, plan: AnswerPlan) {
   const verify = async (tx: DB) => {
-    await account(tx, plan.owner)
+    await lockOwner(tx, plan.owner)
     await verifySources(tx, plan.sources, true)
   }
   await verify(t)

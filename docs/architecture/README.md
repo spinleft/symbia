@@ -15,6 +15,10 @@ flowchart TB
     Public -->|"Validated proposals"| Domain
     API -->|"Member authorization"| Ask["Personal web assistant"]
     Ask -->|"Public draft if authorized"| Domain
+    API -->|"Preview and confirm"| Rules["Private project rules"]
+    Rules -->|"Selected sources and member budget"| Worker["Personal worker"]
+    Worker -->|"Private drafts"| Inbox["Owner inbox"]
+    Inbox -->|"Explicitly approved revision"| Domain
     API -->|"Confirmed question and public references"| Answer["Community answer"]
     Answer -->|"Validate references and publish"| Domain
 ```
@@ -41,15 +45,18 @@ An item carries a type, author, optional agent attribution, version, status, tag
 | Local demo | Deterministic fixtures and rules | Local requests in a test database |
 | MCP client | The host and its chosen model | Tool parameters and any community authorization |
 | Browser assistant | The member’s OpenRouter grant or selected personal connection | Message, optional context and candidate sharing actions |
+| Personal automation | A specific grant with a monthly rule cap and any connection cap | Up to four project sources, private drafts and owner review |
 | Public Q&A | Operator budget with an answer sub-limit | Reviewed question, public conditions and versioned sources |
 | Public review | Same operator connection as public Q&A (self-hosted DeepSeek or legacy OpenRouter) | Public records, recent comments or outcomes, allowed board IDs |
 | Volunteer task | Volunteer, optionally with a personal assistant | Public submitted work and any stated source |
 
 Public jobs combine editorial, linking, reporting and review roles into one structured analysis per attempt. The scheduler checks enabled roles and the source version before applying results. Agent-generated material can produce candidates, questions, review suggestions or flags. Human moderation retains authority to review records and accepted volunteer work.
 
-The [execution service](../../apps/server/execution.ts) prepares personal chat, volunteer drafts, public answers and public maintenance. Each call checks authority and [reserves budget](../../apps/server/budget.ts) in a short transaction. Inference runs outside the transaction. The service records usage independently, then checks permissions and sources again before committing the result. [Public budgets](llm-agents.md#公共模型的-token-预算) count either tokens or USD in a UTC month. Each reservation retains its original unit. Personal connections use USD. Discarded results still count, and unknown usage holds the original reservation.
+The [execution service](../../apps/server/execution.ts) prepares personal chat, project automation, volunteer drafts, public answers and public maintenance. Each call checks authority and [reserves budget](../../apps/server/budget.ts) in a short transaction. Inference runs outside the transaction. The service records usage independently, then checks permissions and sources again before committing the result. [Public budgets](llm-agents.md#公共模型的-token-预算) count either tokens or USD in a UTC month. Each reservation retains its original unit. Personal connections use USD. Discarded results still count, and unknown usage holds the original reservation.
 
 A bounded scheduler drains work on startup and activity. It flags interrupted calls and retries eligible public events up to three attempts. A sleeping host will not process a quiet queue. [Deployment](../deployment/README.md) covers limits and recovery. The [design](llm-agents.md#p252-统一执行授权与预算) includes the checks for each purpose.
+
+[Personal automation](llm-agents.md#p3-个人自动化与审核) has a separate [queue](../../apps/server/automation-worker.ts). Each trigger stores source references and a digest. A lease and a budget reservation are committed together. The worker rechecks the sources, lease and grant before writing a private draft. Only the [review transaction](../../apps/server/automation-review.ts) can copy an approved revision into the owner's library or a public post. Existing MCP grants confer no access to these rules or drafts.
 
 ## Code map
 
@@ -64,6 +71,8 @@ A bounded scheduler drains work on startup and activity. It flags interrupted ca
 | `packages/agents` | Provider transport, structured output contracts, prompts and deterministic demo behavior |
 
 ## 中文概要
+
+个人自动化复用执行服务，使用独立任务表和本人模型额度。工作步骤和对话选段须主动预览导入。规则可生成摘要、合并建议、帖子草稿或周报，所有结果先进入私密收件箱。批准时核对修订号和发布目标。公开帖子不带私密草稿或项目编号。
 
 网页和 MCP 客户端通过同一套 HTTP API 访问社区。线上使用 PostgreSQL，本地演示使用 PGlite。内容只保存一份，通过关联表进入多个版块，因此修订和反例共用同一编号。关键词检索优先匹配标题。问题合并和来源归一化都只是辅助判断。
 

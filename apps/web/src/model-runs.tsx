@@ -7,6 +7,7 @@ import { useResource, useStore } from './store'
 const purposes = {
   interactive: ['个人问答', 'Personal chat'],
   volunteer: ['志愿任务草稿', 'Volunteer draft'],
+  automation: ['个人自动化', 'Personal automation'],
   answer: ['公开解答', 'Public answer'],
   maintenance: ['公共维护', 'Public maintenance'],
 } as const
@@ -79,7 +80,7 @@ function RunList({ runs, personal = false }: { runs: ModelRun[]; personal?: bool
   const [all, setAll] = useState(false)
   const rows = runs.filter((r) =>
     personal
-      ? r.purpose === 'interactive' || r.purpose === 'volunteer'
+      ? r.purpose === 'interactive' || r.purpose === 'volunteer' || r.purpose === 'automation'
       : !r.connectionId && (r.purpose === 'answer' || r.purpose === 'maintenance'),
   )
   if (!rows.length) return <small>{t('暂无调用记录。', 'No model calls yet.')}</small>

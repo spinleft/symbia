@@ -126,7 +126,23 @@ export async function personalUsage(db: DB, owner: string) {
   return new Map(rows.map((row) => [row.id, Number(row.usd)]))
 }
 
-export type PersonalUse = 'interactive' | 'volunteer'
+export type PersonalUse = 'interactive' | 'volunteer' | 'automation'
+type PersonalReservation =
+  Exclude<PersonalUse, 'automation'> | { ruleId: string; monthlyLimit: number }
+
+const ruleUsage = `FROM usage_ledger WHERE payer=$1 AND automation_rule=$2 AND ${period}`
+export async function automationSpent(db: DB, owner: string, ruleId: string): Promise<number> {
+  const row = await db.one(`SELECT COALESCE(sum(amount),0) AS usd ${ruleUsage}`, [owner, ruleId])
+  return Number(row?.usd)
+}
+export async function automationUsage(db: DB, owner: string) {
+  const rows = await db.rows(
+    `SELECT automation_rule AS id,sum(amount) AS usd FROM usage_ledger
+    WHERE payer=$1 AND automation_rule IS NOT NULL AND ${period} GROUP BY automation_rule`,
+    [owner],
+  )
+  return new Map(rows.map((row) => [row.id, Number(row.usd)]))
+}
 
 // Caller holds the owner's connection row lock. No chat content or credentials
 // reach the ledger, even on a retry. A replay cannot return a cached private reply.
@@ -134,12 +150,14 @@ export async function reservePersonal(
   t: DB,
   owner: string,
   connectionId: string,
-  purpose: PersonalUse,
+  use: PersonalReservation,
   reserve: number,
   limit: number | null,
   requestKey?: string,
 ) {
   const event = requestKey ? createHash('sha256').update(requestKey).digest('hex') : uid()
+  const purpose = typeof use === 'string' ? use : 'automation'
+  const rule = typeof use === 'string' ? null : use
   if (limit !== null) {
     const available = await t.one(
       `SELECT COALESCE(sum(amount),0) + $3 <= $4 AS ok FROM usage_ledger
@@ -148,11 +166,22 @@ export async function reservePersonal(
     )
     check(available?.ok, 409, 'Personal connection budget exhausted')
   }
+  // All personal calls count against the connection. An automation also has
+  // its own ceiling, even on a legacy connection without a monthly limit.
+  if (rule) {
+    const available = await t.one(`SELECT COALESCE(sum(amount),0) + $3 <= $4 AS ok ${ruleUsage}`, [
+      owner,
+      rule.ruleId,
+      reserve,
+      rule.monthlyLimit,
+    ])
+    check(available?.ok, 409, 'Automation rule budget exhausted')
+  }
   const id = uid()
   const row = await t.one(
-    `INSERT INTO usage_ledger(id,event,payer,connection_id,purpose,amount,reserved)
-     VALUES($1,$2,$3,$4,$5,$6,$6) ON CONFLICT DO NOTHING RETURNING id`,
-    [id, event, owner, connectionId, purpose, reserve],
+    `INSERT INTO usage_ledger(id,event,payer,connection_id,purpose,amount,reserved,automation_rule)
+     VALUES($1,$2,$3,$4,$5,$6,$6,$7) ON CONFLICT DO NOTHING RETURNING id`,
+    [id, event, owner, connectionId, purpose, reserve, rule?.ruleId ?? null],
   )
   check(row, 409, 'Personal request already submitted')
   return id

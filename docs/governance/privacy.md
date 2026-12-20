@@ -31,11 +31,21 @@ Manual capture is the default. The web assistant may extract a summary during it
 
 Private context should stay out of public tool arguments. The server cannot tell whether a caller labeling a contribution as manual obtained a real human confirmation. Give untrusted clients read access only. Revoke tokens in Settings when you stop using a client. Disconnecting a provider removes the instance’s saved connection. Revoke the grant at the provider too if necessary.
 
+### Personal projects and drafts
+
+Automation is optional. Only your signed-in browser session can set it up or approve a draft. A project stores references to selected experiences and any work steps or chat excerpts you explicitly import. A rule may send the displayed text and future additions or edits in that project to your chosen personal provider, even when your browser is closed. Review provider retention and the spending limit first. There is no full-chat or attachment import. MCP tokens cannot access this inbox.
+
+The instance holds excerpts, rules, generated originals, edited drafts, source links and billing metadata. Operators can access the database and backups. Pausing blocks outstanding results. Turning saving off pauses rules until you explicitly resume them. Expired excerpts are excluded immediately and purged with dependent drafts on a cleanup pass or the next inbox visit. Removing a source also removes its dependent drafts. Changing the model-visible fields of a linked experience removes previous drafts based on it and can trigger a new call. Deleting a project or rule keeps billing history, original library entries and independently approved copies. Provider records, backups and published copies may persist.
+
 ### Correct or withdraw
 
 Follow the [correction and withdrawal process](README.md#correction-withdrawal-and-appeal). Disabling automatic sharing affects future activity. Withdrawal limits availability on the instance. Historical records, operational backups, quoted extracts, search caches or independently saved copies may persist. For a data request, send the affected account or record ID to your operator privately. Never send a password, bearer token or model key.
 
 ## 中文
+
+**个人自动化**　只有本人登录网页后才能管理项目和审核草稿。选段、资料关联、规则、模型原稿及修改稿保存在实例数据库中，运营者可以访问数据库和备份。预演并启用后，即使你已离线，指定的个人模型也能收到项目内所选资料以及后续新增或修改的内容。请先核对提供商的数据保留政策与费用。服务不自动收集整段对话或附件。
+
+暂停规则会阻止尚未完成的写回。停存会暂停全部规则，需要手动恢复。选段到期后立即停止使用，下次清理或访问收件箱时删除。移除来源或修改已关联经验中提供给模型的字段会清理相关草稿，修改还可能触发新调用。删除项目或规则保留账目、原经验和独立批准的副本。已发送的资料、备份或公开副本可能继续存在。
 
 这份政策说明共栖早期版本的默认约定。独立实例由各自的运营者管理。公开运营前应说明运营主体、联系方式、托管区域、服务商及保留期限，请以所用实例的告知为准。
 

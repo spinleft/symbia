@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { automationPosts, automationDeletes } from './automation.ts'
 import {
   attemptStart,
   attemptSearch,
@@ -191,7 +192,7 @@ export const endpoints: Record<string, z.ZodObject<any>> = {
 }
 export function openapi() {
   const paths: Record<string, any> = {}
-  function add(method: string, path: string, schema?: z.ZodObject<any>) {
+  function add(method: string, path: string, schema?: z.ZodType) {
     const params: any[] = []
     if (path.includes(':id'))
       params.push({ in: 'path', name: 'id', required: true, schema: { type: 'string' } })
@@ -248,6 +249,9 @@ export function openapi() {
   ])
     add('get', p)
   for (const [p, s] of Object.entries(endpoints)) add('post', p, s)
+  add('get', '/automations')
+  for (const [p, s] of Object.entries(automationPosts)) add('post', p, s)
+  for (const p of automationDeletes) add('delete', p)
   add('get', '/experiences/mode')
   add('get', '/attempts/mode')
   add('get', '/practices/:id')

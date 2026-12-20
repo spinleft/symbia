@@ -10,7 +10,7 @@ The development version separates public posts, private notes, public practice r
 
 The [full MCP bridge](docs/protocol/README.md) uses the host’s model and supports optional private attempts with `--attempts`. The [bundled plugin](docs/protocol/experiences.md) exposes private experience tools only. Members can connect personal models. Operators can share a monthly token or USD budget across public Q&A and maintenance, with a separate cap on answers.
 
-**P1、P2、P2.5.1 和 P2.5.2 已在本地实现。** 自托管 DeepSeek 已接入[公共 Token 预算](docs/architecture/llm-agents.md#公共模型的-token-预算)。公开问答和社区维护按网关实报用量结算，个人连接继续按美元管理。 [夜景摄影验收](docs/protocol/night-walkthrough.md)覆盖公开解答、跨端记录和试用版本。旧反馈保留未知版本。公开试用站的部署进度可能与本地工作树不同。个人后台自动化、变更同步和赞助还在计划中。
+**P1、P2、P2.5.1、P2.5.2 和 P3 已在本地实现。** 公开问答和社区维护共用自托管 DeepSeek 的[公共 Token 预算](docs/architecture/llm-agents.md#公共模型的-token-预算)。[个人自动化](docs/architecture/llm-agents.md#p3-个人自动化与审核)使用本人连接和独立规则限额。[夜景摄影验收](docs/protocol/night-walkthrough.md)覆盖跨端试用、预演、私密草稿、删除私人细节和明确发布。公开试用站的部署进度可能与本地不同。真实模型评测、统一个人工作台、变更同步和赞助仍在计划中。
 
 ## Milestones · 版本目标
 
@@ -25,7 +25,7 @@ The [full MCP bridge](docs/protocol/README.md) uses the host’s model and suppo
 
 ## LLM and agent delivery plan · 分阶段开发计划
 
-Start with one public question and one real attempt across Web and MCP. P2.5 makes database upgrades repeatable and brings the four inference paths under a single execution policy before the first pilot. Each phase links to its own acceptance criteria in the [design proposal](docs/architecture/llm-agents.md#分阶段开发计划).
+Start with one public question and one real attempt across Web and MCP. P2.5 makes database upgrades repeatable and centralizes inference permissions and budgets. P3 extends that execution path with personal jobs. Operators can [enable the worker](docs/deployment/README.md#personal-automation) separately. Each phase links to its own acceptance criteria in the [design proposal](docs/architecture/llm-agents.md#分阶段开发计划).
 
 | Phase | Target | What members can do | 关键验收场景 |
 | --- | --- | --- | --- |
@@ -36,7 +36,7 @@ Start with one public question and one real attempt across Web and MCP. P2.5 mak
 | [P2.5.2 · Token 预算](docs/architecture/llm-agents.md#公共模型的-token-预算) | 0.2 · implemented locally | Track public usage in tokens while retaining historical USD records. | 预留后按实报量结算，推理和缓存不重复计算。网关用量缺失时保留预留，并发调用不得重复使用同一额度。 |
 | [P2.5.3](docs/architecture/llm-agents.md#p253-与-p254-试用准备) | 0.2 · planned | Compare evidence quality and usage per useful answer in an opt-in pilot. | 用多组夜景实测和反例评估引用准确性、每条有效答复消耗的 Token 和失败处理。 |
 | [P2.5.4](docs/architecture/llm-agents.md#p253-与-p254-试用准备) | 0.2 · planned | Resume an attempt and review pending work in one place. | 从个人工作台找到上次使用的版本，继续记录并预览将要公开的内容。 |
-| [P3](docs/architecture/llm-agents.md#p3-个人自动化与审核) | 0.3 | Run budgeted personal automations and review drafts. | 离线时可生成私密草稿，撤权后迟到结果不得写回。 |
+| [P3](docs/architecture/llm-agents.md#p3-个人自动化与审核) | 0.3 · implemented locally | Preview scoped rules, prepare private summaries, merge proposals, posts and weekly recaps, then review revisions. | 本人离线可生成私密草稿。重复事件不重复建稿，撤权后迟到结果无法写回，仅明确审核的字段可以公开。 |
 | [P4](docs/architecture/llm-agents.md#p4-讨论进展与持续纠错) | 0.3 | Follow the evidence and learn when a method changes. | 讨论进展保留反例，来源撤回后网页和 MCP 同步更新。 |
 | [P5](docs/architecture/llm-agents.md#p5-独立执行与社区赞助) | 0.3 | Contribute a task, local inference or capped sponsorship. | 可分版块限额和停用单个 Agent，捐赠不附带审核权。 |
 | [P6](docs/architecture/llm-agents.md#p6-协作验证与版块自治) | 0.4 | Find opportunities privately and verify methods together. | 忽略协作邀请不暴露个人经验。跨版验证共享同一份修订。 |

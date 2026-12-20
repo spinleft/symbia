@@ -136,8 +136,8 @@ export function ExperienceSettings() {
       'off',
       t('不保留新经验', 'No new entries'),
       t(
-        '拒绝所有新记录。已有经验仍可查看或删除。',
-        'Block all saves. You can still read or delete earlier entries.',
+        '停止保存新记录并暂停个人自动化。已有经验仍可查看或删除。恢复保存后，需要手动恢复规则。',
+        'Stop new saves and pause personal automations. You can still read or delete older entries. Resume rules manually after turning saving back on.',
       ),
     ],
   ]
@@ -226,8 +226,8 @@ export function ExperienceDialog({
           <strong>{editor.entry.title}</strong>
           <p>
             {t(
-              '删除后无法从经验库恢复。已经公开的副本不受影响。',
-              'This cannot be undone. Published copies are unaffected.',
+              '删除后无法恢复，引用这条经验的自动化任务和草稿也会删除。已经公开的副本不受影响。',
+              'This also deletes automation jobs and drafts that use this entry. This cannot be undone. Published copies are unaffected.',
             )}
           </p>
           <div className="row">
@@ -313,6 +313,14 @@ export function ExperienceDialog({
                 'Only you and authorized clients can read this. Omit credentials and transcripts.',
               )}
         </p>
+        {editor.action === 'edit' && (
+          <small>
+            {t(
+              '若这条经验已加入项目，保存修改会删除关联的旧草稿。已启用的规则可能立即把更新后的资料发给所选模型服务商，并产生费用。',
+              'If this entry belongs to a project, saving edits clears linked drafts. Active rules may immediately send updated material to the selected model provider and incur charges.',
+            )}
+          </small>
+        )}
         {seed && (
           <small>
             {t(
@@ -465,19 +473,12 @@ export function ExperienceDialog({
   )
 }
 
-export function Experiences() {
-  const { s, t, date } = useStore()
-  const [editor, setEditor] = useState<Editor>()
-  const [selection, select] = useState<string[]>([])
-  const [draft, compose] = useState<Experience[]>()
-  const [input, setInput] = useState('')
-  const [filter, setFilter] = useState({ query: '', offset: 0 })
+export function useExperienceSearch(filter: { query: string; offset: number }) {
+  const { s } = useStore()
   const [page, setPage] = useState<Page>()
   const [error, setError] = useState('')
-  const enabled = s.experienceMode !== 'off'
   useEffect(() => {
     let ignore = false
-    select([])
     setPage(undefined)
     setError('')
     request<Page>('/experiences/search', filter)
@@ -491,6 +492,19 @@ export function Experiences() {
       ignore = true
     }
   }, [filter, s])
+  return { page, error }
+}
+
+export function Experiences() {
+  const { s, t, date } = useStore()
+  const [editor, setEditor] = useState<Editor>()
+  const [selection, select] = useState<string[]>([])
+  const [draft, compose] = useState<Experience[]>()
+  const [input, setInput] = useState('')
+  const [filter, setFilter] = useState({ query: '', offset: 0 })
+  const { page, error } = useExperienceSearch(filter)
+  const enabled = s.experienceMode !== 'off'
+  useEffect(() => select([]), [filter, s])
   return (
     <>
       <Title

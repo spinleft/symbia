@@ -17,6 +17,9 @@ const origin = new URL(
 if (demo) mkdirSync('.data', { recursive: true })
 const inference = publicInference(env, demo)
 const limits = publicBudget(env)
+const automation = env.PERSONAL_AUTOMATION?.trim() || (demo ? 'wake' : 'off')
+if (automation !== 'off' && automation !== 'wake' && automation !== 'resident')
+  throw Error('PERSONAL_AUTOMATION must be off, wake or resident')
 const db = await openStore(
   demo ? { dir: env.SYMBIA_DEMO_DIR || '.data/demo' } : { url: env.DATABASE_URL },
 )
@@ -29,6 +32,7 @@ const { app } = await buildApp(db, {
   encryptionKey: demo ? '' : env.ENCRYPTION_KEY || '',
   ...inference,
   ...limits,
+  automation,
   modelProviders: !demo && env.MODEL_PROVIDERS_JSON ? JSON.parse(env.MODEL_PROVIDERS_JSON) : [],
   web: resolve('apps/web/dist'),
 })

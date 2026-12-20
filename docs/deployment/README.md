@@ -81,13 +81,27 @@ Existing personal OpenRouter grants still work. With `ENCRYPTION_KEY` configured
 
 Only configure trusted HTTPS endpoints that accept structured chat completions with strict JSON schemas and enforce the indicated per-request USD ceiling. Use provider-side spending controls too. A missing `usage.cost` leaves the full reservation counted. The application rejects redirects. Changing a connection's destination can require the member to reconnect. Do not send private documents to a provider without checking its data policy.
 
+### Personal automation
+
+Choose `PERSONAL_AUTOMATION` before starting the server. Compose and Render default to `off`. Use the same value across replicas.
+
+| Value | Behaviour |
+| --- | --- |
+| `off` | Production default. Disables new automation setup and inference. Owners can inspect, pause and delete existing records and review saved drafts. |
+| `wake` | Local demo default. The server checks for due work on startup, visits and relevant writes. A sleeping instance waits for a later wake. |
+| `resident` | For an always-on Node service. Also checks once a minute while the process is running. No second service or cron job is needed. |
+
+Start with a synthetic project, an approved personal connection and a small per-rule USD limit. A member must preview the sources and recipient and confirm each rule in the browser. Weekly reviews use Monday at 09:00 in the selected time zone. The server coalesces missed weeks and handles up to ten jobs per pass. A process restart can delay work. The three-minute lease prevents stale delivery. Unknown charges retain the reservation and require reconciliation with the provider. Check usage in the owner's model history. Never use the public key to run private jobs.
+
+For rollback, stop new dispatches and let active calls settle. Switching to `off` leaves stored rules in place. Pause unwanted rules before re-enabling dispatch. Check expired excerpts, queued jobs and billing against the provider before enabling a restored copy. Run isolated restores with automation off.
+
 ### Upgrading a database
 
 Record the running application revision and verify an isolated restore before upgrading. Save the original encryption key separately. Stop old writers and paid traffic during the upgrade. Run the new application with a role that can create and alter the objects in the selected schema.
 
 On startup the [migration runner](../../packages/database/migrations.ts) locks the database schema for migration, verifies the recorded version sequence, names and SQL checksums, and applies pending scripts in one transaction. Version 1 adopts supported unversioned installations, including authentication tables. Version 2 adds call metadata and authorization and claim revisions. Version 3 preserves historical USD reservations and adds a unit and separate token counters. Earlier USD amounts count only toward that month’s USD budget. Historical entries without execution data stay out of the recent calls view.
 
-`SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version` should list `1 baseline`, `2 execution` and `3 token_budget` for this release. If migration fails or the history differs, keep traffic paused. Check the schema, permissions and release against the recorded versions. Do not edit the recorded checksums. Follow the rollback procedure below if the previous release needs a compatible database.
+`SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version` should list `1 baseline`, `2 execution`, `3 token_budget` and `4 automation` for this release. Version 4 adds private workflow tables, a cleanup trigger and a nullable ledger reference. It enrolls no existing member or note. If migration fails or the history differs, keep traffic paused. Check the schema, permissions and release against the recorded versions. Do not edit the recorded checksums. Follow the rollback procedure below if the previous release needs a compatible database.
 
 Review public charges in Administration. Each reservation counts once. A discarded or failed output may have incurred a real charge. If a process stops during a call, the next eligible activity sweep flags runs older than three minutes as interrupted. Already settled charges remain settled. Unknown charges retain the reserved amount for reconciliation with the provider. There is no automatic refund or background reconciliation service.
 
@@ -153,4 +167,6 @@ Run the repository scripts from a trusted machine with compatible PostgreSQL cli
 
 生产备份使用 `DATABASE_URL`。恢复必须指定指向独立空库的 `RESTORE_DATABASE_URL`。请在隔离环境中核对备份，确认版本、权限和记录完整后再切换流量。
 
-升级前暂停旧进程写入和付费调用。启动会依次验证并应用 `001 baseline`、`002 execution` 和 `003 token_budget`，在 `schema_migrations` 中记录版本、脚本校验和与时间。发现历史不一致时应核对运行版本和目标库，保留原始迁移记录。恢复流量前核对旧授权、撤回状态和当月账目。即使模型结果未采用，服务商也可能已经计费。待核对的金额继续占用额度。
+个人自动化在正式环境默认关闭。休眠站点可选 `PERSONAL_AUTOMATION=wake`，重新访问后分批补跑。常驻服务可选 `PERSONAL_AUTOMATION=resident`，运行期间每分钟检查一次。更改后重启服务。所有副本保持相同配置。成员仍需本人预演并确认规则。恢复演练请先设为 `off`，避免从备份重发任务。
+
+升级前暂停旧进程写入和付费调用。启动会依次验证并应用 `001 baseline`、`002 execution`、`003 token_budget` 和 `004 automation`，在 `schema_migrations` 中记录版本、脚本校验和与时间。发现历史不一致时应核对运行版本和目标库，保留原始迁移记录。恢复流量前核对旧授权、撤回状态和当月账目。即使模型结果未采用，服务商也可能已经计费。待核对的金额继续占用额度。

@@ -93,7 +93,7 @@ An instance cannot distinguish a genuine manual approval from a client falsely c
 
 | Fields | Meaning |
 | --- | --- |
-| `id`, `purpose`, `connectionId`, `provider`, `model` | Opaque call ID, `interactive` or `volunteer` for members, `answer` or `maintenance` for official work. Official calls have no personal connection ID. |
+| `id`, `purpose`, `connectionId`, `provider`, `model` | Opaque call ID, `interactive`, `volunteer` or `automation` for members, `answer` or `maintenance` for official work. Official calls have no personal connection ID. |
 | `runStatus`, `failureCode` | `running`, `succeeded`, `discarded` or `failed` and an optional diagnostic category. A discarded output was withheld after generation. |
 | `billing`, `reserved`, `amount` | `reserved`, `charged` or `uncertain`, the original reservation and current counted amount in the row’s unit. A known zero is valid. Unknown usage retains the reservation. |
 | `createdAt`, `finishedAt`, `durationMs` | Reservation and finish timestamps, elapsed milliseconds when measured. Unfinished calls and interrupted processes may lack timings. |
@@ -101,6 +101,24 @@ An instance cannot distinguish a genuine manual approval from a client falsely c
 For public calls, `GET /admin` adds `unit` (`tokens` or `usd`) on each run and nullable `promptTokens`, `completionTokens` and `totalTokens`. The aggregate fields `budget`, `spent`, `answerBudget`, `answerSpent` and `reservation` use `budgetUnit`, the current public policy. The answer subtotal is already included in the total. For example, an answer using 1,465 tokens counts as 1,465 in both fields. Changing the active unit leaves historical rows in their original units. Personal `GET /model-runs` remains USD-only with no new fields.
 
 Use the account's monthly usage totals to check remaining budget. The 30-row display omits earlier calls, pre-upgrade billing rows and cache hits.
+
+### Personal automation
+
+All routes below require the owner's browser session, including reads. Existing MCP grants cannot enable a rule, fetch its drafts or approve a post. See the [request and response types](../../packages/protocol/automation.ts) and the [night photography example](night-walkthrough.md).
+
+| Request | Contract |
+| --- | --- |
+| `GET /automations` | Returns `enabled`, worker mode, projects and their sources, rules and monthly spend, jobs with attempts and billing, and drafts with original and current text. |
+| `POST /projects` | Send `name` up to 80 characters. Use the returned `id` to select a project. |
+| `POST /projects/{id}/sources` | Attach an owned experience with `kind: "experience"` and `experienceId`. For a selected `chat` or `step` send `kind`, `title`, `body`, `expiresAt` and `confirmed: true`. Maximum four sources. Active rules can receive additions and edits. |
+| `POST /rules/preview` | Send `projectId`, `action` (`summary`, `merge`, `post` or `weekly`), `connectionId`, `model`, `monthlyLimit` in USD, IANA `timeZone` and `expiresAt`. Merge requires at least two sources. Returns `previewId`, provider, exact source projection, reservation and next weekly run. No inference. |
+| `POST /rules` | Send the same fields plus `previewId` and `confirmed: true` within 15 minutes. A changed preview returns a conflict. Replaying the same confirmation returns the existing rule ID. |
+| `POST /rules/{id}/pause` | Set `paused` to true to cancel outstanding work or false to resume future triggers on the same grant. |
+| `POST /automation-jobs/{id}/retry` | Send `{}` after a recoverable failure or after resuming a blocked rule. Up to three attempts. Unconfirmed charges prevent retry. |
+| `POST /drafts/{id}/review` | Send current `revision` and `action`. Use `edit` with `title` and `body` to save a new revision, `ignore` to dismiss, or `approve` with `confirmed: true` to deliver. Only posts require and accept a single `boardId`. Changed or terminal drafts return 409. |
+| `DELETE /projects/{id}`, `/project-sources/{id}`, `/rules/{id}`, `/drafts/{id}` | Remove the selected record and dependent private work. Separate approved copies and billing entries survive. Detaching an experience keeps its original. |
+
+Use future UTC timestamps up to 365 days away for both excerpt and rule expiry. Only the selected title, outcome, summary and conditions of an experience are eligible. Review the exact projected text in the preview. Full conversations, files and private attempt history are outside this API.
 
 ### Versioned attempts
 

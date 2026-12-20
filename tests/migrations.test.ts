@@ -142,6 +142,25 @@ it('upgrades version 002 without converting public or personal dollar entries to
   expect(await ledger()).toMatchObject(before.map((row) => ({ ...row, ...legacyBudget })))
 })
 
+it('upgrades the token ledger without opting owners or existing experiences into automation', async () => {
+  await migrate(db, migrations.slice(0, 3))
+  await db.exec(`
+    INSERT INTO users(id,name,experience_mode) VALUES ('one','Owner','private');
+    INSERT INTO experiences(id,owner,title,summary,outcome,conditions,origin,fingerprint)
+      VALUES ('note','one','Title','Original','partial','','manual','fp');
+    INSERT INTO usage_ledger(id,unit,purpose,token_amount,token_reserved,total_tokens)
+      VALUES ('answer','tokens','answer',500,16384,500);
+  `)
+  const billing = await db.one('SELECT * FROM usage_ledger')
+  const note = await db.one('SELECT * FROM experiences')
+  await migrate(db)
+  await migrate(db)
+  expect(await db.one('SELECT * FROM usage_ledger')).toEqual({ ...billing, automation_rule: null })
+  expect(await db.one('SELECT * FROM experiences')).toEqual(note)
+  for (const table of ['projects', 'sources', 'previews', 'rules', 'jobs', 'drafts'])
+    expect(await db.rows('SELECT id FROM automation_' + table)).toEqual([])
+})
+
 it('keeps public token budgets separate from dollars and validates optional provider counts', async () => {
   await migrate(db)
   await db.exec(`

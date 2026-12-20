@@ -986,6 +986,21 @@ footer {
 .library-text {
   white-space: pre-wrap;
 }
+.automation-changes del {
+  color: var(--alert);
+  background: color-mix(in srgb, var(--alert) 10%, transparent);
+}
+.automation-changes ins {
+  color: var(--green);
+  background: var(--tint);
+}
+summary.row > .lucide-chevron-right {
+  flex-shrink: 0;
+  color: var(--green);
+}
+details[open] > summary.row > .lucide-chevron-right {
+  transform: rotate(90deg);
+}
 .library .quiet svg {
   width: 16px;
   height: 16px;

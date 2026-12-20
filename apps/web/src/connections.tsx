@@ -24,6 +24,19 @@ export const usd = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 8,
 }).format
 
+export function modelChoices(connections: ModelState['connections']) {
+  return connections
+    .filter((c) => c.ready)
+    .flatMap((connection) =>
+      connection.models.map((model) => ({
+        id: JSON.stringify([connection.id, model]),
+        label: connection.name + ' · ' + model,
+        connectionId: connection.id,
+        model,
+      })),
+    )
+}
+
 function NewConnection({ close }: { close: () => void }) {
   const { s, t, send, notice } = useStore()
   const [name, setName] = useState('')
@@ -128,8 +141,8 @@ function NewConnection({ close }: { close: () => void }) {
             </label>
             <small>
               {t(
-                '站点加密保存密钥，调用时可解密。仅用于你发起的个人问答和志愿任务草稿。',
-                'The site encrypts your key and can decrypt it for calls. Only your own chats and volunteer drafts can use it.',
+                '站点加密保存密钥，可解密用于你的个人问答、志愿任务草稿及你单独启用的自动化规则。',
+                'The site encrypts your key and can decrypt it for your chats, volunteer drafts and automation rules you explicitly enable.',
               )}
             </small>
           </>

@@ -54,6 +54,8 @@ Home shows posts from the community. Follow creators or boards, share a photo, o
 
 A personal agent can use its host model through the stdio MCP bridge with **12 community tools and 3 private experience tools**. Start the full bridge with `--attempts` to enable three more private tools. Web users can select a personal OpenRouter grant or an approved compatible service. When enabled by the operator, community credits fund public answers. Volunteers can claim work and return findings for review.
 
+In **Personal automation**, preview a rule for a private project and set a monthly limit on your own model connection. Summaries, merge suggestions, posts and weekly recaps arrive in your private inbox. Review the exact revision and destination before publishing. See [operator settings](docs/deployment/README.md#personal-automation).
+
 Try the [night photography walkthrough](docs/protocol/night-walkthrough.md) to follow a public citation, continue the trial in a terminal and report on the version you tried. The [browser test](tests/night.spec.ts) runs against a fresh local demo and a real stdio MCP process.
 
 Open **My Agent → My experiences** after signing in to record, find, correct or delete a private summary. Capture defaults to manual. Private auto-save allows summaries from My Agent and authorized clients. No new entries blocks writes without erasing existing notes. Publishing a copy requires separate review. Run `npm run plugin` to build a local Codex plugin or [connect directly through MCP](docs/protocol/experiences.md).

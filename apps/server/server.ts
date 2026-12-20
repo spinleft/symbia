@@ -24,8 +24,11 @@ import { scheduler } from './queue.ts'
 import { answersReady, reservation, publicUsage, type Runtime } from './budget.ts'
 import { personalAnswer } from './personal-answers.ts'
 import { recentRuns } from './execution.ts'
+import { installAutomations } from './automations.ts'
+import type { WorkerMode } from './automation-worker.ts'
+import { lockOwner } from './account.ts'
 
-export type Config = Runtime & AuthConfig & { web?: string }
+export type Config = Runtime & AuthConfig & { web?: string; automation?: WorkerMode }
 const mime: Record<string, string> = {
   '.css': 'text/css',
   '.js': 'text/javascript',
@@ -101,6 +104,12 @@ export async function buildApp(db: Store, config: Config) {
     void res.code(status).send({ error })
   })
   const auth = await installAuth(app, db, config)
+  const automations = installAutomations(
+    app,
+    db,
+    auth,
+    config.automation ?? (config.demo ? 'wake' : 'off'),
+  )
   const jobs = scheduler(db, config)
   const root = '/api/v1'
   const taskList = (userId?: string, admin = false) =>
@@ -152,6 +161,7 @@ export async function buildApp(db: Store, config: Config) {
       ])
     const connections = id ? await auth.connections.list(id) : []
     jobs.kick()
+    if (automations.mode === 'wake') automations.kick()
     return {
       demo: config.demo,
       user: me ?? null,
@@ -197,10 +207,13 @@ export async function buildApp(db: Store, config: Config) {
   app.delete<{ Params: { id: string } }>(root + '/experiences/:id', async (req, res) => {
     const m = await access(req, res, 'session')
     check(m, 401, 'Please sign in')
-    const removed = await db.one('DELETE FROM experiences WHERE owner=$1 AND id=$2 RETURNING id', [
-      m.user.id,
-      req.params.id,
-    ])
+    const removed = await db.tx(async (t) => {
+      await lockOwner(t, m.user.id)
+      return t.one('DELETE FROM experiences WHERE owner=$1 AND id=$2 RETURNING id', [
+        m.user.id,
+        req.params.id,
+      ])
+    })
     check(removed, 404, 'Experience unavailable')
     return { ok: true }
   })
@@ -389,8 +402,13 @@ export async function buildApp(db: Store, config: Config) {
         }
         if (path === '/experiences/mode') return db.tx((t) => setMode(t, m.user.id, data.mode))
         if (path === '/experiences/search') return searchExperiences(db, m.user.id, data)
-        if (path === '/experiences/:id/edit')
-          return db.tx((t) => saveExperience(t, m.user.id, data, 'manual', req.params.id))
+        if (path === '/experiences/:id/edit') {
+          const result = await db.tx((t) =>
+            saveExperience(t, m.user.id, data, 'manual', req.params.id),
+          )
+          automations.kick()
+          return result
+        }
         if (path === '/experiences')
           return db.tx((t) => saveExperience(t, m.user.id, data, m.scopes ? 'mcp' : 'manual'))
         if (path === '/ask') {
@@ -424,10 +442,12 @@ export async function buildApp(db: Store, config: Config) {
     return res.code(404).send({ error: 'Not found' })
   })
   app.addHook('onClose', async () => {
+    await automations.stop()
     await jobs.stop()
     await db.close()
   })
   await app.ready()
   jobs.kick()
-  return { app, jobs }
+  automations.kick()
+  return { app, jobs, automations }
 }

@@ -3,6 +3,7 @@ import type { DB } from './driver.ts'
 import { ddl } from './schema.ts'
 import { executionDDL } from './execution.ts'
 import { tokenBudgetDDL } from './token-budget.ts'
+import { automationDDL } from './automation.ts'
 
 export type Migration = Readonly<{ version: number; name: string; sql: string }>
 
@@ -12,6 +13,7 @@ export const migrations: readonly Migration[] = [
   { version: 1, name: 'baseline', sql: ddl },
   { version: 2, name: 'execution', sql: executionDDL },
   { version: 3, name: 'token_budget', sql: tokenBudgetDDL },
+  { version: 4, name: 'automation', sql: automationDDL },
 ]
 
 function plan(steps: readonly Migration[]) {

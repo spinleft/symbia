@@ -352,7 +352,7 @@ export function Provider({ children }: { children: ReactNode }) {
   )
 }
 
-export function useResource<T>(path: string): { data?: T; error?: string } {
+export function useResource<T>(path: string, refresh = 0): { data?: T; error?: string } {
   const { s } = useStore()
   const [record, setRecord] = useState<{ path: string; data?: T; error?: string }>()
   useEffect(() => {
@@ -367,6 +367,6 @@ export function useResource<T>(path: string): { data?: T; error?: string } {
     return () => {
       ignore = true
     }
-  }, [s, path])
+  }, [s, path, refresh])
   return record?.path === path ? record : {}
 }

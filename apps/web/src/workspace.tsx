@@ -16,10 +16,11 @@ import {
   ExternalLink,
   Loader,
   RefreshCw,
+  Inbox,
 } from 'lucide-react'
 import { useStore, useResource, type Item, type Reply, type Task } from './store'
 import { ExperienceSettings } from './experiences'
-import { ConnectionSettings } from './connections'
+import { ConnectionSettings, modelChoices } from './connections'
 import { PersonalRuns, PublicRuns, formatUsage, type BudgetUnit, type ModelRun } from './model-runs'
 import { StartAttemptButton } from './attempts'
 import {
@@ -115,16 +116,7 @@ function Consent() {
 // never silently send the history to a different endpoint.
 function usePersonalModel() {
   const { s, t } = useStore()
-  const choices = s.connections
-    .filter((c) => c.ready)
-    .flatMap((connection) =>
-      connection.models.map((model) => ({
-        id: JSON.stringify([connection.id, model]),
-        label: connection.name + ' · ' + model,
-        connectionId: connection.id,
-        model,
-      })),
-    )
+  const choices = modelChoices(s.connections)
   const [selected, select] = useState('')
   const current = selected ? choices.find((c) => c.id === selected) : choices[0]
   const connection = s.connections.find((c) => c.id === current?.connectionId)
@@ -530,6 +522,10 @@ export function Agent() {
                 )}
           </small>
           {!noSharing && <Consent />}
+          <Link className="text-link" to="/automations">
+            <Inbox />
+            {t('自动化与待审稿', 'Automations and inbox')}
+          </Link>
           <Link className="text-link" to="/settings">
             <Settings />
             {t('模型与 MCP 设置', 'Model & MCP settings')}
@@ -1063,6 +1059,12 @@ export function About({ privacy = false }: { privacy?: boolean }) {
             {t(
               '使用 GitHub 公开身份登录。消息会发送给所选模型服务商。共栖不归档个人对话。私密摘要与个人尝试保存在站点数据库，只有本人和授权客户端可通过应用读取。站点管理员可接触数据库和备份。公开分享的副本可能被他人引用。',
               'GitHub sign-in uses your public identity. Messages go to the selected model provider. Symbia does not archive chats. With auto-save, private summaries go to the site database. Only you and authorized clients can read them through the app. Operators have database and backup access. Public copies may be cited.',
+            )}
+          </p>
+          <p>
+            {t(
+              '个人自动化只使用你加入项目的经验、工作步骤和对话选段。本站保存项目、规则和私密草稿，不归档完整会话或附件。启用规则后，所选模型服务商可在你离线时收到项目资料，包括后续变更。你可以暂停或删除规则。发布帖子需另行审核。删除资料不会撤回公开副本，也无法清除第三方记录或已有备份。',
+              'Personal automations use the experiences, steps and chat excerpts you add to a project. This site stores projects, rules and private drafts. Full chats and attachments are excluded. Enabled rules can send project material and later changes to your model provider while you are offline. Pause or delete a rule at any time. Posting requires separate review. Deleting material leaves public copies, provider records and existing backups intact.',
             )}
           </p>
           <p>

@@ -75,6 +75,24 @@ export const publicOutput = {
   fields: z.strictObject({ answer: answerFields.shape.answer }),
 } as const
 
+// Project only approved text fields. Private record ids, rule configuration
+// and any other metadata supplied by the worker stay on the server.
+const draftTitle = z.string().trim().min(1).max(140)
+export const automationInput = z.object({
+  action: z.enum(['post', 'weekly', 'merge', 'summary']),
+  sources: z
+    .array(z.object({ title: draftTitle, body: z.string().trim().min(1).max(2400) }))
+    .min(1)
+    .max(4),
+})
+export type AutomationInput = z.infer<typeof automationInput>
+
+export const automationOutput = {
+  purpose: 'private',
+  schema: record({ title: text, body: text }),
+  fields: z.strictObject({ title: draftTitle, body: z.string().trim().min(1).max(2000) }),
+} as const
+
 export const maintenanceOutput = {
   purpose: 'maintenance',
   schema: record({

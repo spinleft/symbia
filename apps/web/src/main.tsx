@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, type ReactNode } from 'react'
+import { lazy, Suspense, useState, useEffect, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   BrowserRouter,
@@ -20,6 +20,7 @@ import {
   NotebookPen,
   CircleHelp,
   ListChecks,
+  Workflow,
   Settings,
   Compass,
   Sparkles,
@@ -73,6 +74,8 @@ import { Attempts } from './attempts'
 import { CommunityAsk, AnswerPage } from './public-qa'
 import './style.css'
 
+const Automations = lazy(() => import('./automation'))
+
 function Sidebar({ close }: { close: () => void }) {
   const { s, t, marked, lang, setLang, dark, setDark } = useStore()
   const followed = s.boards.filter((b) => marked('follow', b.id))
@@ -100,6 +103,10 @@ function Sidebar({ close }: { close: () => void }) {
           <NavLink className="menu-entry" to="/attempts">
             <ListChecks />
             {t('我的尝试', 'My attempts')}
+          </NavLink>
+          <NavLink className="menu-entry" to="/automations">
+            <Workflow />
+            {t('个人自动化', 'Automations')}
           </NavLink>
           <NavLink className="menu-entry" to="/saved">
             <Bookmark />
@@ -211,7 +218,7 @@ function Shell() {
     document.addEventListener('keydown', key)
     return () => document.removeEventListener('keydown', key)
   }, [])
-  const library = loc.pathname === '/experiences' || loc.pathname === '/attempts'
+  const library = ['/experiences', '/attempts', '/automations'].includes(loc.pathname)
   const wide =
     library || ['/admin', '/explore', '/agent', '/settings', '/new'].includes(loc.pathname)
   function change(id?: string) {
@@ -367,6 +374,16 @@ function Shell() {
               }
             />
             <Route path="/answers/:id" element={<AnswerPage />} />
+            <Route
+              path="/automations"
+              element={
+                <Auth>
+                  <Suspense fallback={<Loading />}>
+                    <Automations />
+                  </Suspense>
+                </Auth>
+              }
+            />
             <Route
               path="/attempts"
               element={

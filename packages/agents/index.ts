@@ -1,19 +1,29 @@
 import { experience, type Experience } from '../protocol/index.ts'
 import { unsafeSummary } from '../protocol/experience-safety.ts'
-import { invoke } from './adapter.ts'
+import { invoke, UnsentRequest } from './adapter.ts'
 import type { ModelProvider } from './providers.ts'
 import {
+  automationInput,
+  automationOutput,
   maintenanceOutput,
   personalOutput,
   publicOutput,
   type AskOptions,
   type AnalysisOptions,
+  type AutomationInput,
   type Analysis,
   type PersonalAnswer,
   type TokenUsage,
 } from './contracts.ts'
-import { demoAnalysis, demoAnswer } from './demo.ts'
-import { compact, privatePrompt, summaryPrompt, publicPrompt, answerPrompt } from './prompts.ts'
+import { demoAnalysis, demoAnswer, demoAutomation } from './demo.ts'
+import {
+  compact,
+  privatePrompt,
+  summaryPrompt,
+  publicPrompt,
+  answerPrompt,
+  automationPrompt,
+} from './prompts.ts'
 
 export { models } from './providers.ts'
 export { UnsentRequest, ModelCallError, publicTokenReserve } from './adapter.ts'
@@ -48,6 +58,24 @@ export async function publicReply(
     output: publicOutput,
   })
   return { answer: data.answer, cost, ...(tokens && { tokens }) }
+}
+
+export async function draftAutomation(
+  opts: AutomationInput & { key: string | null; provider: ModelProvider; model: string },
+) {
+  const parsed = automationInput.safeParse(opts)
+  if (!parsed.success) throw new UnsentRequest('invalid_model_input')
+  if (opts.provider.id === 'demo') return { ...demoAutomation(parsed.data), cost: 0 }
+  const { action, sources } = parsed.data
+  const { data, cost } = await invoke({
+    key: opts.key,
+    model: opts.model,
+    provider: opts.provider,
+    system: automationPrompt(action),
+    input: { sources },
+    output: automationOutput,
+  })
+  return { ...data, cost }
 }
 
 function checkedNote(raw: unknown, message: string): Experience | undefined {

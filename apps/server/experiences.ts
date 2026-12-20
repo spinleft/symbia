@@ -4,6 +4,7 @@ import { check, uid } from '../../packages/domain/index.ts'
 import type { Experience, ExperienceMode, ExperienceQuery } from '../../packages/protocol/index.ts'
 import { expanded, rankedSQL } from '../../packages/database/search.ts'
 import { unsafeSummary } from '../../packages/protocol/experience-safety.ts'
+import { experienceBody, noteChanged, pauseRules } from './automation-data.ts'
 
 export async function modeFor(db: DB, owner: string, lock = false): Promise<ExperienceMode> {
   const row = await db.one(
@@ -23,6 +24,7 @@ export async function setMode(db: DB, owner: string, mode: ExperienceMode) {
   if (mode !== 'manual') {
     await db.rows('UPDATE consents SET questions=false,outcomes=false WHERE owner=$1', [owner])
   }
+  if (mode === 'off') await pauseRules(db, owner, 'privacy')
   return { mode }
 }
 
@@ -51,12 +53,21 @@ export async function saveExperience(
       fingerprint,
     ])
     check(!existing || existing.id === editId, 409, 'Experience already exists')
+    if (existing) return { saved: true, duplicate: false }
+    const before = await db.one(
+      'SELECT title,summary,conditions,outcome FROM experiences WHERE owner=$1 AND id=$2',
+      [owner, editId],
+    )
+    check(before, 404, 'Experience unavailable')
     const edited = await db.one(
       `UPDATE experiences SET title=$3,summary=$4,conditions=$5,outcome=$6,fingerprint=$7,origin='manual',details=$8::jsonb
        WHERE owner=$1 AND id=$2 RETURNING id`,
       [owner, editId, title, summary, conditions, outcome, fingerprint, JSON.stringify(details)],
     )
     check(edited, 404, 'Experience unavailable')
+    // Updating private detail fields alone does not change any authorized input.
+    if (before.title !== title || experienceBody(before) !== experienceBody(note))
+      await noteChanged(db, owner, editId)
     return { saved: true, duplicate: false }
   }
   const added = await db.one(

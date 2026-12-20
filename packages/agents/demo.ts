@@ -1,4 +1,4 @@
-import type { AskOptions, AnalysisOptions, Analysis } from './contracts.ts'
+import type { AskOptions, AnalysisOptions, Analysis, AutomationInput } from './contracts.ts'
 import type { Experience } from '../protocol/index.ts'
 import { compact } from './prompts.ts'
 
@@ -6,6 +6,34 @@ const night = /夜景|频闪|条纹|横纹|banding|flicker|night shot/i
 const photo = /摄影|拍照|拍摄|相机|镜头|快门|照片|photo|camera|shutter/i
 const tech = /算法|编程|程序|技术|机器学习|软件|硬件|传感器|代码|code|software|sensor/i
 const english = (s: string) => !/\p{Script=Han}/u.test(s)
+
+export function demoAutomation({ action, sources }: AutomationInput) {
+  const en = english(sources.map((s) => s.title + s.body).join(' '))
+  const [label, followUp] = en
+    ? {
+        post: ['Field notes', 'Has anyone observed a different result under similar conditions?'],
+        merge: ['Combined notes', 'Compare the conditions before combining separate observations.'],
+        weekly: [
+          'Weekly review',
+          'Next step · Check which observations still need a repeat trial.',
+        ],
+        summary: ['Summary', 'Treat any suggestion without an observed outcome as unverified.'],
+      }[action]
+    : {
+        post: ['实践记录', '在相近条件下，大家观察到了哪些不同的结果？'],
+        merge: ['合并建议', '合并前请核对各次尝试的条件，保留不同的观察结果。'],
+        weekly: ['每周回顾', '下一步可以逐项确认哪些观察还需要复验。'],
+        summary: ['片段摘要', '没有记录实际结果的建议仍待验证。'],
+      }[action]
+  const excerpt = (text: string, size: number) =>
+    text.length <= size ? text : text.slice(0, size - 1).replace(/[\uD800-\uDBFF]$/, '') + '…'
+  const title = excerpt(label + ' · ' + sources[0].title, 140)
+  const size = Math.floor((2000 - followUp.length) / sources.length) - 2
+  const notes = sources.map(({ title, body }, i) =>
+    excerpt('[' + (i + 1) + '] ' + title + '\n' + body, size),
+  )
+  return { title, body: [...notes, followUp].join('\n\n') }
+}
 
 export function demoAnswer(options: AskOptions, summarize: boolean) {
   const { message, sources, task } = options
