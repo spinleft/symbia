@@ -2,7 +2,7 @@ import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify'
 import cookie from '@fastify/cookie'
 import rateLimit from '@fastify/rate-limit'
 import { readFileSync, readdirSync } from 'node:fs'
-import { join, extname } from 'node:path'
+import { join, extname, basename } from 'node:path'
 import { type Store } from '../../packages/database/index.ts'
 import { endpoints, openapi } from '../../packages/protocol/index.ts'
 import { prepareImages } from './images.ts'
@@ -29,6 +29,10 @@ import type { WorkerMode } from './automation-worker.ts'
 import { lockOwner } from './account.ts'
 
 export type Config = Runtime & AuthConfig & { web?: string; automation?: WorkerMode }
+const downloads = new Map([
+  ['/downloads/symbia-mcp.mjs', 'application/octet-stream'],
+  ['/downloads/symbia-mcp.sha256', 'text/plain; charset=utf-8'],
+])
 const mime: Record<string, string> = {
   '.css': 'text/css',
   '.js': 'text/javascript',
@@ -43,9 +47,11 @@ const mime: Record<string, string> = {
 function frontend(folder: string) {
   const assets = new Map<string, Buffer>()
   for (const entry of readdirSync(folder, { withFileTypes: true, recursive: true })) {
-    if (!entry.isFile() || !mime[extname(entry.name)]) continue
+    if (!entry.isFile()) continue
     const path = join(entry.parentPath, entry.name)
-    assets.set(path.slice(folder.length).replaceAll('\\', '/'), readFileSync(path))
+    const url = path.slice(folder.length).replaceAll('\\', '/')
+    if (url.startsWith('/downloads/') ? downloads.has(url) : mime[extname(entry.name)])
+      assets.set(url, readFileSync(path))
   }
   return assets
 }
@@ -432,9 +438,20 @@ export async function buildApp(db: Store, config: Config) {
     )
   }
   const files = config.web ? frontend(config.web) : null
+  for (const [url, type] of downloads) {
+    const body = files?.get(url)
+    if (!body) continue
+    // Keep the global no-store and nosniff headers for these unversioned downloads.
+    app.get(url, async (_, res) =>
+      res
+        .header('Content-Disposition', `attachment; filename="${basename(url)}"`)
+        .type(type)
+        .send(body),
+    )
+  }
   app.setNotFoundHandler((req, res) => {
-    if (req.method === 'GET' && files && !req.url.startsWith('/api/')) {
-      const path = req.url.split('?')[0]
+    const path = req.url.split('?')[0]
+    if (req.method === 'GET' && files && !/^\/(api|downloads)(\/|$)/.test(path)) {
       const asset = files.has(path) ? path : extname(path) ? '' : '/index.html'
       const body = files.get(asset)
       if (body) return res.type(mime[extname(asset)]).send(body)

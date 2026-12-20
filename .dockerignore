@@ -7,7 +7,13 @@
 !apps/**
 !packages/
 !packages/**
+!scripts/
+!scripts/build-download.mjs
+!plugins/
+!plugins/symbia/
+!plugins/symbia/**
 **/.env*
+**/.mcp.json
 **/.data
 **/node_modules
 **/dist

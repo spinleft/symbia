@@ -12,7 +12,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run compile && vite build apps/web",
+    "build": "npm run compile && vite build apps/web && node scripts/build-download.mjs",
     "plugin": "npm run compile && node scripts/plugin.mjs",
     "compile": "esbuild apps/server/index.ts --bundle --packages=external --platform=node --format=esm --outfile=apps/server/dist/index.js && esbuild apps/mcp/index.ts --bundle --packages=external --platform=node --format=esm --outfile=apps/mcp/dist/index.js",
     "demo": "npm run build && node apps/server/dist/index.js --demo",

@@ -21,6 +21,7 @@ import {
   CircleHelp,
   ListChecks,
   Workflow,
+  Plug,
   Settings,
   Compass,
   Sparkles,
@@ -75,6 +76,7 @@ import { CommunityAsk, AnswerPage } from './public-qa'
 import './style.css'
 
 const Automations = lazy(() => import('./automation'))
+const ConnectGuide = lazy(() => import('./connect-guide'))
 
 function Sidebar({ close }: { close: () => void }) {
   const { s, t, marked, lang, setLang, dark, setDark } = useStore()
@@ -83,6 +85,7 @@ function Sidebar({ close }: { close: () => void }) {
     ['/', Home, t('首页', 'Home')],
     ['/explore', Compass, t('探索', 'Explore')],
     ['/agent', Sparkles, t('我的 Agent', 'My Agent')],
+    ['/connect', Plug, t('MCP 与插件', 'MCP & plugins')],
   ] as const
   return (
     <nav className="menu-stack">
@@ -199,6 +202,8 @@ function Shell() {
     }
     setQuery(new URLSearchParams(loc.search).get('q') || '')
     if (!loc.hash) window.scrollTo({ top: 0 })
+    else if (loc.pathname === '/settings')
+      document.getElementById(loc.hash.slice(1))?.scrollIntoView()
   }, [loc])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -220,7 +225,8 @@ function Shell() {
   }, [])
   const library = ['/experiences', '/attempts', '/automations'].includes(loc.pathname)
   const wide =
-    library || ['/admin', '/explore', '/agent', '/settings', '/new'].includes(loc.pathname)
+    library ||
+    ['/admin', '/explore', '/agent', '/settings', '/new', '/connect'].includes(loc.pathname)
   function change(id?: string) {
     setMenu(false)
     void send(id ? '/auth/demo' : '/logout', id ? { userId: id } : {}).then((ok) => {
@@ -454,6 +460,14 @@ function Shell() {
               }
             />
             <Route path="/settings" element={<Preferences />} />
+            <Route
+              path="/connect"
+              element={
+                <Suspense fallback={<Loading />}>
+                  <ConnectGuide />
+                </Suspense>
+              }
+            />
             <Route path="/about" element={<About />} />
             <Route path="/privacy" element={<About privacy />} />
             <Route

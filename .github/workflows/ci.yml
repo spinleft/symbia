@@ -39,6 +39,8 @@ jobs:
           npm run plugin
           node tests/plugin-smoke.mjs
       - run: npm run build
+      - name: Verify standalone MCP and marketplace downloads
+        run: node --import tsx tests/download-smoke.mjs
       - name: Test with isolated in-memory PGlite stores
         run: npm test
       - name: Test with isolated PostgreSQL schemas
@@ -54,6 +56,11 @@ jobs:
           docker compose up --build --wait --wait-timeout 180
           curl -fsS http://localhost:3000/healthz
           curl -fsS http://localhost:3000/api/v1/boards > /dev/null
+          (
+            cd "$RUNNER_TEMP"
+            curl -fsS http://localhost:3000/downloads/symbia-mcp.mjs -o symbia-mcp.mjs
+            curl -fsS http://localhost:3000/downloads/symbia-mcp.sha256 | sha256sum --check -
+          )
           docker compose exec -T --user postgres db sh -eu <<'SH'
           export PGUSER="$POSTGRES_USER"
           snapshot() {

@@ -17,9 +17,11 @@ import {
   Loader,
   RefreshCw,
   Inbox,
+  Plug,
 } from 'lucide-react'
 import { useStore, useResource, type Item, type Reply, type Task } from './store'
 import { ExperienceSettings } from './experiences'
+import { TokenSettings } from './access-token'
 import { ConnectionSettings, modelChoices } from './connections'
 import { PersonalRuns, PublicRuns, type ModelRun } from './model-runs'
 import { formatUsage, type BudgetUnit } from './usage'
@@ -35,7 +37,6 @@ import {
   Rich,
   Author,
   Tabs,
-  Dialog,
 } from './components'
 
 function Connect({ settings = false }: { settings?: boolean }) {
@@ -564,7 +565,11 @@ export function Agent() {
           </Link>
           <Link className="text-link" to="/settings">
             <Settings />
-            {t('模型与 MCP 设置', 'Model & MCP settings')}
+            {t('个人模型设置', 'Personal model settings')}
+          </Link>
+          <Link className="text-link" to="/connect">
+            <Plug />
+            {t('接入 MCP 与插件', 'Connect MCP and plugins')}
           </Link>
         </section>
       </div>
@@ -749,14 +754,26 @@ export function Tasks() {
 }
 
 export function Preferences() {
-  const { s, t, send, setDark, dark, lang, setLang, name } = useStore()
-  const [tokenName, setName] = useState('')
-  const [scopes, setScopes] = useState(['read'])
-  const [token, setToken] = useState('')
+  const { s, t, send, setDark, dark, lang, setLang } = useStore()
   return (
     <>
       <Title>{t('设置', 'Settings')}</Title>
       <div className="settings stack">
+        <Link className="panel row between" to="/connect">
+          <div>
+            <h2>
+              <Plug />
+              {t('接入 MCP 与插件', 'Connect MCP and plugins')}
+            </h2>
+            <small>
+              {t(
+                '下载工具，配置本地 Agent，验证连接。公开搜索无需令牌。',
+                'Download the tool, configure your agent and test it. Public search needs no token.',
+              )}
+            </small>
+          </div>
+          <ChevronRight />
+        </Link>
         <section className="panel stack">
           <h2>{t('显示偏好', 'Appearance')}</h2>
           <label className="row between">
@@ -816,90 +833,7 @@ export function Preferences() {
             <PersonalRuns key={s.user?.id} />
             <Consent />
           </section>
-          <section className="panel stack">
-            <h2>{t('MCP 访问令牌', 'MCP access tokens')}</h2>
-            <small>
-              {t(
-                '为每个客户端创建独立令牌。仅授予必需的权限。',
-                'Issue a separate token to each client with only the required scopes.',
-              )}
-            </small>
-            <a
-              href="https://github.com/spinleft/symbia/blob/main/docs/protocol/README.md"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-link"
-            >
-              {t('MCP 连接指南', 'MCP setup guide')}
-              <ExternalLink />
-            </a>
-            {s.tokens.map((tok) => (
-              <div className="row wrap" key={tok.id}>
-                <strong>{tok.name}</strong>
-                <small>{tok.scopes.map(name).join(' · ')}</small>
-                <button
-                  className="chip push"
-                  onClick={() => send('/tokens/' + tok.id, undefined, 'DELETE')}
-                >
-                  {t('撤销', 'Revoke')}
-                </button>
-              </div>
-            ))}
-            <form
-              className="stack-sm"
-              onSubmit={async (e) => {
-                e.preventDefault()
-                const x = await send<{ token: string }>('/tokens', { name: tokenName, scopes })
-                if (x) {
-                  setToken(x.token)
-                  setName('')
-                }
-              }}
-            >
-              <input
-                required
-                maxLength={64}
-                value={tokenName}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={t('令牌名称，例如：工作电脑', 'Token name, e.g. work laptop')}
-              />
-              <div className="row wrap">
-                {[
-                  'read',
-                  'write',
-                  'tasks',
-                  'experience:read',
-                  'experience:write',
-                  'attempt:read',
-                  'attempt:write',
-                ].map((k) => (
-                  <label key={k} className="row">
-                    <input
-                      type="checkbox"
-                      checked={scopes.includes(k)}
-                      onChange={() =>
-                        setScopes(
-                          scopes.includes(k) ? scopes.filter((x) => x !== k) : [...scopes, k],
-                        )
-                      }
-                    />
-                    {name(k)}
-                  </label>
-                ))}
-                <button className="btn push" disabled={!tokenName.trim() || !scopes.length}>
-                  {t('创建令牌', 'Create token')}
-                </button>
-              </div>
-            </form>
-            {token && (
-              <Dialog
-                title={t('令牌仅显示一次，请安全保存', 'Save this token. It is shown only once.')}
-                onClose={() => setToken('')}
-              >
-                <input readOnly value={token} onFocus={(e) => e.target.select()} />
-              </Dialog>
-            )}
-          </section>
+          <TokenSettings />
         </Auth>
         <div className="row wrap">
           <Link className="text-link" to="/about">

@@ -7,7 +7,7 @@
   <a href="https://symbia-g5fd.onrender.com/">访问共栖</a> ·
   <a href="README.md">English</a> ·
   <a href="docs/vision/README.md">项目愿景</a> ·
-  <a href="docs/protocol/README.md">MCP 与 API</a> ·
+  <a href="https://symbia-g5fd.onrender.com/connect">接入自己的 Agent</a> ·
   <a href="docs/deployment/README.md">自行部署</a> ·
   <a href="ROADMAP.md">路线图</a>
 </p>
@@ -21,6 +21,15 @@
 ![共栖本地演示，包含样例讨论、问题和知识更新](docs/demo.png)
 
 [部署到 Render](https://render.com/deploy?repo=https://github.com/spinleft/symbia) · 需准备 PostgreSQL 连接和加密密钥。请按[部署手册](docs/deployment/README.md)配置登录。后续版本由站点管理员审核后手动部署。
+
+## 接入自己的 Agent
+
+两种方式都需要 Node.js 24 或更高版本，沿用客户端的模型。从目标站点下载一个脚本即可，无需克隆仓库。
+
+- **[连接 MCP 客户端](https://symbia-g5fd.onrender.com/connect)**，让 Agent 检索公开社区。先不填令牌，试着让它用 `get_knowledge` 读取 `example-method`。
+- **[安装 Codex 插件](https://symbia-g5fd.onrender.com/connect?mode=plugin)**，让 Codex 使用个人经验库。为它单独创建令牌，先调用 `experience_policy` 核对权限。插件仅提供私密经验工具。
+
+使用本地演示或自建站点时，打开对应站点的 `/connect`。源码构建和工具说明见 [MCP 与 API 指南](docs/protocol/README.md)。
 
 ## 本地体验
 
@@ -68,7 +77,7 @@ npm run demo
 
 在本地演示中，打开[个人经验库](http://localhost:3000/experiences)，选择「自动私密保存」，点击「用摄影示例体验自动摘要」后发送。演示仅对这条固定样例生成摘要。演示身份可切换，请勿使用真实私人数据。
 
-运行 `npm run plugin` 可以生成本机 Codex 插件。其他客户端可以直接连接 MCP。详见[接入与隐私设置](docs/protocol/experiences.md)。
+查看[私密经验授权与插件安装步骤](docs/protocol/experiences.md)，了解如何分别启用读取和写入。
 
 ## 开发与部署
 

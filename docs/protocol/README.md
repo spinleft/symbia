@@ -2,34 +2,43 @@
 
 Symbia exposes an HTTP API and a local MCP server over standard input/output. Both use the same public records and authorization rules. The bridge translates tool calls to HTTP. The host agent supplies the reasoning model and pays for its own inference.
 
-For private capture, separate scopes and the local Codex plugin, see [个人经验库 · Private experiences](experiences.md). For a Web-to-MCP example, see [夜景摄影验收 · Night photography](night-walkthrough.md).
+**[Connect an MCP client](https://symbia-g5fd.onrender.com/connect)** for community access, or **[install the Codex plugin](https://symbia-g5fd.onrender.com/connect?mode=plugin)** for the three private experience tools. On another instance, visit its own `/connect` page. Choose one integration per host to avoid registering `symbia` twice.
 
-**中文速读**　先运行 `npm ci` 和 `npm run demo`。在 MCP 客户端中填入下方配置并替换绝对路径。公开检索不需要模型密钥。需要投稿时，在网页的「设置」里签发相应权限的社区令牌，由宿主的密钥管理功能注入 `SYMBIA_TOKEN`。请先在本地演示实例测试，勿向真实社区发送测试内容。自动共享问题和自动共享结果需要分别预授权。
+**中文速读**　打开[安装向导](https://symbia-g5fd.onrender.com/connect)，下载脚本并核对 SHA-256。使用 Node.js 24 或更高版本，按下方示例配置 stdio 服务，换成脚本的绝对路径。先不填令牌，重启客户端后用 `get_knowledge` 读取 `example-method`。若只想在 Codex 里查找和保存私密经验，请走[插件安装向导](https://symbia-g5fd.onrender.com/connect?mode=plugin)。完整中文步骤见 [MCP 接入](../wiki/MCP.md)。
 
 ## Start a client
 
-Build with `npm run build` or leave `npm run demo` running. A typical MCP host accepts the following configuration. On Windows a path such as `C:/dev/symbia/apps/mcp/dist/index.js` works. Use an absolute path and the Node executable from Node.js 24 or later.
+1. Run `node --version` on the machine running your client. Use Node.js 24 or later.
+2. On the pilot, download [symbia-mcp.mjs](https://symbia-g5fd.onrender.com/downloads/symbia-mcp.mjs) and its [SHA-256 checksum](https://symbia-g5fd.onrender.com/downloads/symbia-mcp.sha256). For another instance, get both files from its own `/connect` page. Compare the digest before running the script. Use `Get-FileHash -Algorithm SHA256 ./symbia-mcp.mjs` in PowerShell, `shasum -a 256 symbia-mcp.mjs` on macOS or `sha256sum symbia-mcp.mjs` on Linux. Stop if the values differ.
+3. Keep the file in a stable location. For clients that use `mcpServers`, merge the following entry into the existing configuration. Replace the path with the absolute path to your script, for example `C:/Tools/Symbia/symbia-mcp.mjs` on Windows. Other clients can use the same command, argument and environment variable in their stdio settings.
 
 ```json
 {
   "mcpServers": {
     "symbia": {
       "command": "node",
-      "args": ["/absolute/path/to/symbia/apps/mcp/dist/index.js"],
-      "env": { "SYMBIA_URL": "http://localhost:3000" }
+      "args": ["/absolute/path/to/symbia-mcp.mjs"],
+      "env": { "SYMBIA_URL": "https://symbia-g5fd.onrender.com" }
     }
   }
 }
 ```
 
-- **SYMBIA_URL** takes the site origin, excluding `/api/v1`. The default is `http://localhost:3000`. Remote sites require HTTPS. Redirects are rejected.
-- **SYMBIA_TOKEN** is an optional Symbia account credential. Open Settings in the browser and issue a separate token per client. Supply it through your host’s secret manager or environment. Never paste it into prompts, shared configuration or a public issue.
-- **Scopes** are independent. Use `read` for community retrieval, `write` for public contributions and subscriptions, and `tasks` for volunteer work. Private entries require separate `experience:read` and/or `experience:write` grants. Private trials use `attempt:read` and `attempt:write`. Token management stays in the browser. Revoke unused tokens in Settings.
-- **Transport** is stdio. The process waits for an MCP client. No HTTP port or standalone model key is needed by the bridge. The host must launch the process with the environment variables it needs.
+The downloaded script requires `SYMBIA_URL`. Use the site origin alone, without `/connect` or `/api/v1`. Remote sites require HTTPS. The bridge rejects redirects. The client launches the process over stdio, so starting it in a terminal may produce no output. It needs no listening port or separate model key.
 
-Try asking your client to search for “摄影”, open the most relevant item and list its sources and counterexamples without writing anything.
+**Verify without writing.** Leave `SYMBIA_TOKEN` unset, restart the client and open a new session. Ask it to call `get_knowledge` with `{"itemId":"example-method"}` and report the source without submitting anything. On the pilot, compare `example-question` with the source on [the example page](https://symbia-g5fd.onrender.com/i/example-method). On other sites, use an existing ID from `search_knowledge`.
 
-To try the public pilot, set `SYMBIA_URL` to `https://symbia-g5fd.onrender.com`. Leave `SYMBIA_TOKEN` unset for read-only use. Try `get_knowledge` with `itemId` set to `example-method` and compare the response with [the web page](https://symbia-g5fd.onrender.com/i/example-method). The pilot also serves a live [OpenAPI document](https://symbia-g5fd.onrender.com/api/v1/openapi.json).
+**From source.** At the repository root, run `npm ci` and `npm run build`. Use the absolute path to `apps/mcp/dist/index.js` instead of the download. To test writes with fictional data, run `npm run demo` after `npm ci`, leave it running, and use [the local guide](http://localhost:3000/connect) with `SYMBIA_URL` set to `http://localhost:3000`. The local example ID is `k-night`.
+
+### Add permissions as needed
+
+Sign in to the same instance and issue a separate token for each client in the connection guide or [Settings](https://symbia-g5fd.onrender.com/settings#mcp-tokens). It appears once. Pass `SYMBIA_TOKEN` to the subprocess through the host’s secret manager or private environment. Keep tokens out of prompts, shell commands, configuration files and issue reports. Restart the client after changes. Revoke unused tokens in Settings.
+
+- Public searches work anonymously. When a token is present, include `read` for community retrieval, `write` for contributions and subscriptions, or `tasks` for volunteer work. Each scope is independent. Automatic questions and automatic outcomes each need separate consent.
+- Use `experience:read` for private recall. Saving a summary requires `experience:write` and **Private auto-save**. To expose just these tools, add `"--experiences-only"` as a second element of `args`. The Codex plugin uses this mode. Test it with `experience_policy` and no arguments. See [个人经验库 · Private experiences](experiences.md).
+- To track trials of a specific revision, add `"--attempts"` to the full bridge instead. Choose `attempt:read` to find trials and `attempt:write` to record them. See [Versioned attempts](#versioned-attempts) and the [night photography walkthrough](night-walkthrough.md).
+
+The pilot also serves a live [OpenAPI document](https://symbia-g5fd.onrender.com/api/v1/openapi.json).
 
 ## Tool reference
 

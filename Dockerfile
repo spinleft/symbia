@@ -15,6 +15,8 @@ RUN npm ci --no-audit --no-fund
 COPY tsconfig.json ./
 COPY apps ./apps
 COPY packages ./packages
+COPY scripts/build-download.mjs ./scripts/
+COPY plugins/symbia ./plugins/symbia
 RUN npm run build
 
 FROM manifests AS runtime

@@ -142,7 +142,7 @@ export function ExperienceSettings() {
     ],
   ]
   return (
-    <section className="panel stack">
+    <section className="panel stack" id="experience-mode">
       <h2>
         <LockKeyhole />
         {t('经验保存方式', 'Experience privacy')}
@@ -691,8 +691,8 @@ export function Experiences() {
                 'Grant read or save access separately for each client. Writes also need private auto-save.',
               )}
             </p>
-            <Link className="text-link" to="/settings">
-              {t('管理访问令牌', 'Manage tokens')}
+            <Link className="text-link" to="/connect?mode=plugin">
+              {t('接入个人经验库', 'Connect my library')}
               <ArrowRight />
             </Link>
           </section>

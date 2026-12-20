@@ -1,4 +1,6 @@
 import { pathToFileURL } from 'node:url'
+import { resolve } from 'node:path'
+import { writeMarketplace } from './marketplace.ts'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -426,22 +428,38 @@ export function createSymbiaMcp(options: Options = {}) {
   return server
 }
 
+// Only the standalone download embeds plugin files. Keep the source CLI's
+// localhost default for development, but require an explicit site for downloads.
+declare const SYMBIA_PLUGIN_FILES: Record<string, string>
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const download = typeof SYMBIA_PLUGIN_FILES !== 'undefined'
+  const prepare = download && process.argv.includes('--prepare-plugin')
   try {
-    const experiencesOnly = process.argv.includes('--experiences-only')
-    const attempts = process.argv.includes('--attempts')
-    if ((experiencesOnly || attempts) && !process.env.SYMBIA_URL)
-      throw new Error('Set the library origin.')
-    const server = createSymbiaMcp({
-      url: process.env.SYMBIA_URL,
-      token: process.env.SYMBIA_TOKEN,
-      experiencesOnly,
-      attempts,
-      noRetention: process.env.SYMBIA_NO_RETENTION === '1',
-    })
-    await server.connect(new StdioServerTransport())
+    if (prepare) {
+      if (process.argv.length !== 3) throw Error('Unexpected arguments')
+      const root = resolve('symbia-marketplace')
+      writeMarketplace(root, import.meta.filename, SYMBIA_PLUGIN_FILES)
+      console.log(root)
+    } else {
+      const experiencesOnly = process.argv.includes('--experiences-only')
+      const attempts = process.argv.includes('--attempts')
+      if ((download || experiencesOnly || attempts) && !process.env.SYMBIA_URL)
+        throw new Error('Set the library origin.')
+      const server = createSymbiaMcp({
+        url: process.env.SYMBIA_URL,
+        token: process.env.SYMBIA_TOKEN,
+        experiencesOnly,
+        attempts,
+        noRetention: process.env.SYMBIA_NO_RETENTION === '1',
+      })
+      await server.connect(new StdioServerTransport())
+    }
   } catch {
-    console.error('Symbia MCP could not start. Check SYMBIA_URL and the stdio connection.')
+    console.error(
+      prepare
+        ? 'Run --prepare-plugin alone in a writable folder without an existing symbia-marketplace.'
+        : 'Symbia MCP could not start. Check SYMBIA_URL and the stdio connection.',
+    )
     process.exitCode = 1
   }
 }
