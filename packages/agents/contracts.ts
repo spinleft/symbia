@@ -110,6 +110,7 @@ export const maintenanceOutput = {
 export type PersonalAnswer = Omit<z.infer<typeof answerFields>, 'experience'> & {
   experience?: Experience
   cost?: number
+  tokens?: TokenUsage
 }
 export type Analysis = z.infer<typeof analysisFields>
 

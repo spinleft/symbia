@@ -27,7 +27,9 @@ export const compatible = z.strictObject({
   // USD ceiling guaranteed by the operator's endpoint for one interactive call.
   maxCost: z.number().min(0.00000001).max(10000),
 })
-export type ModelProvider = z.infer<typeof compatible>
+// Only a dedicated server connection can opt in. Compatible provider JSON
+// accepts neither this marker nor a zero USD ceiling.
+export type ModelProvider = z.infer<typeof compatible> & { personalTokens?: true }
 
 export const models = ['qwen/qwen3-30b-a3b-instruct-2507', 'openai/gpt-4.1-mini']
 export const openRouter: ModelProvider = {

@@ -26,18 +26,22 @@ async function readState(t: DB, owner: string, mode: WorkerMode): Promise<Automa
   for (const p of projects) p.sources = sources.get(p.id) ?? []
   const rules = await t.rows(
     `SELECT id,project_id AS "projectId",action,model,connection_id AS "connectionId",
-    monthly_limit::float8 AS "monthlyLimit",time_zone AS "timeZone",expires_at AS "expiresAt",
+    unit,monthly_limit::float8 AS "monthlyLimit",time_zone AS "timeZone",expires_at AS "expiresAt",
     next_run_at AS "nextRunAt",reason IS NOT NULL OR expires_at<=now() AS paused,
     CASE WHEN expires_at<=now() THEN 'expired' ELSE reason END AS reason
     FROM automation_rules WHERE owner=$1 ORDER BY created_at DESC,id`,
     [owner],
   )
-  const usage = await automationUsage(t, owner)
-  for (const r of rules) r.spent = usage.get(r.id) ?? 0
+  for (const unit of ['usd', 'tokens'] as const) {
+    const sameUnit = rules.filter((r) => r.unit === unit)
+    if (!sameUnit.length) continue
+    const usage = await automationUsage(t, owner, unit)
+    for (const r of sameUnit) r.spent = usage.get(r.id) ?? 0
+  }
   const jobs = await t.rows(
     `SELECT j.id,j.rule_id AS "ruleId",j.trigger,j.status,j.attempts,j.error,
-     j.created_at AS "createdAt",j.source_ids AS "sourceIds",l.amount::float8 AS amount,l.status AS billing
-     FROM automation_jobs j LEFT JOIN usage_ledger l ON l.id=j.debit
+     j.created_at AS "createdAt",j.source_ids AS "sourceIds",r.unit,COALESCE(l.token_amount,l.amount)::float8 AS amount,l.status AS billing
+     FROM automation_jobs j JOIN automation_rules r ON r.id=j.rule_id LEFT JOIN usage_ledger l ON l.id=j.debit
      WHERE j.owner=$1 AND (j.status NOT IN ('done','cancelled')
        OR EXISTS(SELECT 1 FROM automation_drafts d WHERE d.job_id=j.id)
        OR j.id IN (SELECT id FROM automation_jobs WHERE owner=$1 ORDER BY created_at DESC LIMIT 50))

@@ -19,13 +19,14 @@ import { check, Problem } from '../../packages/domain/index.ts'
 import { lockOwner } from './account.ts'
 import { identity, type Member } from './actions.ts'
 import type { Auth } from './auth.ts'
-import type { Connection } from './connections.ts'
+import { connectionBudget, type Connection } from './connections.ts'
 import {
   reserveOfficial,
   reservePersonal,
   settle,
   type Runtime,
   type PersonalUse,
+  type BudgetUnit,
 } from './budget.ts'
 
 type Purpose = PersonalUse | 'answer' | 'maintenance'
@@ -150,6 +151,7 @@ type PersonalPlan = {
   member: Member
   connections: Auth['connections']
   connectionId?: string
+  settingsVersion?: string
   model?: string
   requestKey?: string
   claim?: { id: string; revision: string }
@@ -211,16 +213,23 @@ export async function preparePersonal(t: DB, plan: PersonalPlan) {
   const user = await verify(t)
   const grant = await connections.load(t, owner, plan.connectionId, true)
   check(grant, 409, 'Personal model unavailable. Check your connection in settings.')
+  check(
+    plan.settingsVersion === grant.settingsVersion,
+    409,
+    'Personal connection changed. Refresh and try again.',
+  )
   const model = plan.model ?? grant.provider.models[0]
   check(grant.provider.models.includes(model), 400, 'Unsupported model')
+  const { unit, reservation } = connectionBudget(grant)
   const debit = await reservePersonal(
     t,
     owner,
     grant.id,
     purpose,
-    grant.provider.maxCost,
+    reservation,
     grant.monthlyLimit,
     plan.requestKey,
+    unit,
   )
   const capture = plan.allowCapture && !claim && !input.privateNotes?.length && !input.publicAnswer
   const mode = capture ? user.mode : 'off'
@@ -251,7 +260,16 @@ export async function preparePersonal(t: DB, plan: PersonalPlan) {
 
 // Store a fingerprint of the reviewed connection, never its encrypted key.
 // Re-authorizing the same id must not silently renew a background grant.
-export function grantVersion({ id, revision, provider, monthlyLimit }: Connection): string {
+export function grantVersion({
+  id,
+  revision,
+  provider,
+  monthlyLimit,
+  credentialVersion,
+}: Connection): string {
+  // Managed rules retain the originally reviewed destination and model. Changes
+  // to the outer account cap are enforced separately on each new reservation.
+  if (credentialVersion) return credentialVersion
   return createHash('sha256')
     .update(
       JSON.stringify([
@@ -273,6 +291,7 @@ type AutomationPlan = AutomationInput & {
   grantVersion: string
   model: string
   ruleId: string
+  unit?: BudgetUnit
   monthlyLimit: number
   jobId: string
   verify: (tx: DB) => Promise<void>
@@ -286,6 +305,11 @@ export async function prepareAutomation(t: DB, plan: AutomationPlan) {
     await identity(tx, owner, 'personal')
     const grant = await connections.load(tx, owner, connectionId, true)
     check(grant && grantVersion(grant) === plan.grantVersion, 409, 'Personal connection changed')
+    check(
+      connectionBudget(grant).unit === (plan.unit ?? 'usd'),
+      409,
+      'Connection budget unit changed',
+    )
     check(grant.provider.models.includes(model), 409, 'Connection model unavailable')
     // The worker owns the job lease, rule expiration and source revisions.
     await plan.verify(tx)
@@ -300,8 +324,10 @@ export async function prepareAutomation(t: DB, plan: AutomationPlan) {
     owner,
     grant.id,
     { ruleId, monthlyLimit },
-    grant.provider.maxCost,
+    connectionBudget(grant).reservation,
     grant.monthlyLimit,
+    undefined,
+    plan.unit,
   )
   const execution = await prepare(
     t,
@@ -312,6 +338,7 @@ export async function prepareAutomation(t: DB, plan: AutomationPlan) {
     () => draftAutomation({ key: grant.key, provider: grant.provider, model, action, sources }),
     async (tx) => {
       const active = await verify(tx)
+      check(active.grant.revision === grant.revision, 409, 'Personal connection changed')
       check(active.revision === revision, 409, 'Privacy settings changed')
     },
   )
@@ -412,15 +439,10 @@ export async function expireInterruptedRuns(db: DB) {
 
 // Explicit projection. Do not expose owners, event IDs, provider replies,
 // idempotency keys, credentials or any part of a prompt in usage history.
-export function recentRuns(db: DB, payer: string) {
-  // Personal clients keep their existing, USD-only projection.
-  const measurement =
-    payer === 'official'
-      ? `unit,prompt_tokens::float8 AS "promptTokens",
-    completion_tokens::float8 AS "completionTokens",total_tokens::float8 AS "totalTokens",`
-      : ''
-  return db.rows(
-    `SELECT id,purpose,provider,model,connection_id AS "connectionId",${measurement}
+export async function recentRuns(db: DB, payer: string) {
+  const rows = await db.rows(
+    `SELECT id,purpose,provider,model,connection_id AS "connectionId",unit,
+      prompt_tokens::float8 AS "promptTokens",completion_tokens::float8 AS "completionTokens",total_tokens::float8 AS "totalTokens",
       run_status AS "runStatus",status AS billing,COALESCE(token_amount,amount)::float8 AS amount,
       COALESCE(token_reserved,reserved)::float8 AS reserved,failure_code AS "failureCode",
       created_at AS "createdAt",finished_at AS "finishedAt",duration_ms AS "durationMs"
@@ -428,4 +450,11 @@ export function recentRuns(db: DB, payer: string) {
       ORDER BY created_at DESC,id LIMIT 30`,
     [payer],
   )
+  if (payer === 'official') return rows
+  // Older USD-only clients retain the original private history projection.
+  return rows.map((row) => {
+    if (row.unit === 'tokens') return row
+    const { unit, promptTokens, completionTokens, totalTokens, ...legacy } = row
+    return legacy
+  })
 }

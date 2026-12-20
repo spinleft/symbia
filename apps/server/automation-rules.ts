@@ -4,6 +4,7 @@ import type { RuleInput, SourceInput, RulePreview } from '../../packages/protoco
 import { unsafeSummary } from '../../packages/protocol/experience-safety.ts'
 import type { Auth } from './auth.ts'
 import { grantVersion } from './execution.ts'
+import { connectionBudget } from './connections.ts'
 import {
   enqueue,
   hash,
@@ -87,7 +88,17 @@ async function plan(t: DB, auth: Auth, owner: string, revision: string, data: Ru
   check(grant && grant.provider.models.includes(model), 409, 'Personal connection unavailable')
   const enabled = await t.one('SELECT enabled FROM agents WHERE id=$1', ['personal-' + owner])
   check(enabled?.enabled !== false, 403, 'Agent disabled')
-  const reservation = grant.provider.maxCost
+  const { reservation, unit } = connectionBudget(grant)
+  check((data.unit ?? 'usd') === unit, 400, 'Select the connection budget unit')
+  if (unit === 'tokens') {
+    check(
+      Number.isSafeInteger(monthlyLimit) &&
+        grant.monthlyLimit !== null &&
+        monthlyLimit <= grant.monthlyLimit,
+      400,
+      'Invalid rule Token limit',
+    )
+  } else check(monthlyLimit <= 10000, 400, 'Invalid rule USD limit')
   check(monthlyLimit >= reservation, 400, 'Limit below a single reservation')
   const sources = await sourcesFor(t, owner, projectId)
   validSources(action, sources)
@@ -106,13 +117,16 @@ async function plan(t: DB, auth: Auth, owner: string, revision: string, data: Ru
     monthlyLimit,
     expiresAt,
     version,
+    unit,
+    grant.monthlyLimit,
+    grant.revision,
     sources,
     nextRunAt,
   ])
   const provider = grant.provider.endpoint
-    ? grant.provider.name + ' (' + new URL(grant.provider.endpoint).hostname + ')'
+    ? grant.provider.name + ' (' + new URL(grant.provider.endpoint).host + ')'
     : grant.provider.name
-  return { signature, version, preview: { reservation, sources, provider, nextRunAt } }
+  return { signature, version, preview: { unit, reservation, sources, provider, nextRunAt } }
 }
 
 export async function previewRule(
@@ -157,7 +171,7 @@ export async function activateRule(
   check(proof?.signature === signature, 409, 'Preview expired or changed')
   const added = await t.one(
     `INSERT INTO automation_rules(id,owner,project_id,action,model,connection_id,grant_version,
-    monthly_limit,time_zone,expires_at,next_run_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    monthly_limit,time_zone,expires_at,next_run_at,unit) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
     ON CONFLICT(id) DO NOTHING RETURNING id`,
     [
       id,
@@ -171,6 +185,7 @@ export async function activateRule(
       timeZone,
       expiresAt,
       preview.nextRunAt,
+      preview.unit,
     ],
   )
   if (added && action !== 'weekly') await enqueue(t, owner, projectId, 'enabled', id)
@@ -189,6 +204,7 @@ export async function setPaused(t: DB, auth: Auth, owner: string, id: string, pa
     check(
       grant &&
         grantVersion(grant) === rule.grant_version &&
+        connectionBudget(grant).unit === rule.unit &&
         grant.provider.models.includes(rule.model),
       409,
       'Personal connection changed',

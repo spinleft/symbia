@@ -11,9 +11,11 @@ import type {
 } from '../../../packages/protocol/automation.ts'
 import { unsafeSummary } from '../../../packages/protocol/experience-safety.ts'
 import { Dialog, Loading, Status } from './components'
-import { modelChoices, usd } from './connections'
+import { modelChoices } from './connections'
+import { TokenLimit, validTokenLimit } from './personal-budget'
 import { useExperienceSearch } from './experiences'
 import { request, useStore } from './store'
+import { formatUsage, usd } from './usage'
 
 export type Project = AutomationState['projects'][number]
 export type Rule = AutomationState['rules'][number]
@@ -388,13 +390,18 @@ export function NewRule({ project, close }: EditorProps) {
   const choices = modelChoices(s.connections)
   const [type, setType] = useState<RuleInput['action']>('summary')
   const [modelId, setModel] = useState(choices[0]?.id)
-  const [budget, setBudget] = useState(s.demo ? '0' : '')
+  const [customLimit, setLimit] = useState<string>()
   const [expiry, setExpiry] = useState(() => localTime(30))
   const [busy, setBusy] = useState(false)
   const [preview, review] = useState<{ input: RuleInput; result: RulePreview }>()
   const current = choices.find((c) => c.id === modelId)
-  const connection = s.connections.find((c) => c.id === current?.connectionId)
+  const connection = current?.connection
   const provider = s.modelProviders.find((p) => p.id === connection?.provider)
+  const budget =
+    customLimit ?? (connection?.managed ? String(connection.monthlyLimit) : s.demo ? '0' : '')
+  const valid = connection?.managed
+    ? validTokenLimit(budget, connection.reservation, connection.monthlyLimit)
+    : !!budget && Number(budget) >= (provider?.maxCost ?? 0) && Number(budget) <= 10000
   const timeZone = preview?.input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
   const missing = type === 'merge' && project.sources.length < 2
   const schedule =
@@ -415,19 +422,30 @@ export function NewRule({ project, close }: EditorProps) {
           autoComplete="off"
           onSubmit={async (e) => {
             e.preventDefault()
-            if (!current || busy || missing) return
+            if (!current || busy || missing || !valid) return
             const input: RuleInput = {
               projectId: project.id,
               action: type,
-              connectionId: current.connectionId,
+              connectionId: current.connection.id,
               model: current.model,
+              ...(connection?.managed && { unit: connection.unit }),
               monthlyLimit: Number(budget),
               timeZone,
               expiresAt: new Date(expiry).toISOString(),
             }
             setBusy(true)
             try {
-              review({ input, result: await request<RulePreview>('/rules/preview', input) })
+              const result = await request<RulePreview>('/rules/preview', input)
+              if ((result.unit ?? 'usd') !== (input.unit ?? 'usd')) {
+                notice(
+                  t(
+                    '额度单位已变化，请刷新后重试。',
+                    'Budget unit changed. Refresh and try again.',
+                  ),
+                )
+                return
+              }
+              review({ input, result })
             } catch (error) {
               notice((error as Error).message)
             } finally {
@@ -458,7 +476,13 @@ export function NewRule({ project, close }: EditorProps) {
             {choices.length ? (
               <label>
                 {t('模型连接', 'Model connection')}
-                <select value={current?.id ?? ''} onChange={(e) => setModel(e.target.value)}>
+                <select
+                  value={current?.id ?? ''}
+                  onChange={(e) => {
+                    setModel(e.target.value)
+                    setLimit(undefined)
+                  }}
+                >
                   {!current && (
                     <option value="">{t('请重新选择连接', 'Select a connection')}</option>
                   )}
@@ -471,39 +495,75 @@ export function NewRule({ project, close }: EditorProps) {
               </label>
             ) : (
               <Link className="text-link" to="/settings">
-                {t('请先连接个人模型', 'Connect your model in settings')} <ArrowRight />
+                {t('前往设置启用个人模型', 'Enable your personal model in settings')} <ArrowRight />
               </Link>
             )}
-            <label>
-              {t('此规则每月限额（美元）', 'Monthly rule limit (USD)')}
-              <input
-                type="number"
-                required
-                min={provider?.maxCost ?? 0}
-                max={10000}
-                step="any"
-                value={budget}
-                onChange={(e) => setBudget(e.target.value)}
-              />
-            </label>
-            {provider && !s.demo && (
-              <small>
-                {t('单次预留', 'Per call')} · {usd(provider.maxCost)}
-              </small>
-            )}
-            <small>
-              {s.demo
-                ? t('本地演示不会扣费。', 'This local demo is free.')
-                : t(
-                    '单独按 UTC 月计费。余额不足时暂停，请同时在服务商处设置上限。',
-                    'This separate budget resets monthly in UTC. The rule pauses on insufficient funds. Set a limit with your provider too.',
+            {connection?.managed ? (
+              <>
+                <TokenLimit
+                  label={t('此规则每月限额（Token）', 'Monthly rule limit (tokens)')}
+                  value={budget}
+                  set={setLimit}
+                  min={connection.reservation}
+                  max={connection.monthlyLimit}
+                />
+                <small>
+                  {t('单次预留', 'Per call')}{' '}
+                  {formatUsage(connection.reservation, connection.unit, t)} ·{' '}
+                  {t('个人已用及预留', 'Personal usage including reservations')}{' '}
+                  {formatUsage(connection.spent, connection.unit, t, connection.monthlyLimit)}
+                </small>
+                <small>
+                  {t(
+                    '规则用量同时计入个人额度，与公共预算分开。两项限额按 UTC 月重置，任一余额不足时规则暂停。',
+                    'Rule usage counts toward your personal budget, separate from the public budget. Both limits reset monthly in UTC. The rule pauses if either runs low.',
                   )}
-            </small>
+                </small>
+                {connection.monthlyLimit - connection.spent < connection.reservation && (
+                  <small className="caution">
+                    {t(
+                      '本月个人额度不足以再次调用。',
+                      'Not enough personal budget for another call this month.',
+                    )}
+                  </small>
+                )}
+              </>
+            ) : (
+              connection && (
+                <>
+                  <label>
+                    {t('此规则每月限额（美元）', 'Monthly rule limit (USD)')}
+                    <input
+                      type="number"
+                      required
+                      min={provider?.maxCost ?? 0}
+                      max={10000}
+                      step="any"
+                      value={budget}
+                      onChange={(e) => setLimit(e.target.value)}
+                    />
+                  </label>
+                  {provider && !s.demo && (
+                    <small>
+                      {t('单次预留', 'Per call')} · {usd(provider.maxCost)}
+                    </small>
+                  )}
+                  <small>
+                    {s.demo
+                      ? t('本地演示不会扣费。', 'This local demo is free.')
+                      : t(
+                          '单独按 UTC 月计费。余额不足时暂停，请同时在服务商处设置上限。',
+                          'This separate budget resets monthly in UTC. The rule pauses on insufficient funds. Set a limit with your provider too.',
+                        )}
+                  </small>
+                </>
+              )
+            )}
             <Expiry value={expiry} set={setExpiry} />
           </fieldset>
           <div className="row wrap">
             <small>{t('预演不会调用模型。', 'Preview makes no model call.')}</small>
-            <button className="btn push" disabled={!current || busy || missing}>
+            <button className="btn push" disabled={!current || busy || missing || !valid}>
               {t('预演规则', 'Preview rule')}
             </button>
           </div>
@@ -534,19 +594,26 @@ export function NewRule({ project, close }: EditorProps) {
           </div>
           <div className="inset stack-sm">
             <strong>
-              {connection && connection.name !== preview.result.provider && connection.name + ' · '}
+              {connection &&
+                !connection.managed &&
+                connection.name !== preview.result.provider &&
+                connection.name + ' · '}
               {preview.result.provider} · {preview.input.model}
             </strong>
-            <p>
-              {t('单次预留', 'Per call')} {usd(preview.result.reservation)} ·{' '}
-              {t('UTC 月限额', 'Monthly limit (UTC)')} {usd(preview.input.monthlyLimit)}
-            </p>
-            <p>
+            <div className="row between wrap">
+              {t('单次预留', 'Per call')}{' '}
+              <strong>{formatUsage(preview.result.reservation, preview.result.unit, t)}</strong>
+            </div>
+            <div className="row between wrap">
+              {t('UTC 月限额', 'Monthly limit (UTC)')}{' '}
+              <strong>{formatUsage(preview.input.monthlyLimit, preview.input.unit, t)}</strong>
+            </div>
+            <small>
               {t(
                 '仅写入私密收件箱，审核后才能保存或发布。',
                 'Drafts go to your private inbox. Saving or posting requires review.',
               )}
-            </p>
+            </small>
           </div>
           <small>
             {s.demo
@@ -554,10 +621,15 @@ export function NewRule({ project, close }: EditorProps) {
                   '仅本地演示，资料不会发送给外部服务商。',
                   'Local demo only. No material is sent to an external provider.',
                 )
-              : t(
-                  '启用后，你授权在离线时将本项目资料和后续更新发送给上述模型服务商，按实际用量计费。',
-                  'By enabling, you authorize sending this project’s material and future updates to the provider above while offline. Usage may incur charges.',
-                )}
+              : preview.input.unit === 'tokens'
+                ? t(
+                    '启用后，你授权在离线时将本项目资料和后续更新发送至上述模型，消耗你的个人 Token 额度。',
+                    'Enabling authorizes the model above to receive this project’s material and future updates while you are offline, using your personal token budget.',
+                  )
+                : t(
+                    '启用后，你授权在离线时将本项目资料和后续更新发送给上述模型服务商，按实际用量计费。',
+                    'By enabling, you authorize sending this project’s material and future updates to the provider above while offline. Usage may incur charges.',
+                  )}
           </small>
           <div className="row wrap">
             <button className="quiet" disabled={busy} onClick={() => review(undefined)}>

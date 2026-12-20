@@ -3,7 +3,12 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import type { DB } from '../../packages/database/index.ts'
 import type { ModelProvider } from '../../packages/agents/providers.ts'
-import { connectionSchema, grantSchema } from '../../packages/protocol/index.ts'
+import {
+  connectionSchema,
+  grantSchema,
+  personalTokenSettings,
+} from '../../packages/protocol/index.ts'
+import { personalDeepSeekId, type PersonalDeepSeek } from './personal-deepseek.ts'
 import { modelConnections } from './connections.ts'
 import { pauseRules } from './automation-data.ts'
 import { lockOwner } from './account.ts'
@@ -16,6 +21,7 @@ export interface AuthConfig {
   adminGithubId: string
   encryptionKey: string
   modelProviders?: ModelProvider[]
+  personalDeepSeek?: PersonalDeepSeek
 }
 interface User {
   id: string
@@ -111,7 +117,13 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
   if (config.demo && process.env.NODE_ENV === 'production') {
     throw new Error('Demo authentication disabled in production')
   }
-  const connections = modelConnections(db, master, config.demo, config.modelProviders)
+  const connections = modelConnections(
+    db,
+    master,
+    config.demo,
+    config.modelProviders,
+    config.personalDeepSeek,
+  )
 
   const cookie = { path: '/', httpOnly: true, sameSite: 'lax' as const, secure }
   const prefix = secure ? '__Host-symbia_' : 'symbia_'
@@ -316,12 +328,20 @@ export async function installAuth(app: FastifyInstance, db: DB, config: AuthConf
     if (!input.success) return reply.code(400).send({ error: 'Invalid model connection' })
     return connections.add(user.id, input.data)
   })
+  app.post(base + '/connections/personal-deepseek/budget', async (req, reply) => {
+    const user = await member(req, reply)
+    if (!user) return reply.code(403).send({ error: 'session_required' })
+    const input = personalTokenSettings.safeParse(req.body)
+    if (!input.success) return reply.code(400).send({ error: 'Invalid personal Token settings' })
+    return connections.updatePersonal(user.id, input.data)
+  })
   app.post<{ Params: { id: string } }>(base + '/connections/:id/disconnect', async (req, reply) => {
     const user = await member(req, reply)
     if (!user) return reply.code(403).send({ error: 'session_required' })
     if (!z.strictObject({}).safeParse(req.body).success)
       return reply.code(400).send({ error: 'Invalid request' })
     if (req.params.id === 'openrouter') return disconnectRouter(user.id, req)
+    if (req.params.id === personalDeepSeekId) return connections.updatePersonal(user.id)
     const row = await db.tx(async (t) => {
       await lockOwner(t, user.id)
       const removed = await t.one(

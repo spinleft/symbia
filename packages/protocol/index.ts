@@ -29,6 +29,11 @@ export const grantSchema = z.strictObject({
     .min(1)
     .max(7),
 })
+export const personalTokenSettings = z.strictObject({
+  settingsVersion: id,
+  enabled: z.boolean(),
+  monthlyLimit: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+})
 export const connectionSchema = z.strictObject({
   name: z.string().trim().min(1).max(60),
   provider: id,
@@ -133,6 +138,7 @@ export const outcome = z
   .strict()
 export const personalQuestion = z.strictObject({
   connectionId: id.optional(),
+  settingsVersion: id.optional(),
   itemId: id.optional(),
   answerId: id.optional(),
   useExperiences: z.boolean().default(false),
@@ -261,6 +267,7 @@ export function openapi() {
   add('delete', '/attempts/:id')
   add('post', '/tokens', grantSchema)
   add('post', '/connections', connectionSchema)
+  add('post', '/connections/personal-deepseek/budget', personalTokenSettings)
   add('post', '/connections/:id/disconnect', z.strictObject({}))
   add('delete', '/tokens/:id')
   for (const p of ['/logout', '/disconnect']) add('post', p)

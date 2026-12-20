@@ -87,6 +87,7 @@ export async function personalAnswer(
       member: m,
       connections,
       connectionId: data.connectionId,
+      settingsVersion: data.settingsVersion,
       model: data.model,
       requestKey,
       claim,

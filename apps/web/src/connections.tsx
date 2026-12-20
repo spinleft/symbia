@@ -3,38 +3,57 @@ import { Plus } from 'lucide-react'
 import type { ModelProvider } from '../../../packages/agents/providers.ts'
 import { Dialog } from './components'
 import { useStore } from './store'
+import { PersonalBudget } from './personal-budget'
+import { usd } from './usage'
+
+type Connection = {
+  id: string
+  name: string
+  provider: string
+  models: string[]
+  ready: boolean
+  spent: number
+}
+
+export type TokenConnection = Connection & {
+  managed: true
+  unit: 'tokens'
+  host: string
+  settingsVersion: string
+  monthlyLimit: number
+  maxMonthlyLimit: number
+  reservation: number
+}
+
+type KeyConnection = Connection & {
+  managed?: false
+  unit?: 'usd'
+  monthlyLimit: number | null
+}
 
 export type ModelState = {
   answersReady: boolean
   modelProviders: ModelProvider[]
-  connections: {
-    id: string
-    name: string
-    provider: string
-    models: string[]
-    ready: boolean
-    monthlyLimit: number | null
-    spent: number
-  }[]
+  connections: (KeyConnection | TokenConnection)[]
 }
 
-export const usd = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  maximumFractionDigits: 8,
-}).format
-
 export function modelChoices(connections: ModelState['connections']) {
-  return connections
-    .filter((c) => c.ready)
-    .flatMap((connection) =>
-      connection.models.map((model) => ({
-        id: JSON.stringify([connection.id, model]),
-        label: connection.name + ' · ' + model,
-        connectionId: connection.id,
-        model,
-      })),
-    )
+  return (
+    connections
+      .filter((c) => c.ready)
+      // Preserve the existing default when a managed connection becomes available.
+      .sort((a, b) => Number(!!a.managed) - Number(!!b.managed))
+      .flatMap((connection) =>
+        connection.models.map((model) => ({
+          id: JSON.stringify(
+            connection.managed ? [connection.id, model, connection.host] : [connection.id, model],
+          ),
+          label: connection.name + ' · ' + model + (connection.managed ? ' · Token' : ''),
+          connection,
+          model,
+        })),
+      )
+  )
 }
 
 function NewConnection({ close }: { close: () => void }) {
@@ -166,20 +185,26 @@ export function ConnectionSettings() {
   const [removing, setRemoving] = useState('')
   const [busy, setBusy] = useState(false)
   if (s.demo || (!s.connections.length && !s.modelProviders.length)) return null
-  const chosen = s.connections.find((c) => c.id === removing)
-  const full = s.connections.filter((c) => c.id !== 'openrouter').length >= 12
+  const keys = s.connections.filter((c) => !c.managed)
+  const chosen = keys.find((c) => c.id === removing)
+  const full = keys.filter((c) => c.id !== 'openrouter').length >= 12
   return (
     <div className="stack-sm">
-      <div className="row between wrap">
-        <h3>{t('模型连接与用量', 'Connections and usage')}</h3>
-        {!!s.modelProviders.length && !full && (
-          <button type="button" className="chip" onClick={() => setAdding(true)}>
-            <Plus />
-            {t('添加模型连接', 'Add model connection')}
-          </button>
-        )}
-      </div>
-      {!!s.connections.length && (
+      {s.connections.map(
+        (c) => c.managed && <PersonalBudget key={s.user?.id + '/' + c.id} connection={c} />,
+      )}
+      {(!!keys.length || !!s.modelProviders.length) && (
+        <div className="row between wrap">
+          <h3>{t('模型连接与用量（美元）', 'Connections and usage (USD)')}</h3>
+          {!!s.modelProviders.length && !full && (
+            <button type="button" className="chip" onClick={() => setAdding(true)}>
+              <Plus />
+              {t('添加模型连接', 'Add model connection')}
+            </button>
+          )}
+        </div>
+      )}
+      {!!keys.length && (
         <small>
           {t(
             '本月用量按 UTC 统计，包含预留和待核对费用。密钥解绑后，已发出的请求仍可能计费。',
@@ -187,7 +212,7 @@ export function ConnectionSettings() {
           )}
         </small>
       )}
-      {s.connections.map((c) => {
+      {keys.map((c) => {
         const provider = s.modelProviders.find((p) => p.id === c.provider)
         const exhausted =
           provider && c.monthlyLimit !== null && c.spent + provider.maxCost > c.monthlyLimit + 1e-10

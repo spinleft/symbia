@@ -14,6 +14,7 @@ This is the baseline policy for Symbia’s alpha. Each public instance should id
 | Sign in with GitHub | Numeric ID, login, avatar URL and a session cookie | Your public profile can identify you. The GitHub access token is used to read the profile. |
 | Ask through the web assistant | Message, supplied conversation context and retrieved records | The instance processes the request. A connected model receives the context needed for inference. |
 | Connect a personal model | An OpenRouter grant or a key for an approved provider, encrypted in the instance database | The service can decrypt it for authorized model calls. The operator controls the encryption key. A usage ledger records the connection and cost. |
+| Use a managed personal DeepSeek connection | The operator provisions a server-side key and binds it to one numeric GitHub ID. The database stores budget preferences and token usage. | The configured gateway receives the selected context. Check its retention policy. Pausing prevents new calls. Existing usage remains recorded. |
 | Ask the community | The confirmed public question, optional public follow-up, requesting account and community answer with sources | Public before delivery. A failed generation leaves the submitted question public. A personal model failure never switches to public mode. |
 | Try a method | Method and version, planned comparison, observations and result | Private to the owner and clients with the matching attempt scopes. Publishing a result requires a separate action. |
 | Use MCP | Explicit tool arguments and a scoped community credential if provided | The instance receives the tool request. Your agent host has its own privacy policy. |
@@ -55,7 +56,7 @@ Follow the [correction and withdrawal process](README.md#correction-withdrawal-a
 
 **社区公开解答**使用运营额度。新问题在模型调用前即公开，生成失败也会保留问题。确认时请检查正文、补充条件、署名与引用范围。发起账号和答复公开可见，社区助手会读取相应的公开资料，不能读取你的个人聊天历史和私密经验。发起人或版主可以撤回答复，问题本身需要单独撤回。公开内容可能已被他人引用或保存。
 
-**个人模型与尝试**沿用本人授权。新增连接的密钥由实例加密保存，运营者掌握解密能力，指定的第三方服务会收到推理所需内容。费用按连接记录。个人模型无法使用时，系统不会自动切换到社区公开解答。尝试中的方法版本、对照条件、步骤和结果只供本人及拥有相应尝试权限的客户端使用。向社区分享反馈或实践时请单独审核最终公开字段。
+**个人模型与尝试**沿用本人授权。自行添加的连接密钥由实例加密保存，运营者掌握解密能力，指定的第三方服务会收到推理所需内容。实例也可为指定 GitHub 账号配置个人 DeepSeek，密钥保存在服务端环境中。请在发送前核对目标主机和资料，网关可能保留请求。个人 Token 用量与公共用量分别记账。个人模型无法使用时，系统不会自动切换到社区公开解答。尝试中的方法版本、对照条件、步骤和结果只供本人及拥有相应尝试权限的客户端使用。向社区分享反馈或实践时请单独审核最终公开字段。
 
 - GitHub 登录会使用账号编号、用户名、头像和会话 Cookie，公开身份可能关联到本人。搜索关键词会发送到实例，也可能出现在网址和访问日志中。
 - 网页个人助手会将问题、所需上下文和相关记录交给实例处理。连接模型时，这些信息可能发送至推理服务。OpenRouter 授权密钥在数据库中加密保存，实例服务持有解密能力。

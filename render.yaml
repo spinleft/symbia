@@ -2,6 +2,8 @@
 # Set GitHub OAuth and the optional public DeepSeek connection in Render's
 # Environment screen (PUBLIC_LLM_BASE_URL, PUBLIC_LLM_MODEL, PUBLIC_LLM_API_KEY).
 # Set the answer sub-limit there to enable public Q&A. See docs/deployment/README.md.
+# To enable one managed personal model, add the five PERSONAL_DEEPSEEK_*
+# variables in Environment. Set the private token limit last.
 services:
   - type: web
     name: symbia

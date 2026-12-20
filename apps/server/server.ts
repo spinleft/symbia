@@ -176,7 +176,7 @@ export async function buildApp(db: Store, config: Config) {
       consent: preferences,
       experienceMode: id ? await modeFor(db, id) : 'off',
       models,
-      modelsEnabled: config.demo || !!config.encryptionKey,
+      modelsEnabled: config.demo || !!config.encryptionKey || connections.some((c) => c.ready),
       personalReady: connections.some((c) => c.ready),
       connections,
       modelProviders: id ? auth.connections.providers : [],

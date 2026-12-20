@@ -4,6 +4,7 @@ import { ddl } from './schema.ts'
 import { executionDDL } from './execution.ts'
 import { tokenBudgetDDL } from './token-budget.ts'
 import { automationDDL } from './automation.ts'
+import { personalTokenBudgetDDL } from './personal-token-budget.ts'
 
 export type Migration = Readonly<{ version: number; name: string; sql: string }>
 
@@ -14,6 +15,7 @@ export const migrations: readonly Migration[] = [
   { version: 2, name: 'execution', sql: executionDDL },
   { version: 3, name: 'token_budget', sql: tokenBudgetDDL },
   { version: 4, name: 'automation', sql: automationDDL },
+  { version: 5, name: 'personal_token_budget', sql: personalTokenBudgetDDL },
 ]
 
 function plan(steps: readonly Migration[]) {

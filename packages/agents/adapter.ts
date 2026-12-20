@@ -3,9 +3,12 @@ import { openRouter, type ModelProvider } from './providers.ts'
 import type { Output, TokenUsage } from './contracts.ts'
 
 const publicInputBytes = 13_000
+// Leave room for four full-length Chinese notes, instructions and the draft schema.
+const personalInputBytes = 33_480
 const deepSeekCompletionTokens = 3_072
 // Allow one token per input byte plus headroom for the provider's chat template.
 export const publicTokenReserve = publicInputBytes + deepSeekCompletionTokens + 312
+export const personalTokenReserve = personalInputBytes + deepSeekCompletionTokens + 312
 
 // Rejection before fetch is the only case where no provider charge is possible.
 export class UnsentRequest extends Error {}
@@ -81,7 +84,7 @@ async function readCompletion<T>(
   response: Response,
   signal: AbortSignal,
   fields: z.ZodType<T>,
-  isPublic: boolean,
+  meterTokens: boolean,
 ) {
   let raw: unknown
   try {
@@ -95,7 +98,7 @@ async function readCompletion<T>(
   // Even an error or truncation can carry a bill. Validate USD and tokens independently.
   const billing = costFields.safeParse(raw)
   const cost = billing.data?.usage?.cost
-  const tokens = isPublic ? readTokens(raw) : undefined
+  const tokens = meterTokens ? readTokens(raw) : undefined
   if (!response.ok) throw new ModelCallError('http', cost, tokens)
   if (!billing.success && !tokens) throw new ModelCallError('invalid_response')
   try {
@@ -119,6 +122,9 @@ export async function invoke<T>({
 }: Call<T>) {
   const { purpose, schema, fields } = output
   const isPublic = purpose !== 'private'
+  const personalDeepSeek = provider.personalTokens === true
+  if (personalDeepSeek && (isPublic || provider.id !== 'personal-deepseek'))
+    throw new UnsentRequest('unsupported_provider')
   if (!key) throw new UnsentRequest('model_not_connected')
   if (!provider.models.includes(model)) throw new UnsentRequest('unsupported_model')
   let content: string
@@ -133,13 +139,12 @@ export async function invoke<T>({
   ]
   // OpenRouter max_price is in $/million tokens. For public work the input
   // byte ceiling and completion cap leave headroom inside a $0.01 reservation.
-  if (
-    Buffer.byteLength(JSON.stringify([messages, schema])) > (isPublic ? publicInputBytes : 90_000)
-  ) {
+  const inputLimit = isPublic ? publicInputBytes : personalDeepSeek ? personalInputBytes : 90_000
+  if (Buffer.byteLength(JSON.stringify([messages, schema])) > inputLimit) {
     throw new UnsentRequest('analysis_too_large')
   }
   const router = provider.id === openRouter.id
-  const deepSeek = isPublic && provider.id === 'deepseek'
+  const deepSeek = personalDeepSeek || (isPublic && provider.id === 'deepseek')
   const request = {
     model,
     messages,
@@ -181,5 +186,5 @@ export async function invoke<T>({
   } catch (error) {
     throw new ModelCallError(timedOut(signal, error) ? 'timeout' : 'network')
   }
-  return readCompletion(response, signal, fields, isPublic)
+  return readCompletion(response, signal, fields, isPublic || personalDeepSeek)
 }

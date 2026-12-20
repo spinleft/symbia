@@ -14,7 +14,7 @@ import {
   type Project,
   type Rule,
 } from './automation-editors'
-import { usd } from './connections'
+import { billingLabel, formatUsage } from './usage'
 
 // Show the changed range even when the user removed only one private detail.
 // Iterate code points so the highlight never splits a surrogate pair.
@@ -61,6 +61,7 @@ export function ReviewDraft({
   const [preview, show] = useState(false)
   const [busy, setBusy] = useState(false)
   const post = draft.action === 'post'
+  const unit = job.unit ?? rule.unit
   const canEdit = writable && draft.status === 'pending'
   const changed = title !== draft.title || body !== draft.body
   const unsafe = unsafeSummary({ title, summary: body })
@@ -155,7 +156,13 @@ export function ReviewDraft({
             <LockKeyhole size={15} /> {project.name} · {action[draft.action]} · v{draft.revision}
           </small>
           <small>
-            {trigger[job.trigger]} · {rule.model} {job.amount != null && ' · ' + usd(job.amount)}
+            {trigger[job.trigger]} · {rule.model}
+            {job.amount != null && (
+              <>
+                {' '}
+                · {billingLabel(job.billing, unit, t)} {formatUsage(job.amount, unit, t)}
+              </>
+            )}
           </small>
           <details>
             <summary className="row">

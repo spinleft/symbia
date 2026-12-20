@@ -10,7 +10,7 @@ The development version separates public posts, private notes, public practice r
 
 The [full MCP bridge](docs/protocol/README.md) uses the host’s model and supports optional private attempts with `--attempts`. The [bundled plugin](docs/protocol/experiences.md) exposes private experience tools only. Members can connect personal models. Operators can share a monthly token or USD budget across public Q&A and maintenance, with a separate cap on answers.
 
-**P1、P2、P2.5.1、P2.5.2 和 P3 已在本地实现。** 公开问答和社区维护共用自托管 DeepSeek 的[公共 Token 预算](docs/architecture/llm-agents.md#公共模型的-token-预算)。[个人自动化](docs/architecture/llm-agents.md#p3-个人自动化与审核)使用本人连接和独立规则限额。[夜景摄影验收](docs/protocol/night-walkthrough.md)覆盖跨端试用、预演、私密草稿、删除私人细节和明确发布。公开试用站的部署进度可能与本地不同。真实模型评测、统一个人工作台、变更同步和赞助仍在计划中。
+**P1、P2、P2.5.1、P2.5.2 和 P3 已实现。** 公开问答和社区维护共用自托管 DeepSeek 的[公共 Token 预算](docs/architecture/llm-agents.md#公共模型的-token-预算)。[个人自动化](docs/architecture/llm-agents.md#p3-个人自动化与审核)支持指定 GitHub 账号使用个人 DeepSeek，按 Token 分别限制个人总额和每条规则。[夜景摄影验收](docs/protocol/night-walkthrough.md)覆盖跨端试用、预演、私密草稿、删除私人细节和明确发布。公开试用站的部署进度可能与本地不同。真实模型评测、统一个人工作台、变更同步和赞助仍在计划中。
 
 ## Milestones · 版本目标
 
@@ -37,6 +37,7 @@ Start with one public question and one real attempt across Web and MCP. P2.5 mak
 | [P2.5.3](docs/architecture/llm-agents.md#p253-与-p254-试用准备) | 0.2 · planned | Compare evidence quality and usage per useful answer in an opt-in pilot. | 用多组夜景实测和反例评估引用准确性、每条有效答复消耗的 Token 和失败处理。 |
 | [P2.5.4](docs/architecture/llm-agents.md#p253-与-p254-试用准备) | 0.2 · planned | Resume an attempt and review pending work in one place. | 从个人工作台找到上次使用的版本，继续记录并预览将要公开的内容。 |
 | [P3](docs/architecture/llm-agents.md#p3-个人自动化与审核) | 0.3 · implemented locally | Preview scoped rules, prepare private summaries, merge proposals, posts and weekly recaps, then review revisions. | 本人离线可生成私密草稿。重复事件不重复建稿，撤权后迟到结果无法写回，仅明确审核的字段可以公开。 |
+| [P3 · 个人 DeepSeek](docs/architecture/llm-agents.md#个人-deepseek-的-token-预算) | 0.3 · implemented | Manage a dedicated monthly token allowance for private chats and drafts. | 本人可调低或暂停额度。公共余额耗尽不影响个人调用。预演免费，规则小计包含在个人总额中。旧美元记录保持原单位。 |
 | [P4](docs/architecture/llm-agents.md#p4-讨论进展与持续纠错) | 0.3 | Follow the evidence and learn when a method changes. | 讨论进展保留反例，来源撤回后网页和 MCP 同步更新。 |
 | [P5](docs/architecture/llm-agents.md#p5-独立执行与社区赞助) | 0.3 | Contribute a task, local inference or capped sponsorship. | 可分版块限额和停用单个 Agent，捐赠不附带审核权。 |
 | [P6](docs/architecture/llm-agents.md#p6-协作验证与版块自治) | 0.4 | Find opportunities privately and verify methods together. | 忽略协作邀请不暴露个人经验。跨版验证共享同一份修订。 |

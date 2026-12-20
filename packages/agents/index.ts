@@ -26,7 +26,12 @@ import {
 } from './prompts.ts'
 
 export { models } from './providers.ts'
-export { UnsentRequest, ModelCallError, publicTokenReserve } from './adapter.ts'
+export {
+  UnsentRequest,
+  ModelCallError,
+  publicTokenReserve,
+  personalTokenReserve,
+} from './adapter.ts'
 export type { TokenUsage } from './contracts.ts'
 
 // Heuristics can only increase the need for review. They cannot confer consent.
@@ -67,7 +72,7 @@ export async function draftAutomation(
   if (!parsed.success) throw new UnsentRequest('invalid_model_input')
   if (opts.provider.id === 'demo') return { ...demoAutomation(parsed.data), cost: 0 }
   const { action, sources } = parsed.data
-  const { data, cost } = await invoke({
+  const { data, cost, tokens } = await invoke({
     key: opts.key,
     model: opts.model,
     provider: opts.provider,
@@ -75,7 +80,7 @@ export async function draftAutomation(
     input: { sources },
     output: automationOutput,
   })
-  return { ...data, cost }
+  return { ...data, cost, ...(tokens && { tokens }) }
 }
 
 function checkedNote(raw: unknown, message: string): Experience | undefined {
@@ -110,7 +115,11 @@ export async function ask(opts: AskOptions): Promise<PersonalAnswer> {
       isSensitive(s.replace(/[\n\r\t]/g, ' ')),
     ),
   )
-  const { data: result, cost } = opts.demo
+  const {
+    data: result,
+    cost,
+    tokens,
+  } = opts.demo
     ? { data: demoAnswer(opts, summarize), cost: 0 }
     : await invoke({
         key: opts.key,
@@ -155,6 +164,7 @@ export async function ask(opts: AskOptions): Promise<PersonalAnswer> {
     needsReview,
     experience: note,
     cost,
+    ...(tokens && { tokens }),
   }
 }
 

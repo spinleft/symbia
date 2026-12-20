@@ -161,6 +161,84 @@ it('upgrades the token ledger without opting owners or existing experiences into
     expect(await db.rows('SELECT id FROM automation_' + table)).toEqual([])
 })
 
+it('upgrades 004 without opting anyone in or revaluing existing grants, rules and charges', async () => {
+  await migrate(db, migrations.slice(0, 4))
+  await db.exec(`
+    INSERT INTO users(id,name) VALUES ('member','Owner');
+    INSERT INTO auth_connections(id,owner_id,name,provider,encrypted,monthly_limit)
+      VALUES ('legacy','member','Saved','provider','opaque',1.00000001);
+    INSERT INTO automation_projects(id,owner,name) VALUES ('project','member','Private');
+    INSERT INTO automation_rules(id,owner,project_id,action,connection_id,grant_version,
+      model,monthly_limit,time_zone,expires_at)
+      VALUES ('rule','member','project','summary','legacy','old','example',0.12345678,'UTC',now());
+    INSERT INTO usage_ledger(id,payer,purpose,connection_id,automation_rule,amount,reserved)
+      VALUES ('private','member','automation','legacy','rule',0.00000001,0.01);
+    INSERT INTO usage_ledger(id,unit,purpose,token_amount,token_reserved,total_tokens)
+      VALUES ('public','tokens','answer',120,16384,120);
+  `)
+  const previous = await history()
+  const charges = await db.rows('SELECT * FROM usage_ledger ORDER BY id')
+  const grant = await db.one('SELECT * FROM auth_connections')
+  const rule = await db.one('SELECT * FROM automation_rules')
+  await migrate(db)
+  await migrate(db)
+  expect((await history()).slice(0, 4)).toEqual(previous)
+  expect(await db.rows('SELECT * FROM personal_token_settings')).toEqual([])
+  expect(await db.rows('SELECT * FROM usage_ledger ORDER BY id')).toEqual(charges)
+  expect(await db.one('SELECT * FROM auth_connections')).toEqual(grant)
+  expect(await db.one('SELECT * FROM automation_rules')).toEqual({ ...rule, unit: 'usd' })
+})
+
+it('constrains personal token limits, rule units and ledger ownership', async () => {
+  await migrate(db)
+  await db.exec(`
+    INSERT INTO users(id,name) VALUES ('member','Owner');
+    INSERT INTO personal_token_settings(owner,monthly_limit,enabled)
+      VALUES ('member',9007199254740991,true);
+    INSERT INTO automation_projects(id,owner,name) VALUES ('project','member','Private');
+    INSERT INTO automation_rules(id,owner,project_id,action,connection_id,grant_version,
+      model,unit,monthly_limit,time_zone,expires_at)
+      VALUES ('rule','member','project','summary','personal-deepseek','new','example',
+        'tokens',9007199254740991,'UTC',now());
+    INSERT INTO usage_ledger(id,unit,payer,purpose,connection_id,automation_rule,token_amount,token_reserved)
+      VALUES ('private','tokens','member','automation','personal-deepseek','rule',150,500);
+  `)
+  expect(await db.one('SELECT revision::int FROM personal_token_settings')).toEqual({ revision: 1 })
+  for (const value of [0, -1, '9007199254740992']) {
+    await expect(
+      db.rows('UPDATE personal_token_settings SET monthly_limit=$1', [value]),
+    ).rejects.toMatchObject({ code: '23514' })
+  }
+  for (const change of [
+    "unit='invalid'",
+    "connection_id='openrouter'",
+    'monthly_limit=0.5',
+    'monthly_limit=9007199254740992',
+  ]) {
+    await expect(db.rows(`UPDATE automation_rules SET ${change}`), change).rejects.toMatchObject({
+      code: '23514',
+    })
+  }
+  for (const change of [
+    "payer='official'",
+    "purpose='answer'",
+    "purpose='maintenance'",
+    "purpose='interactive'",
+    'automation_rule=NULL',
+    'connection_id=NULL',
+    "connection_id='openrouter'",
+    'amount=0',
+    'reserved=0',
+  ]) {
+    await expect(db.rows(`UPDATE usage_ledger SET ${change}`), change).rejects.toMatchObject({
+      code: '23514',
+    })
+  }
+  await db.rows("DELETE FROM users WHERE id='member'")
+  expect(await db.rows('SELECT * FROM personal_token_settings')).toEqual([])
+  expect(await db.rows('SELECT id FROM usage_ledger')).toEqual([{ id: 'private' }])
+})
+
 it('keeps public token budgets separate from dollars and validates optional provider counts', async () => {
   await migrate(db)
   await db.exec(`

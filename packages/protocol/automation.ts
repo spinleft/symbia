@@ -9,7 +9,9 @@ const rule = z.strictObject({
   action,
   connectionId: id,
   model: id,
-  monthlyLimit: z.number().min(0).max(10000),
+  // The server matches this to the actual grant. Older clients always mean USD.
+  unit: z.enum(['tokens', 'usd']).optional(),
+  monthlyLimit: z.number().min(0).max(Number.MAX_SAFE_INTEGER),
   timeZone: id,
   expiresAt,
 })
@@ -68,6 +70,7 @@ export type AutomationSource = {
 }
 export type RulePreview = {
   previewId: string
+  unit?: RuleInput['unit']
   reservation: number
   provider: string
   sources: AutomationSource[]
@@ -93,6 +96,7 @@ export type AutomationState = {
     error: string | null
     createdAt: string
     amount: number | null
+    unit?: RuleInput['unit']
     billing: string | null
     sourceIds: string[]
   }[]

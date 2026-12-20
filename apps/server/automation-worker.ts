@@ -74,7 +74,7 @@ async function claim(t: DB, connections: Auth['connections']) {
   await t.rows('SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE', [candidate.owner])
   const job = await t.one(
     `SELECT j.id,j.owner,j.rule_id,j.attempts,r.action,r.connection_id,r.model,
-    r.grant_version,r.monthly_limit FROM automation_jobs j
+    r.grant_version,r.monthly_limit,r.unit FROM automation_jobs j
     JOIN automation_rules r ON r.id=j.rule_id WHERE j.id=$1 AND j.status='queued' AND r.reason IS NULL
     FOR NO KEY UPDATE OF j SKIP LOCKED`,
     [candidate.id],
@@ -107,6 +107,7 @@ async function claim(t: DB, connections: Auth['connections']) {
       model: job.model,
       ruleId: job.rule_id,
       monthlyLimit: Number(job.monthly_limit),
+      unit: job.unit,
       jobId: job.id,
       action: job.action,
       sources,

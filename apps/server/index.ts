@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { openStore } from '../../packages/database/index.ts'
 import { buildApp } from './server.ts'
 import { publicInference } from './public-inference.ts'
+import { personalDeepSeek } from './personal-deepseek.ts'
 import { publicBudget } from './budget.ts'
 if (existsSync('.env')) process.loadEnvFile()
 const env = process.env
@@ -16,6 +17,7 @@ const origin = new URL(
 ).origin
 if (demo) mkdirSync('.data', { recursive: true })
 const inference = publicInference(env, demo)
+const personal = personalDeepSeek(env, demo)
 const limits = publicBudget(env)
 const automation = env.PERSONAL_AUTOMATION?.trim() || (demo ? 'wake' : 'off')
 if (automation !== 'off' && automation !== 'wake' && automation !== 'resident')
@@ -31,6 +33,7 @@ const { app } = await buildApp(db, {
   adminGithubId: env.ADMIN_GITHUB_ID || '',
   encryptionKey: demo ? '' : env.ENCRYPTION_KEY || '',
   ...inference,
+  personalDeepSeek: personal,
   ...limits,
   automation,
   modelProviders: !demo && env.MODEL_PROVIDERS_JSON ? JSON.parse(env.MODEL_PROVIDERS_JSON) : [],

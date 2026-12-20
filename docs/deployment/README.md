@@ -34,6 +34,8 @@ Use the hosting provider’s secret store, or export environment variables befor
 | `PUBLIC_ANSWER_BUDGET_TOKENS` | Integer sub-limit within the token allowance. Defaults to zero in production. |
 | `PUBLIC_BUDGET_USD` | Shared monthly USD allowance in USD mode. Defaults to 2. |
 | `PUBLIC_ANSWER_BUDGET_USD` | Monthly sub-limit for public answers, included in the total above. Defaults to zero in production. Existing answers remain readable. |
+| `PERSONAL_DEEPSEEK_GITHUB_ID`, `PERSONAL_DEEPSEEK_BASE_URL`, `PERSONAL_DEEPSEEK_MODEL`, `PERSONAL_DEEPSEEK_API_KEY` | One numeric GitHub owner, trusted HTTPS gateway base, model ID and server secret for a managed personal connection. Set all four explicitly. |
+| `PERSONAL_DEEPSEEK_BUDGET_TOKENS` | Personal UTC monthly ceiling. Omitted or zero disables the connection. Enabling it requires at least 36,864 tokens. |
 | `MODEL_PROVIDERS_JSON` | Optional array of operator-approved endpoints for personal connections. Defaults to `[]`. Personal API keys belong in the signed-in member's settings. |
 | `POSTGRES_PASSWORD` | Password for the database in the Compose example. Use an independent random value. |
 
@@ -67,11 +69,21 @@ The ledger replaces the reservation with `usage.total_tokens` or, when absent, t
 
 ### USD budgets and changing units
 
-For USD mode set `PUBLIC_BUDGET_UNIT=usd`, `PUBLIC_BUDGET_USD` and a positive `PUBLIC_ANSWER_BUDGET_USD` to allow public Q&A. Each public attempt reserves $0.01. A missing `usage.cost` keeps this reservation pending reconciliation even if tokens are known. Personal connections always use their own dollar limits.
+For USD mode set `PUBLIC_BUDGET_UNIT=usd`, `PUBLIC_BUDGET_USD` and a positive `PUBLIC_ANSWER_BUDGET_USD` to allow public Q&A. Each public attempt reserves $0.01. A missing `usage.cost` keeps this reservation pending reconciliation even if tokens are known. Personal limits are independent of the public budget unit.
 
 Restart all writers with the same unit and limits. Both modes use UTC calendar months based on the reservation time. Limits from the inactive unit are ignored. Switching units does not convert previous records. Switching back resumes the original unit's monthly totals. The demo uses local fixtures and zero usage. Omit its answer sub-limit for free deterministic answers or set it to zero to exercise the disabled state.
 
 ### Personal connections
+
+#### Managed personal DeepSeek
+
+Use the five `PERSONAL_DEEPSEEK_*` variables in [the environment example](../../.env.example). Verify the owner's **numeric** GitHub ID, then set the ceiling last and restart. An invalid positive configuration stops startup. The managed connection is unavailable in demo mode. No key needs to be pasted into the browser. A member's role grants no access to another member's connection.
+
+For example, with `PERSONAL_DEEPSEEK_BUDGET_TOKENS=250000`, the owner can reduce the limit, pause the connection or restore it in Settings. Each dispatch reserves 36,864 tokens. Actual reported usage replaces the reservation. Unknown usage holds it. Chat and personal jobs share that single monthly allowance. A rule also has a smaller or equal limit, such as 100,000 tokens. Pausing the connection pauses its rules. Resume them individually after re-enabling. A change of gateway, model or key requires fresh rules. Set `PERSONAL_AUTOMATION=wake` to enable P3 on a sleeping host.
+
+The service never falls back to a public credential. Explicitly setting the same gateway key in both configurations keeps Symbia ledgers separate but shares any upstream quota. Use distinct keys with provider-side limits for gateway-level separation. Keep both secrets out of Git, browser configuration and logs.
+
+#### Member-provided keys
 
 Existing personal OpenRouter grants still work. With `ENCRYPTION_KEY` configured, members can add separate keys with a monthly spending limit per connection. OpenRouter uses a $0.05 reservation per interactive request. To offer another service, set the following example JSON as one environment value, using your own approved endpoint, model and maximum charge.
 
@@ -91,7 +103,7 @@ Choose `PERSONAL_AUTOMATION` before starting the server. Compose and Render defa
 | `wake` | Local demo default. The server checks for due work on startup, visits and relevant writes. A sleeping instance waits for a later wake. |
 | `resident` | For an always-on Node service. Also checks once a minute while the process is running. No second service or cron job is needed. |
 
-Start with a synthetic project, an approved personal connection and a small per-rule USD limit. A member must preview the sources and recipient and confirm each rule in the browser. Weekly reviews use Monday at 09:00 in the selected time zone. The server coalesces missed weeks and handles up to ten jobs per pass. A process restart can delay work. The three-minute lease prevents stale delivery. Unknown charges retain the reservation and require reconciliation with the provider. Check usage in the owner's model history. Never use the public key to run private jobs.
+Start with a synthetic project, an approved personal connection and a small per-rule limit in the connection’s unit. A member must preview the sources and recipient and confirm each rule in the browser. Weekly reviews use Monday at 09:00 in the selected time zone. The server coalesces missed weeks and handles up to ten jobs per pass. A process restart can delay work. The three-minute lease prevents stale delivery. Unknown charges retain the reservation and require reconciliation with the provider. Check usage in the owner's model history. Only a personal connection can authorize a private job.
 
 For rollback, stop new dispatches and let active calls settle. Switching to `off` leaves stored rules in place. Pause unwanted rules before re-enabling dispatch. Check expired excerpts, queued jobs and billing against the provider before enabling a restored copy. Run isolated restores with automation off.
 
@@ -101,7 +113,7 @@ Record the running application revision and verify an isolated restore before up
 
 On startup the [migration runner](../../packages/database/migrations.ts) locks the database schema for migration, verifies the recorded version sequence, names and SQL checksums, and applies pending scripts in one transaction. Version 1 adopts supported unversioned installations, including authentication tables. Version 2 adds call metadata and authorization and claim revisions. Version 3 preserves historical USD reservations and adds a unit and separate token counters. Earlier USD amounts count only toward that month’s USD budget. Historical entries without execution data stay out of the recent calls view.
 
-`SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version` should list `1 baseline`, `2 execution`, `3 token_budget` and `4 automation` for this release. Version 4 adds private workflow tables, a cleanup trigger and a nullable ledger reference. It enrolls no existing member or note. If migration fails or the history differs, keep traffic paused. Check the schema, permissions and release against the recorded versions. Do not edit the recorded checksums. Follow the rollback procedure below if the previous release needs a compatible database.
+`SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version` should list `1 baseline`, `2 execution`, `3 token_budget`, `4 automation` and `5 personal_token_budget` for this release. Version 4 adds private workflow tables, a cleanup trigger and a nullable ledger reference. Version 5 adds personal budget settings, preserves existing USD rules and allows scoped token charges. Neither migration activates a rule. If migration fails or the history differs, keep traffic paused. Check the schema, permissions and release against the recorded versions. Do not edit the recorded checksums. Follow the rollback procedure below if the previous release needs a compatible database.
 
 Review public charges in Administration. Each reservation counts once. A discarded or failed output may have incurred a real charge. If a process stops during a call, the next eligible activity sweep flags runs older than three minutes as interrupted. Already settled charges remain settled. Unknown charges retain the reserved amount for reconciliation with the provider. There is no automatic refund or background reconciliation service.
 
@@ -161,6 +173,8 @@ Run the repository scripts from a trusted machine with compatible PostgreSQL cli
 
 自托管 DeepSeek 的公开解答和社区维护共用 `PUBLIC_LLM_BASE_URL`、`PUBLIC_LLM_MODEL` 和 `PUBLIC_LLM_API_KEY`。地址可填写 HTTPS 根地址或带 `/v1` 的地址。密钥通过实例环境变量提供，修改后重启服务。指定网关后不会自动切换至 OpenRouter。个人连接和演示模型独立。网关只报告 Token 数量时，设置 `PUBLIC_BUDGET_UNIT=tokens`、`PUBLIC_BUDGET_TOKENS=250000` 和 `PUBLIC_ANSWER_BUDGET_TOKENS=250000` 即可按实际用量结算。总额和问答子限额共享，每次预留 16,384 Token，确认实耗后释放差额。用量缺失时保留预留额。切换单位不会改写历史账目。
 
+如需为一个账户配备个人 DeepSeek，按[示例](../../.env.example)单独设置五项 `PERSONAL_DEEPSEEK_*` 变量。用 GitHub 数字 ID 指定本人，最后配置每月 Token 上限并重启。设置为 0 或留空表示关闭。本人可以在设置中下调限额或暂停使用。个人问答与 P3 共用个人总额，P3 还受每条规则的月度上限约束。每次预留 36,864 Token。公开与个人账目独立，若显式填入同一个网关密钥，网关侧的配额仍然共享。
+
 本机运行 `npm ci` 和 `npm run demo` 即可体验，演示身份切换只能用于本机。公开试用请使用独立 PostgreSQL、HTTPS 与 GitHub OAuth。配置表见上文。首次登录前先设置运营者的 GitHub 数字 ID，回调地址为站点根地址加 `/api/v1/auth/github/callback`。加密密钥必须稳定保存，并与数据库备份分开放置。
 
 可选择 Node.js、Docker Compose 或新加坡区 Render 网页服务搭配 Neon PostgreSQL。免费服务会休眠，休眠时公共任务暂停，持久数据应放在外部数据库。个人助手可使用成员自己的 OpenRouter 授权或由实例批准的兼容连接。先留空公共模型密钥，测试权限、自动贡献、撤回、跨版记录及备份恢复，再按预算开启公共推理。公开问答需要单独设置对应单位的子限额，计入公共月总额。正式实例每个账号每分钟最多发起 10 次新生成，复用已有答复不扣额度。
@@ -169,4 +183,4 @@ Run the repository scripts from a trusted machine with compatible PostgreSQL cli
 
 个人自动化在正式环境默认关闭。休眠站点可选 `PERSONAL_AUTOMATION=wake`，重新访问后分批补跑。常驻服务可选 `PERSONAL_AUTOMATION=resident`，运行期间每分钟检查一次。更改后重启服务。所有副本保持相同配置。成员仍需本人预演并确认规则。恢复演练请先设为 `off`，避免从备份重发任务。
 
-升级前暂停旧进程写入和付费调用。启动会依次验证并应用 `001 baseline`、`002 execution`、`003 token_budget` 和 `004 automation`，在 `schema_migrations` 中记录版本、脚本校验和与时间。发现历史不一致时应核对运行版本和目标库，保留原始迁移记录。恢复流量前核对旧授权、撤回状态和当月账目。即使模型结果未采用，服务商也可能已经计费。待核对的金额继续占用额度。
+升级前暂停旧进程写入和付费调用。启动会依次验证并应用 `001 baseline`、`002 execution`、`003 token_budget`、`004 automation` 和 `005 personal_token_budget`，在 `schema_migrations` 中记录版本、脚本校验和与时间。发现历史不一致时应核对运行版本和目标库，保留原始迁移记录。恢复流量前核对旧授权、撤回状态和当月账目。即使模型结果未采用，服务商也可能已经计费。待核对的金额继续占用额度。

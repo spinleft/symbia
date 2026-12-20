@@ -21,7 +21,8 @@ import {
 import { useStore, useResource, type Item, type Reply, type Task } from './store'
 import { ExperienceSettings } from './experiences'
 import { ConnectionSettings, modelChoices } from './connections'
-import { PersonalRuns, PublicRuns, formatUsage, type BudgetUnit, type ModelRun } from './model-runs'
+import { PersonalRuns, PublicRuns, type ModelRun } from './model-runs'
+import { formatUsage, type BudgetUnit } from './usage'
 import { StartAttemptButton } from './attempts'
 import {
   Auth,
@@ -37,8 +38,17 @@ import {
   Dialog,
 } from './components'
 
-function Connect() {
+function Connect({ settings = false }: { settings?: boolean }) {
   const { t, s, send } = useStore()
+  const managed = s.connections.find((c) => c.managed)
+  if (managed && !settings && !managed.ready)
+    return (
+      <Link className="text-link" to="/settings">
+        <Settings />
+        {t('个人模型已停用，前往设置启用', 'Personal model disabled. Enable it in settings')}
+      </Link>
+    )
+  if (managed && !s.modelProviders.length) return null
   if (!s.modelsEnabled)
     return (
       <p>{t('站点尚未启用个人模型授权。', 'Personal model authorization is not configured.')}</p>
@@ -61,7 +71,9 @@ function Connect() {
         </>
       ) : (
         <>
-          <p>{t('模型请求使用个人额度。', 'Inference uses your own credits.')}</p>
+          <p>
+            {t('OpenRouter 使用你在该平台的余额。', 'OpenRouter uses your OpenRouter balance.')}
+          </p>
           <a className="btn" href="/api/v1/auth/openrouter">
             {t('授权 OpenRouter', 'Connect OpenRouter')}
             <ExternalLink />
@@ -117,27 +129,51 @@ function Consent() {
 function usePersonalModel() {
   const { s, t } = useStore()
   const choices = modelChoices(s.connections)
-  const [selected, select] = useState('')
+  const [selected, select] = useState(choices[0]?.id)
   const current = selected ? choices.find((c) => c.id === selected) : choices[0]
-  const connection = s.connections.find((c) => c.id === current?.connectionId)
+  const connection = current?.connection
   const provider = s.modelProviders.find((p) => p.id === connection?.provider)
+  const destination = connection?.managed
+    ? connection.name + ' · ' + connection.host
+    : provider && provider.name + ' · ' + new URL(provider.endpoint).host
+  const exhausted =
+    connection?.managed && connection.monthlyLimit - connection.spent < connection.reservation
   return {
-    ready: !!current,
-    disclosure: provider && (
+    ready: !!current && !exhausted,
+    unavailable: !current,
+    disclosure: destination && (
       <small>
-        {t('使用个人额度，发送至', 'Personal credits · Sent to')} {provider.name} ·{' '}
-        {new URL(provider.endpoint).host}
+        {t('使用个人额度，发送至', 'Personal credits · Sent to')} {destination}
         {connection?.monthlyLimit != null && (
           <>
             {' '}
-            · {t('本月已用及预留', 'This month including reservations')} $
-            {Number(connection.spent.toFixed(8))} / ${connection.monthlyLimit}
+            · {t('本月已用及预留', 'This month including reservations')}{' '}
+            {formatUsage(connection.spent, connection.unit, t, connection.monthlyLimit)}
+          </>
+        )}
+        {connection?.managed && (
+          <>
+            {' '}
+            · {t('每次预留', 'Reserved per call')}{' '}
+            {formatUsage(connection.reservation, connection.unit, t)}
+            {exhausted && (
+              <span className="caution block" role="status">
+                {t(
+                  '本月个人额度不足以再次调用。',
+                  'Not enough personal budget for another call this month.',
+                )}
+              </span>
+            )}
           </>
         )}
       </small>
     ),
     pin: () => current && select(current.id),
-    fields: current && { connectionId: current.connectionId, model: current.model },
+    fields: current && {
+      connectionId: current.connection.id,
+      model: current.model,
+      ...(connection?.managed && { settingsVersion: connection.settingsVersion }),
+    },
     picker: (disabled: boolean) => (
       <select
         aria-label={t('选择模型', 'Model')}
@@ -493,7 +529,7 @@ export function Agent() {
             </form>
           )}
           {(!s.personalReady || s.demo) && <Connect />}
-          {!ready && s.personalReady && (
+          {model.unavailable && s.personalReady && (
             <p role="status">
               {t(
                 '原连接不可用，请开启新对话并选择连接。',
@@ -759,9 +795,9 @@ export function Preferences() {
           <ExperienceSettings />
           <section className="panel stack">
             <h2>{t('个人模型', 'Personal model')}</h2>
-            <Connect />
             <ConnectionSettings />
-            {!s.demo && (
+            <Connect settings />
+            {s.connections.some((c) => c.id === 'openrouter') && (
               <small>
                 {t(
                   '解除绑定会删除共栖保存的密钥，也请前往授权提供方撤销原密钥。',

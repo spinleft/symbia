@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
-import type { Translate } from '../../../packages/i18n/index.ts'
-import { usd } from './connections'
+import { billingLabel, count, formatUsage, type BudgetUnit } from './usage'
 import { useResource, useStore } from './store'
 
 const purposes = {
@@ -17,16 +16,6 @@ const states = {
   failed: ['失败', 'Failed'],
   discarded: ['结果未采用', 'Discarded'],
 } as const
-const billing = {
-  charged: ['已结算', 'Settled'],
-  uncertain: ['待核对', 'Unconfirmed'],
-  reserved: ['已预留', 'Reserved'],
-} as const
-const tokenUsage = {
-  charged: ['已用', 'Used'],
-  uncertain: ['待核对 · 已预留', 'Unconfirmed · Reserved'],
-  reserved: billing.reserved,
-} as const
 const failures = {
   interrupted: ['执行中断', 'Execution interrupted'],
   timeout: ['请求超时', 'Request timed out'],
@@ -41,20 +30,6 @@ const failures = {
   write: ['结果写入失败', 'Could not save result'],
 } as const
 
-export type BudgetUnit = 'tokens' | 'usd'
-const count = new Intl.NumberFormat('en-US').format
-
-export function formatUsage(
-  value: number,
-  unit: BudgetUnit | undefined,
-  t: Translate,
-  limit?: number,
-) {
-  if (unit !== 'tokens') return limit == null ? usd(value) : `${usd(value)} / ${usd(limit)}`
-  const quantity = limit == null ? count(value) : `${count(value)} / ${count(limit)}`
-  return quantity + ' ' + t('Token', (limit ?? value) === 1 ? 'token' : 'tokens')
-}
-
 export type ModelRun = {
   id: string
   purpose: keyof typeof purposes
@@ -62,7 +37,7 @@ export type ModelRun = {
   model: string
   connectionId: string | null
   runStatus: keyof typeof states
-  billing: keyof typeof billing
+  billing: 'charged' | 'uncertain' | 'reserved'
   unit?: BudgetUnit
   amount: number
   reserved: number
@@ -93,8 +68,8 @@ function RunList({ runs, personal = false }: { runs: ModelRun[]; personal?: bool
       <small>
         {personal
           ? t(
-              '仅显示最近 30 次调用，不含对话正文。待核对金额按预留额显示。',
-              'Up to 30 recent calls, without conversation text. Unconfirmed amounts show the reservation.',
+              '仅显示最近 30 次个人调用，不含对话正文。待核对的用量按预留额显示。',
+              'Up to 30 recent personal calls, without conversation text. Unconfirmed usage shows the reservation.',
             )
           : t(
               '仅显示最近 30 次调用，不含对话正文。不同单位的用量分开统计。',
@@ -109,7 +84,12 @@ function RunList({ runs, personal = false }: { runs: ModelRun[]; personal?: bool
               : undefined
           const status = states[r.runStatus]
           const reason = r.failureCode && failures[r.failureCode]
-          const usage = (r.unit === 'tokens' ? tokenUsage : billing)[r.billing]
+          const provider =
+            r.provider === 'openrouter'
+              ? 'OpenRouter'
+              : r.provider === 'deepseek' || r.provider === 'personal-deepseek'
+                ? 'DeepSeek'
+                : r.provider
           const settled = r.billing === 'charged'
           const breakdown = [
             r.promptTokens != null && t('输入', 'Input') + ' ' + count(r.promptTokens),
@@ -125,7 +105,8 @@ function RunList({ runs, personal = false }: { runs: ModelRun[]; personal?: bool
                 <strong>{t(purpose[0], purpose[1])}</strong>
                 <span className={'badge ' + badge}>{t(status[0], status[1])}</span>
                 <span className="push">
-                  {t(usage[0], usage[1])} {formatUsage(settled ? r.amount : r.reserved, r.unit, t)}
+                  {billingLabel(r.billing, r.unit, t)}{' '}
+                  {formatUsage(settled ? r.amount : r.reserved, r.unit, t)}
                 </span>
               </div>
               <span>
@@ -133,13 +114,8 @@ function RunList({ runs, personal = false }: { runs: ModelRun[]; personal?: bool
                   t('本地演示', 'Local demo')
                 ) : (
                   <>
-                    {connection && connection.id !== 'openrouter' && connection.name + ' · '}
-                    {r.provider === 'openrouter'
-                      ? 'OpenRouter'
-                      : r.provider === 'deepseek'
-                        ? 'DeepSeek'
-                        : r.provider}{' '}
-                    · {r.model}
+                    {connection && connection.name !== provider && connection.name + ' · '}
+                    {provider} · {r.model}
                   </>
                 )}
               </span>

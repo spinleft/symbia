@@ -98,7 +98,13 @@ An instance cannot distinguish a genuine manual approval from a client falsely c
 | `billing`, `reserved`, `amount` | `reserved`, `charged` or `uncertain`, the original reservation and current counted amount in the row’s unit. A known zero is valid. Unknown usage retains the reservation. |
 | `createdAt`, `finishedAt`, `durationMs` | Reservation and finish timestamps, elapsed milliseconds when measured. Unfinished calls and interrupted processes may lack timings. |
 
-For public calls, `GET /admin` adds `unit` (`tokens` or `usd`) on each run and nullable `promptTokens`, `completionTokens` and `totalTokens`. The aggregate fields `budget`, `spent`, `answerBudget`, `answerSpent` and `reservation` use `budgetUnit`, the current public policy. The answer subtotal is already included in the total. For example, an answer using 1,465 tokens counts as 1,465 in both fields. Changing the active unit leaves historical rows in their original units. Personal `GET /model-runs` remains USD-only with no new fields.
+For public calls, `GET /admin` adds `unit` (`tokens` or `usd`) on each run and nullable `promptTokens`, `completionTokens` and `totalTokens`. The aggregate fields `budget`, `spent`, `answerBudget`, `answerSpent` and `reservation` use `budgetUnit`, the current public policy. The answer subtotal is already included in the total. For example, an answer using 1,465 tokens counts as 1,465 in both fields. Changing the active unit leaves historical rows in their original units. Personal `GET /model-runs` preserves the original USD shape (unit omitted). Managed token rows include `unit: "tokens"` and the three nullable token counts. Interpret `amount` and `reserved` in the row’s own unit.
+
+Only the bound GitHub account sees the managed `personal-deepseek` entry in `GET /state` → `connections`. It includes `managed`, `host`, `models`, `ready`, `unit`, `reservation`, `spent`, `monthlyLimit`, `maxMonthlyLimit` and an opaque `settingsVersion`. In a browser session:
+
+- Send `connectionId`, `model` and that `settingsVersion` with `POST /ask` for this connection. No automatic fallback occurs.
+- Send the same version with `enabled` and an integer `monthlyLimit` between `reservation` and `maxMonthlyLimit` to `POST /connections/personal-deepseek/budget`. On 409 reload the settings and review any changes before resubmitting. Disabling pauses associated rules. Re-enabling preserves usage and leaves the rules paused.
+- A personal automation job counts once toward the connection and against its rule sub-limit. All caps use UTC months.
 
 Use the account's monthly usage totals to check remaining budget. The 30-row display omits earlier calls, pre-upgrade billing rows and cache hits.
 
@@ -111,7 +117,7 @@ All routes below require the owner's browser session, including reads. Existing 
 | `GET /automations` | Returns `enabled`, worker mode, projects and their sources, rules and monthly spend, jobs with attempts and billing, and drafts with original and current text. |
 | `POST /projects` | Send `name` up to 80 characters. Use the returned `id` to select a project. |
 | `POST /projects/{id}/sources` | Attach an owned experience with `kind: "experience"` and `experienceId`. For a selected `chat` or `step` send `kind`, `title`, `body`, `expiresAt` and `confirmed: true`. Maximum four sources. Active rules can receive additions and edits. |
-| `POST /rules/preview` | Send `projectId`, `action` (`summary`, `merge`, `post` or `weekly`), `connectionId`, `model`, `monthlyLimit` in USD, IANA `timeZone` and `expiresAt`. Merge requires at least two sources. Returns `previewId`, provider, exact source projection, reservation and next weekly run. No inference. |
+| `POST /rules/preview` | Send `projectId`, `action` (`summary`, `merge`, `post` or `weekly`), `connectionId`, `model`, `monthlyLimit` in the connection’s unit, `unit` (`tokens` required for managed DeepSeek, otherwise defaults to `usd`), IANA `timeZone` and `expiresAt`. Merge requires at least two sources. Returns `previewId`, provider, exact source projection, unit, reservation and next weekly run. No inference. |
 | `POST /rules` | Send the same fields plus `previewId` and `confirmed: true` within 15 minutes. A changed preview returns a conflict. Replaying the same confirmation returns the existing rule ID. |
 | `POST /rules/{id}/pause` | Set `paused` to true to cancel outstanding work or false to resume future triggers on the same grant. |
 | `POST /automation-jobs/{id}/retry` | Send `{}` after a recoverable failure or after resuming a blocked rule. Up to three attempts. Unconfirmed charges prevent retry. |

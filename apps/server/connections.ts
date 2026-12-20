@@ -8,6 +8,8 @@ import type { DB } from '../../packages/database/index.ts'
 import { check } from '../../packages/domain/index.ts'
 import type { connectionSchema } from '../../packages/protocol/index.ts'
 import { personalUsage } from './budget.ts'
+import { personalTokenReserve } from '../../packages/agents/index.ts'
+import { managedDeepSeek, personalDeepSeekId, type PersonalDeepSeek } from './personal-deepseek.ts'
 
 // Keep the original AAD for existing authorizations. Additional keys are bound
 // to the exact account, connection and provider configuration at grant time.
@@ -42,6 +44,14 @@ export interface Connection {
   provider: ModelProvider
   monthlyLimit: number | null
   revision: string
+  credentialVersion?: string
+  settingsVersion?: string
+}
+
+export function connectionBudget(grant: Connection) {
+  return grant.provider.personalTokens
+    ? { unit: 'tokens' as const, reservation: personalTokenReserve }
+    : { unit: 'usd' as const, reservation: grant.provider.maxCost }
 }
 
 type Row = {
@@ -56,7 +66,14 @@ const oldFields =
 const newFields =
   'SELECT id,name,provider,encrypted,monthly_limit FROM auth_connections WHERE owner_id=$1'
 
-export function modelConnections(db: DB, master: Buffer, demo: boolean, extra?: ModelProvider[]) {
+export function modelConnections(
+  db: DB,
+  master: Buffer,
+  demo: boolean,
+  extra?: ModelProvider[],
+  personal?: PersonalDeepSeek,
+) {
+  const managed = managedDeepSeek(db, demo ? undefined : personal)
   const providers = allowedProviders(extra ?? [])
   const enabled = !demo && master.length === 32
   const defaults = demo ? 'demo' : openRouter.id
@@ -87,6 +104,7 @@ export function modelConnections(db: DB, master: Buffer, demo: boolean, extra?: 
       return id === 'demo'
         ? { id, provider: demoProvider, key: null, monthlyLimit: null, revision: 'demo' }
         : null
+    if (id === personalDeepSeekId) return managed.load(t, owner, lock)
     const old = id === openRouter.id
     const row = await t.one<Row>(
       (old ? oldFields : newFields + ' AND id=$2') + (lock ? ' FOR UPDATE' : ''),
@@ -113,7 +131,7 @@ export function modelConnections(db: DB, master: Buffer, demo: boolean, extra?: 
       `SELECT * FROM (${oldFields} UNION ALL ${newFields}) c ORDER BY (id='openrouter') DESC,name,id`,
       [owner],
     )
-    return rows.map((row) => {
+    const saved = rows.map((row) => {
       const grant = read(owner, row)
       return {
         id: row.id,
@@ -125,6 +143,7 @@ export function modelConnections(db: DB, master: Buffer, demo: boolean, extra?: 
         spent: usage.get(row.id) ?? 0,
       }
     })
+    return [...saved, ...(await managed.list(owner))]
   }
 
   async function add(owner: string, input: typeof connectionSchema._output) {
@@ -155,5 +174,6 @@ export function modelConnections(db: DB, master: Buffer, demo: boolean, extra?: 
     load,
     list,
     add,
+    updatePersonal: managed.update,
   }
 }

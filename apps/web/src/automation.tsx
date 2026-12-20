@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import type { AutomationState } from '../../../packages/protocol/automation.ts'
 import { Dialog, Empty, Loading, Tabs, Title } from './components'
-import { usd } from './connections'
+import { billingLabel, formatUsage } from './usage'
 import { PersonalRuns } from './model-runs'
 import { useResource, useStore } from './store'
 import {
@@ -49,7 +49,7 @@ function Failure({ code }: { code: string | null }) {
     provider: t('模型服务不可用。', 'Model provider unavailable.'),
     unsent: t('请求未发出。', 'Request was not sent.'),
     interrupted: t('执行中断。', 'Execution interrupted.'),
-    uncertain: t('用量待核对，暂不重试。', 'Charges are unconfirmed. Retries are on hold.'),
+    uncertain: t('用量待核对，暂不重试。', 'Usage is unconfirmed. Retries are on hold.'),
     permission: t('请检查规则授权。', 'Check rule permissions.'),
     invalid_output: t('生成结果未通过校验。', 'Generated content failed validation.'),
   }
@@ -79,12 +79,7 @@ function Run({
     blocked: t('等待恢复', 'Blocked'),
     uncertain: t('待核对', 'Unconfirmed'),
   }
-  const billing =
-    job.billing === 'charged'
-      ? t('已结算', 'Settled')
-      : job.billing === 'uncertain'
-        ? t('待核对', 'Unconfirmed')
-        : t('预留', 'Reserved')
+  const unit = job.unit ?? rule.unit
   const retry =
     writable &&
     ['failed', 'blocked'].includes(job.status) &&
@@ -123,7 +118,7 @@ function Run({
         </small>
         {job.amount != null && (
           <small>
-            {billing} · {usd(job.amount)}
+            {billingLabel(job.billing, unit, t)} · {formatUsage(job.amount, unit, t)}
           </small>
         )}
         {retry &&
@@ -161,6 +156,7 @@ function RuleRow({
   const { action, stamp } = useAutomationLabels()
   const [busy, setBusy] = useState(false)
   const connection = s.connections.find((c) => c.id === rule.connectionId)
+  const disabled = rule.unit === 'tokens' && !connection?.ready
   const expired = Date.parse(rule.expiresAt) <= Date.now()
   return (
     <div className="stack-sm">
@@ -176,7 +172,7 @@ function RuleRow({
         {!expired && (writable || !rule.paused) && (
           <button
             className="chip push"
-            disabled={busy}
+            disabled={busy || (rule.paused && disabled)}
             onClick={async () => {
               setBusy(true)
               await send('/rules/' + rule.id + '/pause', { paused: !rule.paused })
@@ -208,8 +204,8 @@ function RuleRow({
         {connection?.name} · {rule.model}
       </small>
       <small>
-        {t('本月已用及预留', 'This month with reservations')} (UTC) · {usd(rule.spent)} /{' '}
-        {usd(rule.monthlyLimit)}
+        {t('本月已用及预留', 'This month with reservations')} (UTC) ·{' '}
+        {formatUsage(rule.spent, rule.unit, t, rule.monthlyLimit)}
       </small>
       {rule.nextRunAt && !expired && !rule.paused && (
         <small>
@@ -225,7 +221,15 @@ function RuleRow({
       <small>
         {t('到期', 'Expires')} · {stamp(Date.parse(rule.expiresAt))}
       </small>
-      <Failure code={rule.reason} />
+      {!expired && disabled ? (
+        <Link className="text-link" to="/settings">
+          {t('前往设置检查个人模型', 'Check your personal model in settings')}
+        </Link>
+      ) : rule.reason === 'connection' && rule.unit === 'tokens' && !expired ? (
+        <small>{t('请手动恢复规则。', 'Resume the rule manually.')}</small>
+      ) : (
+        <Failure code={rule.reason} />
+      )}
     </div>
   )
 }
