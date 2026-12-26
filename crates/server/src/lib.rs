@@ -222,23 +222,17 @@ pub async fn start(worker: bool) -> anyhow::Result<()> {
         bail!("Demo requires a local writable test instance")
     }
     // Fail before opening the database if a configured signing key cannot be used.
-    let release = if worker || readonly {
-        None
-    } else {
-        let key = env::var_os("SYMBIA_RELEASE_KEY_FILE")
-            .filter(|s| !s.is_empty())
-            .map(std::fs::read)
-            .transpose()
-            .context("Cannot read SYMBIA_RELEASE_KEY_FILE")?;
-        if key.is_none() && symbia_mcp::clients::origin(&origin).is_none() {
-            None
-        } else {
-            Some(Arc::new(symbia_mcp::release::Catalog::build(
-                &origin,
-                key.as_deref(),
-            )?))
-        }
-    };
+    let serve_releases = !worker && !readonly;
+    let mut release = None;
+    if serve_releases
+        && let Some(path) = env::var_os("SYMBIA_RELEASE_KEY_FILE").filter(|s| !s.is_empty())
+    {
+        let key = std::fs::read(path).context("Cannot read SYMBIA_RELEASE_KEY_FILE")?;
+        release = Some(Arc::new(symbia_mcp::release::Catalog::build(
+            &origin,
+            Some(&key),
+        )?));
+    }
     let db = env::var(if demo {
         "SYMBIA_DEMO_DATABASE_URL"
     } else {
@@ -273,6 +267,9 @@ pub async fn start(worker: bool) -> anyhow::Result<()> {
         .await
         .context("PostgreSQL connection failed")?;
     let auth = Auth::new(pool.clone(), &origin, demo)?;
+    if serve_releases && release.is_none() && symbia_mcp::clients::origin(&origin).is_some() {
+        release = Some(Arc::new(auth.agent_release()?));
+    }
     if readonly {
         symbia_postgres::verify(&pool).await?;
     } else {

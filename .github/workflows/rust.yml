@@ -138,6 +138,7 @@ jobs:
             --label "org.opensymbia.agent-updates=$(sha256sum compose.agent-updates.yaml | cut -d' ' -f1)" \
             --label "org.opensymbia.compose=$(sha256sum compose.yaml deploy/production.yaml | sha256sum | cut -d' ' -f1)" .
           export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          export ENCRYPTION_KEY="$(openssl rand -base64 32)"
           export SITE_URL=http://127.0.0.1:3000
           stack() { docker compose -f compose.yaml -f deploy/production.yaml --project-name "symbia-ci-${GITHUB_RUN_ID}" --env-file .env.example "$@"; }
           stack config --quiet
@@ -157,6 +158,15 @@ jobs:
             command -v symbia-mcp
             test -s /opt/symbia/codec/lib/libvips-cpp.so.8.18.8'
           stack exec -T web symbia-worker --once
+          # Pin the first boot's public key, then replace the entire web container.
+          key=$(curl -fsS "$SITE_URL/connect/manifest.json" | jq -er '.signingKey')
+          curl -fsS "$SITE_URL/connect/manifest.sig" -o first.sig
+          first_web=$(stack ps -q web)
+          stack up --no-build --no-deps --pull never --force-recreate -d --wait --wait-timeout 120 web
+          test "$first_web" != "$(stack ps -q web)"
+          curl -fsS "$SITE_URL/connect/manifest.sig" -o second.sig
+          cmp first.sig second.sig
+          stack exec -T web symbia-mcp --sync-client "$SITE_URL" codex /tmp/test-kit --trust-key "$key"
           curl -fsS http://127.0.0.1:3000/new | grep -q data-workspace
           curl -fsS http://127.0.0.1:3000/connect | grep -q 'symbia-mcp --prepare-plugin'
           tag=$(stack exec -T web cat target/gpui-web/current.txt)

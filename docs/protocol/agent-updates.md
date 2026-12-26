@@ -53,12 +53,22 @@ symbia-mcp --sync-skills DIR SKILL_ROOT
 
 ## 站点管理员
 
-未设置签名密钥时，站点仍提供网页、版本清单、校验值与手动下载。自动更新要求签名。开发测试用的密钥不能用于生产。
+### 自动签名
 
-1. 在可信的管理环境中运行 `symbia-mcp --generate-release-key /secure/symbia-release.pk8`。命令创建新文件并输出公钥，拒绝覆盖。将私钥放在仓库和下载目录以外，限制文件访问，保存离线备份。通过独立的可信渠道发布公钥。
-2. 原生部署将 `SYMBIA_RELEASE_KEY_FILE` 设为私钥完整路径。Docker Compose 使用 `SYMBIA_RELEASE_KEY_PATH` 指向宿主机文件，启动时加用 `docker compose -f compose.yaml -f compose.agent-updates.yaml up -d --build`。使用 deploy/update.sh 的站点需同步新的部署脚本和覆盖文件，在 /etc/symbia/instance.env 中启用 SYMBIA_RELEASE_KEY_PATH。未启用时请保留该行注释。只有 web 服务需要读取该文件。确认容器的 symbia 用户可以读取挂载的密钥，勿授予不相关用户权限。
-3. 每次发布接入组件，递增 `crates/mcp/Cargo.toml` 的版本并同步源插件 `plugins/symbia/.codex-plugin/plugin.json`。所有接入包和技能共用该版本，按文件散列识别实际变更。维护 `release.rs` 内的发行说明和最低更新器版本，更新锁文件，重新构建和部署。相同版本不得对应不同字节的包。多副本站点应使用相同的正式站点地址、版本、密钥和构建产物。
-4. 服务启动时以固定站点地址生成归档，用 Ed25519 对 `/connect/manifest.json` 的完整原始字节签名，签名按十六进制从 `/connect/manifest.sig` 返回。不要让代理改写 JSON。配置无效的密钥会阻止服务启动。首次安装与换钥都需用户独立核实，原有安装不会自动采纳新公钥。
-5. 如需轮换密钥，先向用户提供独立可信的换钥通知，保留旧包备份。确认新公钥后在新目录重新初始化，并按原宿主的方式更新插件来源。站点签名和原生 Git 市场是独立的分发渠道，市场需要另行生成和发布。
+使用[腾讯云部署脚本](../deployment/tencent.md#41-agent-发布签名)的站点在 Web 镜像更新后自动启用签名。其他部署可直接复用已有的 `ENCRYPTION_KEY`。服务以持久化的 32 字节随机主密钥为输入，使用 HKDF-SHA256、固定用途标识 `symbia/agent-release/ed25519/v1` 和规范化的 `SITE_URL` 来源派生 Ed25519 签名密钥。容器内无需保存额外私钥文件。所有副本应使用相同的主密钥、对外地址和接入包构建产物。
+
+单独加密备份主密钥。主密钥泄露会同时影响连接凭据和自动签名。更换主密钥、站点来源或切换签名方式时，应提前核对新公钥并按下方换钥流程操作。没有主密钥也没有独立签名文件时，网站仍允许手动下载，`signingKey` 为 `null`，`/connect/manifest.sig` 返回 404。演示环境不会从主密钥派生签名密钥。
+
+### 可选的独立签名文件
+
+1. 已有签名私钥的站点继续挂载原文件。需要新建独立密钥时，在可信的管理环境中运行 `symbia-mcp --generate-release-key /secure/symbia-release.pk8`。命令创建新文件并输出公钥，拒绝覆盖。私钥应放在仓库和下载目录以外，限制访问并离线备份。
+2. 原生部署将 `SYMBIA_RELEASE_KEY_FILE` 设为私钥完整路径。Docker Compose 将 `SYMBIA_RELEASE_KEY_PATH` 设为宿主机文件路径，启动时使用 `docker compose -f compose.yaml -f compose.agent-updates.yaml up -d --build`。使用支持该覆盖文件的 `deploy/update.sh` 时可在 `/etc/symbia/instance.env` 设置路径。确保 Web 容器的 symbia 用户可以读取文件。
+3. 显式文件优先。文件不可读或格式无效时服务会停止启动，避免意外切换到另一把密钥。
+
+### 发布与换钥
+
+1. 服务启动时生成归档，用 Ed25519 对 `/connect/manifest.json` 的完整原始字节签名，签名按十六进制从 `/connect/manifest.sig` 返回。不要让代理改写 JSON。首次安装时用户应从独立可信渠道核实公钥。
+2. 每次更改接入包内容时，递增 `crates/mcp/Cargo.toml` 的版本，同步源插件 `plugins/symbia/.codex-plugin/plugin.json` 和锁文件。维护 `release.rs` 内的发行说明和最低更新器版本，重新构建和部署。所有接入包和技能共用该版本，相同版本不得对应不同字节的包。
+3. 换钥前向用户提供独立可信的换钥通知，保留旧包备份。原有安装不会自动采纳新公钥。确认新公钥后在新目录重新初始化，并按原宿主的方式更新插件来源。站点签名和原生 Git 市场是独立的分发渠道，市场需要另行生成和发布。
 
 完成后测试原站点的 `/connect`、签名核对、升级与本地恢复。此流程不会向外部市场推送内容。

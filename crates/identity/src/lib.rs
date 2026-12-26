@@ -186,6 +186,18 @@ impl Auth {
         (self.secure || matches!(site.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
             .then(|| format!("{}/mcp", self.origin))
     }
+
+    /// Use only the configured site origin. The caller receives public artifacts,
+    /// never the instance secret or a general-purpose signing capability.
+    pub fn agent_release(&self) -> Result<symbia_mcp::release::Catalog> {
+        use symbia_mcp::release::Catalog;
+        match &self.config.master {
+            Some(master) => Catalog::for_instance(&self.origin, master),
+            None => Catalog::build(&self.origin, None),
+        }
+        .map_err(|_| Problem::new(500, "Cannot build Agent release"))
+    }
+
     fn accepts(&self, id: &str) -> bool {
         if self.demo {
             matches!(id, "alice" | "bob" | "carol")

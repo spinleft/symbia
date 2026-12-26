@@ -2,7 +2,7 @@
 
 本手册面向一台新服务器。使用新的数据库和密钥，先在回环端口验收，再通过反向代理开放站点。仓库不包含线上站点的发布任务。开发机和本机 OAuth 验收见 [Rust 运行与验收](rust.md)。
 
-站点可选启用[签名的 Agent 更新](../protocol/agent-updates.md)，使用独立密钥和 `compose.agent-updates.yaml`。默认部署仍可手动下载接入包。
+设置稳定的 `ENCRYPTION_KEY` 和 `SITE_URL` 后，Web 服务自动为 [Agent 更新清单](../protocol/agent-updates.md)签名。已有独立签名私钥的站点可继续用 `compose.agent-updates.yaml` 挂载原文件。
 
 ## 1. Fresh installation
 

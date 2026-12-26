@@ -8,6 +8,80 @@ async fn reserve() -> TcpListener {
     TcpListener::bind("127.0.0.1:0").await.unwrap()
 }
 
+const TEST_MASTER: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+
+#[tokio::test]
+async fn invalid_explicit_release_key_never_falls_back_to_the_instance_key() {
+    for (file, message) in [
+        ("Cargo.toml", "Invalid Ed25519 release key"),
+        (
+            "nonexistent-release-key.pk8",
+            "Cannot read SYMBIA_RELEASE_KEY_FILE",
+        ),
+    ] {
+        let output = support::process(3000)
+            .env("SYMBIA_ENV", "production")
+            .env("ENCRYPTION_KEY", TEST_MASTER)
+            .env(
+                "SYMBIA_RELEASE_KEY_FILE",
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file),
+            )
+            .output()
+            .await
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
+async fn signed_agent_release_survives_web_replacement() {
+    support::with_database(|url| async move {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let site = "https://community.example";
+        let mut pinned = None;
+        for configured in ["https://COMMUNITY.example:443/", site] {
+            let socket = reserve().await;
+            let port = socket.local_addr().unwrap().port();
+            let mut cmd = support::process(port);
+            cmd.arg("--loopback")
+                .env("SYMBIA_ENV", "production")
+                .env("SITE_URL", configured)
+                .env("DATABASE_URL", url.as_str())
+                .env("ENCRYPTION_KEY", TEST_MASTER);
+            drop(socket);
+            let mut server = support::launch(&mut cmd, port).await;
+            let base = format!("http://127.0.0.1:{port}/connect");
+            let fetch = |path: &str| client.get(format!("{base}/{path}")).send();
+            let profiles: serde_json::Value =
+                fetch("profiles").await.unwrap().json().await.unwrap();
+            let key = profiles["release"]["signingKey"].as_str().unwrap();
+            let trusted = pinned.get_or_insert_with(|| key.to_owned());
+            assert_eq!(trusted, key);
+            let manifest = fetch("manifest.json")
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            let signature = fetch("manifest.sig")
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            symbia_mcp::release::verify(&manifest, &signature, trusted, site).unwrap();
+            server.kill().await.unwrap();
+        }
+    })
+    .await;
+}
+
 async fn start(db: &Url, socket: TcpListener, demo: bool) -> (Child, Api) {
     let port = socket.local_addr().unwrap().port();
     let mut cmd = if demo {

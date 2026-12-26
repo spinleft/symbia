@@ -94,6 +94,21 @@ systemctl list-timers symbia-update.timer
 
 之后每次 main 发布成功，服务器约每 5 分钟检查 stable。未变更不重启。普通更新先备份，再仅替换 web，单机切换会短暂中断。数据库不自动升级。下次发布后对照 Actions 中 stable 的摘要与 current 文件验证真正上线。CI 成功仅表示镜像发布成功。
 
+## 4.1 Agent 发布签名
+
+`deploy/install.sh` 已在初装时将随机的 `ENCRYPTION_KEY` 保存到 `/etc/symbia/instance.env`。使用这份配置的现有站点，更新到支持自动签名的 Web 镜像后直接生效。无需重跑安装脚本、添加挂载或迁移数据库。若已挂载独立签名文件，服务会优先使用它。
+
+自动模式下，保留原主密钥和对外站点地址即可在重建容器、迁移主机或启动其他副本时恢复同一把签名密钥。请单独加密备份环境文件。更换主密钥或站点来源（协议、域名、有效端口）会改变公钥，需按[换钥流程](../protocol/agent-updates.md#站点管理员)通知用户重新核验。不要重新生成主密钥来修复签名问题，这也会影响已加密的连接凭据。
+
+更新后可在服务器查看清单中的 `signingKey` 并检查签名端点。通过独立可信渠道发布核实过的公钥，方便客户端首次固定信任。
+
+```bash
+curl -fsS http://127.0.0.1:3000/connect/manifest.json | grep '"signingKey"'
+curl -fsS https://opensymbia.com/connect/manifest.sig
+```
+
+若 `signingKey` 为 `null` 且签名返回 404，先确认新镜像已生效，再检查 Web 是否收到原有的非空主密钥。不要把密钥值写入日志。若本机有签名但外网仍返回 404，检查代理、缓存和多副本配置。
+
 ## 5. 日常管理与恢复
 
 在 root 会话定义快捷命令。若首次安装未完成，使用 pending 代替 current。禁止执行 down -v 或清理生产卷。
@@ -101,9 +116,13 @@ systemctl list-timers symbia-update.timer
 ```bash
 cd /opt/symbia
 stack() {
+  local overlays=()
+  if grep -Eq '^[[:space:]]*SYMBIA_RELEASE_KEY_PATH[[:space:]]*=' /etc/symbia/instance.env; then
+    overlays=(-f compose.agent-updates.yaml)
+  fi
   SYMBIA_IMAGE="$(cat /var/lib/symbia/current 2>/dev/null || cat /var/lib/symbia/pending)" \
     docker compose -p opensymbia --env-file /etc/symbia/instance.env \
-    -f compose.yaml -f deploy/production.yaml "$@"
+    -f compose.yaml -f deploy/production.yaml "${overlays[@]}" "$@"
 }
 stack ps
 stack logs --tail 80 web

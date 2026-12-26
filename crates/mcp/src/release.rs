@@ -2,7 +2,10 @@
 //! data supplied by a request. The server retains only the public artifacts.
 use crate::{VERSIONS, clients};
 use anyhow::{Context, Result, ensure};
-use ring::signature::{self, Ed25519KeyPair, KeyPair};
+use ring::{
+    hkdf::{HKDF_SHA256, Salt},
+    signature::{self, Ed25519KeyPair, KeyPair},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -98,14 +101,32 @@ fn package(
 
 impl Catalog {
     pub fn build(origin: &str, pkcs8: Option<&[u8]>) -> Result<Self> {
-        ensure!(
-            clients::origin(origin).as_deref() == Some(origin),
-            "Invalid release origin"
-        );
         let key = pkcs8
             .map(Ed25519KeyPair::from_pkcs8)
             .transpose()
             .map_err(|_| anyhow::anyhow!("Invalid Ed25519 release key (expected PKCS#8 v2)"))?;
+        Self::assemble(origin, key)
+    }
+
+    /// The deployment already persists the random instance secret outside the
+    /// container. Keep the derivation stable across releases and replicas.
+    pub fn for_instance(origin: &str, master: &[u8; 32]) -> Result<Self> {
+        let salt = Salt::new(HKDF_SHA256, b"symbia/agent-release/ed25519/v1");
+        let mut seed = [0; 32];
+        salt.extract(master)
+            .expand(&[origin.as_bytes()], HKDF_SHA256)
+            .and_then(|okm| okm.fill(&mut seed))
+            .map_err(|_| anyhow::anyhow!("Cannot derive release key"))?;
+        let key = Ed25519KeyPair::from_seed_unchecked(&seed)
+            .map_err(|_| anyhow::anyhow!("Invalid derived release key"))?;
+        Self::assemble(origin, Some(key))
+    }
+
+    fn assemble(origin: &str, key: Option<Ed25519KeyPair>) -> Result<Self> {
+        ensure!(
+            clients::origin(origin).as_deref() == Some(origin),
+            "Invalid release origin"
+        );
         let signing_key = key.as_ref().map(|key| hex::encode(key.public_key()));
         let mut manifest = Manifest {
             schema: 1,
@@ -180,6 +201,23 @@ pub fn verify(bytes: &[u8], sig: &str, trusted: &str, site: &str) -> Result<Mani
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_signing_identity_is_stable_and_site_specific() {
+        let site = "https://community.example";
+        // Independently calculated with Node's HKDF and Ed25519. Changing this
+        // value would break every existing client pin for this instance.
+        let public = "9705ddc03468574a48d888d65f53ce16d8ab8003df4a262a3c71537184da421a";
+        let catalog = Catalog::for_instance(site, &[7; 32]).unwrap();
+        let signature = catalog.signature.as_deref().unwrap();
+        verify(&catalog.manifest, signature, public, site).unwrap();
+        for (other, master) in [(site, [8; 32]), ("https://other.example", [7; 32])] {
+            let different = Catalog::for_instance(other, &master).unwrap();
+            assert_ne!(different.profiles["release"]["signingKey"], public);
+        }
+        assert!(Catalog::for_instance("https://community.example/", &[7; 32]).is_err());
+    }
+
     #[test]
     fn signed_packages_are_reproducible_and_site_bound() {
         let site = "https://community.example";
