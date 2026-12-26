@@ -5,7 +5,6 @@
 - [快速上手](Getting-Started.md)
 - [知识与证据](Knowledge.md)
 - [个人 Agent](Personal-Agent.md)
-- [志愿任务](Volunteering.md)
 - [治理与隐私](Governance.md)
 
 **接入与开发**

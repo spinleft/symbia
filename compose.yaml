@@ -1,58 +1,76 @@
+name: symbia-rust
 services:
   db:
     image: postgres:17-bookworm
-    environment:
-      POSTGRES_DB: symbia
-      POSTGRES_USER: symbia
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a hex password in .env}
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "symbia", "-d", "symbia"]
-      interval: 5s
-      timeout: 4s
-      retries: 12
     restart: unless-stopped
+    environment:
+      POSTGRES_USER: symbia
+      POSTGRES_DB: symbia
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a random URL-safe POSTGRES_PASSWORD}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U symbia -d symbia"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
   web:
     build: .
-    ports:
-      - "127.0.0.1:${PORT:-3000}:3000"
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:3000/healthz"]
+      start_period: 15s
+      interval: 15s
+      timeout: 5s
+      retries: 4
     depends_on:
       db:
         condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
     environment:
-      PORT: "3000"
-      SITE_URL: ${SITE_URL:-http://localhost:3000}
-      DATABASE_URL: postgresql://symbia:${POSTGRES_PASSWORD:?Set a hex password in .env}@db:5432/symbia
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Generate a 32-byte base64 key in .env}
-      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
-      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
-      ADMIN_GITHUB_ID: ${ADMIN_GITHUB_ID:-}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      PERSONAL_DEEPSEEK_GITHUB_ID: ${PERSONAL_DEEPSEEK_GITHUB_ID:-}
-      PERSONAL_DEEPSEEK_BASE_URL: ${PERSONAL_DEEPSEEK_BASE_URL:-}
-      PERSONAL_DEEPSEEK_MODEL: ${PERSONAL_DEEPSEEK_MODEL:-}
-      PERSONAL_DEEPSEEK_API_KEY: ${PERSONAL_DEEPSEEK_API_KEY:-}
-      PERSONAL_DEEPSEEK_BUDGET_TOKENS: ${PERSONAL_DEEPSEEK_BUDGET_TOKENS:-0}
-      PUBLIC_LLM_BASE_URL: ${PUBLIC_LLM_BASE_URL:-}
-      PUBLIC_LLM_MODEL: ${PUBLIC_LLM_MODEL:-}
-      PUBLIC_LLM_API_KEY: ${PUBLIC_LLM_API_KEY:-}
-      PUBLIC_BUDGET_UNIT: ${PUBLIC_BUDGET_UNIT:-usd}
-      PUBLIC_BUDGET_TOKENS: ${PUBLIC_BUDGET_TOKENS:-0}
-      PUBLIC_ANSWER_BUDGET_TOKENS: ${PUBLIC_ANSWER_BUDGET_TOKENS:-0}
-      PUBLIC_BUDGET_USD: ${PUBLIC_BUDGET_USD:-2}
-      PUBLIC_ANSWER_BUDGET_USD: ${PUBLIC_ANSWER_BUDGET_USD:-0}
-      PERSONAL_AUTOMATION: ${PERSONAL_AUTOMATION:-off}
-      MODEL_PROVIDERS_JSON: ${MODEL_PROVIDERS_JSON:-[]}
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - "fetch('http://127.0.0.1:3000/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
-      interval: 15s
-      timeout: 5s
-      retries: 6
-    restart: unless-stopped
+      SITE_URL: ${SITE_URL:?Set SITE_URL to the external origin}
+      SYMBIA_MCP_HTTPS_REDIRECTS: "${SYMBIA_MCP_HTTPS_REDIRECTS:-}"
+      DATABASE_URL: postgres://symbia:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/symbia
+      TRUST_PROXY: "${TRUST_PROXY:-off}"
+      GITHUB_CLIENT_ID: "${GITHUB_CLIENT_ID:-}"
+      GITHUB_CLIENT_SECRET: "${GITHUB_CLIENT_SECRET:-}"
+      ADMIN_GITHUB_ID: "${ADMIN_GITHUB_ID:-}"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY:-}"
+      SYMBIA_VIPS_LIBRARY: "${SYMBIA_VIPS_LIBRARY:-}"
+      PUBLIC_WORKER: "${PUBLIC_WORKER:-wake}"
+      PERSONAL_AUTOMATION: "${PERSONAL_AUTOMATION:-off}"
+      PUBLIC_BUDGET_UNIT: "${PUBLIC_BUDGET_UNIT:-tokens}"
+      PUBLIC_BUDGET_TOKENS: "${PUBLIC_BUDGET_TOKENS:-0}"
+      PUBLIC_ANSWER_BUDGET_TOKENS: "${PUBLIC_ANSWER_BUDGET_TOKENS:-0}"
+      PUBLIC_BUDGET_USD: "${PUBLIC_BUDGET_USD:-0}"
+      PUBLIC_ANSWER_BUDGET_USD: "${PUBLIC_ANSWER_BUDGET_USD:-0}"
+      PUBLIC_RESERVATION_TOKENS: "${PUBLIC_RESERVATION_TOKENS:-}"
+      PUBLIC_DAILY_BUDGET_TOKENS: "${PUBLIC_DAILY_BUDGET_TOKENS:-}"
+      PUBLIC_AUTHOR_DAILY_BUDGET_TOKENS: "${PUBLIC_AUTHOR_DAILY_BUDGET_TOKENS:-}"
+      PUBLIC_EXTRACT_BUDGET_TOKENS: "${PUBLIC_EXTRACT_BUDGET_TOKENS:-}"
+      PUBLIC_FIRST_BUDGET_TOKENS: "${PUBLIC_FIRST_BUDGET_TOKENS:-}"
+      PUBLIC_REASSESS_BUDGET_TOKENS: "${PUBLIC_REASSESS_BUDGET_TOKENS:-}"
+      PUBLIC_EXTRA_BUDGET_TOKENS: "${PUBLIC_EXTRA_BUDGET_TOKENS:-}"
+      PUBLIC_BACKFILL_BUDGET_TOKENS: "${PUBLIC_BACKFILL_BUDGET_TOKENS:-}"
+      PUBLIC_RESERVATION_USD: "${PUBLIC_RESERVATION_USD:-}"
+      PUBLIC_DAILY_BUDGET_USD: "${PUBLIC_DAILY_BUDGET_USD:-}"
+      PUBLIC_AUTHOR_DAILY_BUDGET_USD: "${PUBLIC_AUTHOR_DAILY_BUDGET_USD:-}"
+      PUBLIC_EXTRACT_BUDGET_USD: "${PUBLIC_EXTRACT_BUDGET_USD:-}"
+      PUBLIC_FIRST_BUDGET_USD: "${PUBLIC_FIRST_BUDGET_USD:-}"
+      PUBLIC_REASSESS_BUDGET_USD: "${PUBLIC_REASSESS_BUDGET_USD:-}"
+      PUBLIC_EXTRA_BUDGET_USD: "${PUBLIC_EXTRA_BUDGET_USD:-}"
+      PUBLIC_BACKFILL_BUDGET_USD: "${PUBLIC_BACKFILL_BUDGET_USD:-}"
+      PUBLIC_LLM_BASE_URL: "${PUBLIC_LLM_BASE_URL:-}"
+      PUBLIC_LLM_MODEL: "${PUBLIC_LLM_MODEL:-}"
+      PUBLIC_LLM_API_KEY: "${PUBLIC_LLM_API_KEY:-}"
+      MODEL_PROVIDERS_JSON: "${MODEL_PROVIDERS_JSON:-[]}"
+      PERSONAL_DEEPSEEK_GITHUB_ID: "${PERSONAL_DEEPSEEK_GITHUB_ID:-}"
+      PERSONAL_DEEPSEEK_BASE_URL: "${PERSONAL_DEEPSEEK_BASE_URL:-}"
+      PERSONAL_DEEPSEEK_MODEL: "${PERSONAL_DEEPSEEK_MODEL:-}"
+      PERSONAL_DEEPSEEK_API_KEY: "${PERSONAL_DEEPSEEK_API_KEY:-}"
+      PERSONAL_DEEPSEEK_BUDGET_TOKENS: "${PERSONAL_DEEPSEEK_BUDGET_TOKENS:-}"
 volumes:
-  postgres-data:
+  database:

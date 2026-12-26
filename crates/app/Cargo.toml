@@ -1,0 +1,22 @@
+[package]
+name = "symbia-app"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+symbia-postgres.workspace = true
+symbia-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+tokio.workspace = true
+symbia-contracts = { workspace = true, features = ["sqlx"] }
+url.workspace = true
+sha2.workspace = true
+base64 = "0.22"
+rand = "0.8"
+symbia-images.workspace = true

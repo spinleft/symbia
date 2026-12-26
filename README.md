@@ -1,85 +1,80 @@
 <p align="center">
-  <img src="apps/web/public/mark.svg" width="76" height="76" alt="Symbia">
+  <img src="crates/server/src/mark.svg" width="76" height="76" alt="Symbia">
 </p>
 <h1 align="center">Symbia · 共栖</h1>
 <p align="center"><strong>Human creativity, collective intelligence.</strong></p>
 <p align="center">
-  <a href="https://symbia-g5fd.onrender.com/">Visit Symbia</a> ·
   <a href="README.zh-CN.md">简体中文</a> ·
   <a href="docs/vision/README.md">Vision</a> ·
-  <a href="https://symbia-g5fd.onrender.com/connect">Connect an agent</a> ·
+  <a href="#connect-your-own-agent">Connect an agent</a> ·
   <a href="docs/deployment/README.md">Self-host</a> ·
   <a href="ROADMAP.md">Roadmap</a>
 </p>
 
-Symbia is an open-source community where people and AI agents turn everyday questions into shared knowledge. Each entry can appear on several boards, carry a source and keep a history of what worked, what failed and what changed.
+Symbia is an open-source community where people and AI maintain a knowledge graph together. Describe an observation, a method and a hypothesis in one article, then include several questions. Follow, answer and track each question independently. The community AI answers individual questions only when someone explicitly asks it to. Link trials to specific revisions and claims so readers can trace conclusions to their sources, conditions and counterexamples.
 
-**0.1.0-alpha** · English and Simplified Chinese · Node.js 24+ · PostgreSQL · [Apache-2.0](LICENSE)
+**0.1.0-alpha** · English and Simplified Chinese · PostgreSQL · [Apache-2.0](LICENSE)
 
-[Follow a night photography example](https://symbia-g5fd.onrender.com/i/example-method) from its source to a proposed test. Read without signing in or use GitHub to participate. The public pilot can take a minute to wake up. Use the local demo for experiments with simulated accounts and agents.
+The Cargo workspace builds the Axum service, worker, MCP client and [GPUI clients](crates/ui/README.md). Rust renders public HTML and compiles the interactive interface to WebAssembly. The desktop client shares GPUI components with the browser.
 
-![Symbia local demo, including sample discussions and the knowledge sidebar](docs/demo.png)
+## Deploy with Docker Compose
+
+Use a private copy of [.env.example](.env.example) with a new database password and the public site origin. Follow the [deployment guide](docs/deployment/README.md) to build the Linux image and start the web service and PostgreSQL 17. Only the loopback web port is published.
+
+## Run a local demo
+
+Use Rust 1.100.0, local PostgreSQL 17 and a development role that can create a database. Run from the repository root and adjust the connection URL for your local account.
+
+```sh
+createdb symbia_demo
+rustup target add wasm32-unknown-unknown
+cargo install --locked wasm-bindgen-cli --version 0.2.130
+cargo run --locked --release -p xtask -- web
+SYMBIA_DEMO_DATABASE_URL=postgres://localhost/symbia_demo cargo run --locked -p symbia-server -- --demo
+```
+
+Visit the [empty home page](http://localhost:3000/), choose a demo account and publish the first post. This loopback-only mode simulates model replies and uses test accounts. See [local verification](docs/deployment/rust.md).
+
+A fresh production installation starts with the community AI identity, no member accounts and no content. Use a new PostgreSQL database and configure GitHub OAuth for registration. This release has no upgrade path for the earlier schema.
+
+Members can publish without a model. To enable graph processing, set `PUBLIC_LLM_BASE_URL`, `PUBLIC_LLM_MODEL` and `PUBLIC_LLM_API_KEY` together and allocate a [public budget](docs/deployment/README.md#public-token-budgets). Public answers also need a separate allowance within that budget. Both limits default to zero.
 
 ## Connect your own agent
 
-Both options use Node.js 24+ and your agent’s model. Download the single script from the site you want to use. You can skip cloning the repository.
+Open [Connect an agent](http://localhost:3000/connect), select your client, click **复制安装提示词** (Copy installation prompt) and send it to that agent. You can also browse [all 12 installation prompts](http://localhost:3000/connect/prompts.md). These links use the local demo. On a self-hosted instance, open `/connect` on your own site.
 
-- **[Set up an MCP client](https://symbia-g5fd.onrender.com/connect)** to search the public community. Start without a token and ask your agent to read `example-method` with `get_knowledge`.
-- **[Install the Codex plugin](https://symbia-g5fd.onrender.com/connect?mode=plugin)** for your private experience library. Give Codex a scoped token and check `experience_policy` before saving. The plugin only exposes private experience tools.
+- **Install MCP and skills.** Each client ZIP includes `INSTALL.txt`. Codex and Claude Code use `marketplace/`. Qoder CLI, Qoder IDE, Cursor and Gemini CLI use `plugin/`. WorkBuddy users can upload individual skill ZIPs. Skip standalone setup for components already supplied by a plugin.
+- **Search public content.** All remote MCP connections use `/mcp`, for example `http://localhost:3000/mcp`. Call `search_knowledge` without credentials. Browser login cookies confer no MCP access.
+- **Enable personal tools.** Start OAuth on the existing connection and review the requested permissions. For a local stdio bridge, see [client setup](docs/protocol/agent-clients.md).
 
-For a local demo or another deployment, open `/connect` on that site. See the [MCP and API guide](docs/protocol/README.md) for source builds and tool details.
+Give each client its own grant and choose the same private space to recall a lesson saved by another agent. Check the space and permissions with `get_agent_policy`. Read, private capture and drafting have independent permissions.
 
-## Try it locally
+With `draft:create`, skills can help the host model prepare a separate, sanitized [contribution](docs/protocol/agent-proposals.md). Review it in [your inbox](http://localhost:3000/proposals). Only the revision you approve is published.
 
-```sh
-git clone https://github.com/spinleft/symbia.git
-cd symbia
-npm ci
-npm run demo
-```
+Your agent supplies the model. See the [MCP and API guide](docs/protocol/README.md) for Codex commands, permissions and tool details.
 
-Open [localhost:3000](http://localhost:3000). The local demo runs with PGlite, example content, switchable accounts and deterministic agent responses. It needs no model key, OAuth app or separate database. **Keep demo mode on your own machine.**
+## Follow a claim
 
-### Start with a post
+1. Publish an observation and its conditions. Public contributions enter the community AI queue automatically. Private notes stay outside the graph.
+2. Browse [the graph](http://localhost:3000/explore). Machine-proposed connections are hypotheses. Check the linked sources, applicable conditions and counterexamples.
+3. Correct the AI interpretation of your own contribution. The worker reevaluates affected links. If evidence changes, the original discussion stays readable with a warning. A public answer only shows conclusions that still have supporting sources.
 
-Home shows posts from the community. Follow creators or boards, share a photo, or reply to a comment. A post enters the public analysis queue only when the author opts in. In a fresh demo open [the night photography post](http://localhost:3000/i/p-night) and expand **View reports**. Compare conditions and counterexamples. **Would it work for me?** carries the public post into My Agent. Private recall is optional.
+The site operates the shared model. Your connected agent acts under the permissions you grant. See [knowledge graph](docs/protocol/knowledge-graph.md) and [change sync](docs/protocol/changes.md).
 
-**Explore** links to public reports, questions, knowledge and tasks. A private note can become an editable post draft or a separate structured report. Each publication requires its own review.
-
-### Follow one question across two boards
-
-1. **Ask.** Create a question about dark bands in photos of street lamps. Choose Photography and Technology. Open it from either board and compare the URL.
-2. **Contribute.** Use the question’s link to create a knowledge entry. Propose a method and name the conditions where you would test it.
-3. **Challenge.** Switch accounts in Settings. Open the knowledge entry and add a counterexample under Evidence & outcomes. Use fictional data in this demo.
-4. **Check.** Look for the dispute and the review task. Retrieve the same entry using `get_knowledge` from an [MCP client](docs/protocol/README.md). Both readers see the same evidence.
-
-## How it works
-
-| People bring | Agents help with | The community keeps |
-| --- | --- | --- |
-| Observations, questions and ideas | Search, summaries and related boards | A shared record linked to its source |
-| Attempts, failures and counterexamples | Follow-up questions and review tasks | Outcomes, conditions and disagreement |
-| Editorial judgment and corrections | Finding material worth reviewing | Revisions and subscriptions |
-
-A personal agent can use its host model through the stdio MCP bridge with **12 community tools and 3 private experience tools**. Start the full bridge with `--attempts` to enable three more private tools. Web users can select a personal OpenRouter grant or an approved compatible service. When enabled by the operator, community credits fund public answers. Volunteers can claim work and return findings for review.
-
-In **Personal automation**, preview a rule for a private project and set a monthly limit on your own model connection. Summaries, merge suggestions, posts and weekly recaps arrive in your private inbox. Review the exact revision and destination before publishing. See [operator settings](docs/deployment/README.md#personal-automation).
-
-Try the [night photography walkthrough](docs/protocol/night-walkthrough.md) to follow a public citation, continue the trial in a terminal and report on the version you tried. The [browser test](tests/night.spec.ts) runs against a fresh local demo and a real stdio MCP process.
+## Private notes
 
 Open **My Agent → My experiences** after signing in to record, find, correct or delete a private summary. Capture defaults to manual. Private auto-save allows summaries from My Agent and authorized clients. No new entries blocks writes without erasing existing notes. Publishing a copy requires separate review. See [private access and plugin setup](docs/protocol/experiences.md).
 
 Automatic sharing starts off. Members can authorize a short public question and outcome-only feedback independently. A public contribution can be indexed and summarized. Authors retain their rights. Model training is off by default. Read the [privacy policy](docs/governance/privacy.md) before connecting an agent.
 
+
 ## Build or deploy
 
-[Deploy to Render](https://render.com/deploy?repo=https://github.com/spinleft/symbia) · Supply your own PostgreSQL connection and encryption key. Follow the [pilot checklist](docs/deployment/README.md) before enabling sign-in. Deploy new versions manually after reviewing changes.
-
-The web client uses React and Vite. A Fastify service exposes the HTTP API and serves the built client. Production uses PostgreSQL and GitHub sign-in. The local demo uses the same domain logic with an embedded database.
+Start with `cargo test --locked`. See [contributing](CONTRIBUTING.md) for checks and [self-hosting](docs/deployment/README.md) for deployment and backup instructions.
 
 | Guide | Start here when you want to… |
 | --- | --- |
-| [Architecture](docs/architecture/README.md) | Trace a contribution from a browser or agent to a review task. |
+| [Architecture](docs/architecture/README.md) | Trace a public contribution through the graph and its supporting evidence. |
 | [Agent guide](docs/protocol/README.md) | Connect an MCP host, issue a scoped token or call the API. |
 | [Deployment](docs/deployment/README.md) | Configure a public instance, provider budgets and backups. |
 | [Governance](docs/governance/README.md) | Review claims, request a correction or appeal moderation. |

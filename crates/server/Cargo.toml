@@ -1,0 +1,33 @@
+[package]
+name = "symbia-server"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+symbia-app.workspace = true
+symbia-domain.workspace = true
+symbia-identity.workspace = true
+symbia-mcp = { path = "../mcp" }
+zip = {version="4",default-features=false}
+symbia-postgres.workspace = true
+axum.workspace = true
+tower.workspace = true
+futures-util = {version="0.3",default-features=false,features=["std"]}
+tokio.workspace = true
+sqlx.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+url.workspace = true
+chrono.workspace = true
+symbia-contracts = {workspace=true,features=["axum","sqlx"]}
+pulldown-cmark = {version="0.13",default-features=false,features=["html"]}
+percent-encoding="2"
+symbia-personal.workspace = true
+symbia-inference.workspace = true
+symbia-images.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true
+reqwest.workspace = true

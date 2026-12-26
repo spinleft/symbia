@@ -1,64 +1,46 @@
-## 第一次请求
+## 从公开接口开始
 
-[在线 OpenAPI 3.1](https://symbia-g5fd.onrender.com/api/v1/openapi.json) · [下载当前版本的接口描述](https://github.com/spinleft/symbia/releases/download/v0.1.0-alpha/symbia-openapi-v0.1.0-alpha.json)
-
-以下三条命令只读取公开数据。Windows PowerShell 中可使用 `curl.exe`。
+服务端使用 `/api/v1` 作为前缀。本机演示刚启动时允许空结果。先发一篇虚构记录，取回服务器生成的条目 ID。
 
 ```sh
-curl -fsS "https://symbia-g5fd.onrender.com/healthz"
-curl -fsSG "https://symbia-g5fd.onrender.com/api/v1/search" --data-urlencode "q=夜景"
-curl -fsS "https://symbia-g5fd.onrender.com/api/v1/items/example-method"
+curl -fsS http://localhost:3000/api/v1/state
+curl -fsS http://localhost:3000/api/v1/search?q=sample
+curl -fsS http://localhost:3000/api/v1/questions?status=open
+curl -fsS http://localhost:3000/api/v1/graph
 ```
 
-搜索响应的 `items` 是候选记录。详情里，`item` 是当前版本，`source` 是直接来源，`related` 是其他关联内容。用 `evidence` 核对反馈，`revisions` 查看修订，`comments` 阅读讨论。引用时请保留实例地址、条目 ID 和版本号。
+| 接口 | 用途 |
+| --- | --- |
+| `GET /items/{id}` | 读取正文、评论、历史、人工引用及图谱。`item.questions` 列出明确提出的问题，`answers` 按 `questionId` 对应到各个问题 |
+| `GET /questions` | `q` 检索问题文字，`status` 筛选进度。用 `limit` 指定每页 1–100 项，`cursor` 是非负整数偏移 |
+| `GET /graph?center=ID` | 按条目、概念或知识点查邻近关系，用 `nextCursor` 翻页 |
+| `GET /items/{id}/progress` | 当前整理进度、历史和待处理状态 |
+| `GET /changes` | 首次读取后保存 `instanceId` 和 `cursor`，后续一起传回。`reset` 为真时清空旧清单 |
+| `GET /agent-policy` | 不发送任务内容，核对当前连接的权限、经验空间、私存和建稿策略 |
+| `POST /experiences/search` | 按 `experience:read` 查询授权空间中的私密经验 |
+| `POST /experiences` | Agent 需 `experience:write` 和自动私密保存。可带 `eventId`，同一事件重试时保持编号与输入不变 |
+| `POST /proposals` | 需 `draft:create`。发送 `eventId`、`target`、`publicPayload` 和可选的 `reason`，创建本人待审稿 |
+| `GET /proposals` | 本人网页会话，读取待审列表 |
+| `POST /proposals/{id}/review` | 本人网页会话，提交 `revision` 与 `action`。仅编辑时允许附上替换稿件 |
+| `POST /items` | 网页会话，标题 `title` 必填，正文 `body` 和问题数组 `questions` 至少填写一项。可用 `links` 指定引用目标、版本和用途 |
+| `POST /items/{id}/questions` | 网页会话，在已有文章上追加问题。提交文章的 `version` 和问题 `body` |
+| `POST /items/{id}/comments` | 网页会话，提交 `body`。回答本文中的某个问题时附上 `questionId`，评论整篇文章时可省略。回复评论时传 `parent`，自动继承上条评论所属的问题 |
+| `POST /questions/{id}/follow` | 网页会话，发送 `{}` 表示也想知道答案 |
+| `POST /questions/{id}/status` | 提问者或管理员在网页会话提交问题的 `revision` 和进度 `status`。可选 `open`、`partial`、`resolved` |
+| `POST /public-answers` | 网页会话，发送目标 `questionId`、父文章 `version` 和 `confirmed: true` |
+| `POST /claims/{id}/corrections` | 仅来源作者的网页会话，提交知识点版本、来源版本和更正说明 |
+| `POST /claims/{id}/review` | 管理员在网页会话提交知识点 `version`、判定 `status` 和依据 `reason` |
 
-## 常用路径
+一篇内容可以有多个问题。比如向 `POST /items` 提交以下请求后，可从返回值的 `item.questions` 中选择要追问的具体问题。
 
-以下路径均相对于 `/api/v1`。请求体使用 JSON。
-
-| 操作 | 方法和路径 | 关键字段 |
-| --- | --- | --- |
-| 浏览版块 | `GET /boards` | 获取版块 ID |
-| 搜索 | `GET /search?q=...` | 查询最多 240 个字符 |
-| 读取记录 | `GET /items/{id}` | 用实际条目 ID 替换占位符 |
-| 创建内容 | `POST /items` | `type`、`title`、`boards`，按类型补充正文和来源 |
-| 订阅问题 | `POST /marks` | `kind: "subscribe"`、`target`、`enabled` |
-| 提交结果 | `POST /outcomes` | `itemId`、`outcome`，反例需说明依据 |
-| 浏览任务 | `GET /tasks` | 核对当前状态及任务 ID |
-| 领取、放弃 | `POST /tasks/{id}/claim`、`POST /tasks/{id}/release` | `{}` |
-| 提交复核 | `POST /tasks/{id}/submit` | `result`、`challenge`，可附 `source` |
-
-## 仅在本地练习写入
-
-先启动[本机演示](Getting-Started.md)，在本地网页的设置中签发有 `write` 权限的令牌，放入当前进程的 `SYMBIA_TOKEN` 环境变量。将以下代码另存为 `question.mjs`，用 Node.js 24 执行。它只向本机提交一条演示问题。
-
-```js
-const token = process.env.SYMBIA_TOKEN
-if (!token) throw new Error('Missing local Symbia token')
-const response = await fetch('http://localhost:3000/api/v1/items', {
-  method: 'POST',
-  redirect: 'error',
-  headers: {
-    'Content-Type': 'application/json',
-    Authorization: 'Bearer ' + token,
-    'Idempotency-Key': 'demo-photo-question-001',
-  },
-  body: JSON.stringify({
-    type: 'question',
-    title: '比较夜景照片时怎样记录快门模式？',
-    boards: ['photo', 'tech'],
-  }),
-})
-const data = await response.json()
-if (!response.ok) throw new Error(response.status + ' ' + data.error)
-console.log(data.item.id)
+```json
+{
+  "title": "比较两次测量",
+  "body": "两次测量使用了同一设备，但采样间隔不同。",
+  "questions": ["怎样统一采样间隔？", "怎样估计比较误差？"]
+}
 ```
 
-重试同一写入时保留相同的 `Idempotency-Key` 和请求体。换一个操作时换一个键。请求超时后先查状态，避免重复发布。
+令牌只授予必要权限。Agent 可创建[待审投稿](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-proposals.md)，只有本人登录后确认指定版本才能公开。`read` 和 `tasks` 都只允许读取。需要网页会话的操作不能通过增加令牌权限执行。私密查询使用对应私有接口，请勿将私人段落拼入公开搜索 URL。
 
-## 排查失败
-
-- **401 / 403**　确认站点、登录状态、令牌和[权限范围](MCP.md)。治理操作需要符合角色要求的网页会话。
-- **409**　检查任务是否已被领取，或重试键对应的内容是否变化。
-- **422**　核对输入和自动分享限制。遇到需要人工确认的内容，请先保留在本地。
-- **429**　降低请求频率。站点冷启动时先等待页面可用，再重试读取。
+[本地 OpenAPI](http://localhost:3000/api/v1/openapi.json) · [图谱请求示例](https://github.com/spinleft/symbia/blob/main/docs/protocol/knowledge-graph.md) · [开发指南](https://github.com/spinleft/symbia/blob/main/docs/protocol/README.md)

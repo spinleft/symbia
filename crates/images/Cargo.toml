@@ -1,0 +1,19 @@
+[package]
+name = "symbia-images"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+symbia-contracts = { workspace = true, features = ["sqlx"] }
+tokio.workspace = true
+base64 = "0.22"
+serde_json.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+libloading = "0.8"
+
+[dev-dependencies]
+flate2 = "1"
+symbia-postgres.workspace = true
+symbia-domain.workspace = true

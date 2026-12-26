@@ -1,0 +1,205 @@
+name: Symbia
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  services:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TEST_DATABASE_URL: postgres://symbia:rust-ci@127.0.0.1:5432/symbia_test
+      RUST_TOOLCHAIN: 1.100.0
+    services:
+      postgres:
+        image: postgres:17-bookworm
+        env:
+          POSTGRES_USER: symbia
+          POSTGRES_DB: symbia_test
+          POSTGRES_PASSWORD: rust-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U symbia -d symbia_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt && rustup default "$RUST_TOOLCHAIN"
+      - run: |
+          sh scripts/libvips-linux.sh "$RUNNER_TEMP/codec"
+          echo "SYMBIA_VIPS_LIBRARY=$RUNNER_TEMP/codec/lib/libvips-cpp.so.8.18.8" >> "$GITHUB_ENV"
+      - run: cargo fmt --all -- --check
+      - run: cargo build --locked -p symbia-server -p symbia-worker -p symbia-mcp
+      - run: cargo test --locked -- --include-ignored --skip github_live --skip desktop_authorization_and_attempt_round_trip
+      - run: cargo run --locked -p xtask -- wiki
+      - name: Build the browser client without server dependencies
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version="$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+          cargo install --locked wasm-bindgen-cli --version "$version"
+          cargo run --locked --release -p xtask -- web
+          cargo tree -p symbia-web --target wasm32-unknown-unknown --locked > target/browser-tree.txt
+          if grep -E 'sqlx|symbia-(postgres|identity|app|inference|server|worker|personal|images) ' target/browser-tree.txt; then exit 1; fi
+      - name: Install the external browser test runner
+        run: |
+          npm install --prefix tools/browser --no-save --package-lock=false playwright@1.66.0
+          node tools/browser/node_modules/playwright/cli.js install --with-deps chromium
+      - name: Check a clean demo, consent, desktop client and GPUI workflows
+        env:
+          SYMBIA_DEMO_DATABASE_URL: postgres://symbia:rust-ci@127.0.0.1:5432/browser_demo
+          SYMBIA_READER_TEST_URL: http://127.0.0.1:3386
+          SYMBIA_DESKTOP_TEST_URL: http://127.0.0.1:3386
+          SYMBIA_NATIVE_AUTH: "on"
+          PORT: 3386
+          PUBLIC_WORKER: "off"
+          PERSONAL_AUTOMATION: "off"
+          PUBLIC_BUDGET_UNIT: tokens
+          PUBLIC_BUDGET_TOKENS: 250000
+          PUBLIC_ANSWER_BUDGET_TOKENS: 100000
+        run: |
+          createdb --maintenance-db="$TEST_DATABASE_URL" browser_demo
+          target/debug/symbia-server --demo &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS "$SYMBIA_READER_TEST_URL/healthz"
+          node tools/browser/gpui-smoke.mjs
+          node tools/browser/gpui-workspace-smoke.mjs
+          node tools/browser/consent.mjs
+          node tools/browser/rust-web-live.mjs --write-demo
+          cargo test --locked -p symbia-client --lib desktop_authorization_and_attempt_round_trip -- --ignored
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-fixtures
+          path: |
+            target/gpui-smoke
+            target/gpui-workspace
+            target/gpui-live
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libssl-dev libasound2-dev libvulkan-dev libclang-dev
+      - run: cargo test --locked -p symbia-client -p symbia-ui -p symbia-desktop
+      - if: runner.os == 'Windows'
+        run: ./scripts/gpui-package.ps1
+      - if: runner.os != 'Windows'
+        run: bash scripts/gpui-package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symbia-desktop-${{ runner.os }}-${{ runner.arch }}
+          path: target/packages/symbia-desktop-*
+          if-no-files-found: error
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check production deployment scripts
+        run: |
+          bash -n deploy/update.sh
+          bash -n deploy/install.sh
+          bash deploy/test-update.sh
+      - name: Verify a fresh installation
+        run: |
+          export SYMBIA_IMAGE=symbia-tested:${GITHUB_SHA}
+          docker build -t "$SYMBIA_IMAGE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opensymbia.schema=$(git rev-parse HEAD:crates/postgres/migrations)" \
+            --label "org.opensymbia.compose=$(sha256sum compose.yaml deploy/production.yaml | sha256sum | cut -d' ' -f1)" .
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          export SITE_URL=http://127.0.0.1:3000
+          stack() { docker compose -f compose.yaml -f deploy/production.yaml --project-name "symbia-ci-${GITHUB_RUN_ID}" --env-file .env.example "$@"; }
+          stack config --quiet
+          trap 'stack down --volumes' EXIT
+          stack up --no-build -d --wait --wait-timeout 120
+          curl --retry 20 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:3000/healthz
+          curl -fsS http://127.0.0.1:3000/ | grep -q '暂无公开内容'
+          curl -fsS http://127.0.0.1:3000/api/v1/graph | jq -e '.claims == [] and .relations == []'
+          curl -fsS http://127.0.0.1:3000/api/v1/state | jq -e '.items == [] and ([.users[] | select(.id != "symbia")] | length == 0)'
+          stack exec -T web sh -ec '
+            test "$(id -u)" != 0
+            test "$SYMBIA_ENV" = production
+            test ! -e /app/.env
+            if command -v node; then exit 1; fi
+            command -v symbia-worker
+            command -v symbia-mcp
+            test -s /opt/symbia/codec/lib/libvips-cpp.so.8.18.8'
+          stack exec -T web symbia-worker --once
+          curl -fsS http://127.0.0.1:3000/new | grep -q data-workspace
+          curl -fsS http://127.0.0.1:3000/connect | grep -q 'symbia-mcp --prepare-plugin'
+          tag=$(stack exec -T web cat target/gpui-web/current.txt)
+          [[ $tag =~ ^[0-9a-f]{24}$ ]]
+          for codec in br gzip; do
+            curl -fsS -D headers.txt -H "Accept-Encoding: $codec" \
+              "http://127.0.0.1:3000/gpui/$tag/symbia_web_bg.wasm" -o bundle.wasm
+            grep -i "^content-encoding: $codec" headers.txt
+            grep -i '^content-type: application/wasm' headers.txt
+            test -s bundle.wasm
+          done
+      - name: Save the tested image
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: docker save "symbia-tested:$GITHUB_SHA" -o "$RUNNER_TEMP/symbia.tar"
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: tested-linux-amd64
+          path: ${{ runner.temp }}/symbia.tar
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  publish:
+    needs: [services, container]
+    if: github.repository == 'spinleft/symbia' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency: ghcr-symbia-production
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-linux-amd64
+      - name: Publish only the current main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/spinleft/symbia
+        run: |
+          set -euo pipefail
+          docker load -i symbia.tar
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker tag "symbia-tested:$GITHUB_SHA" "$IMAGE:sha-$GITHUB_SHA"
+          docker push "$IMAGE:sha-$GITHUB_SHA"
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "main moved; leaving stable unchanged"
+            exit 0
+          fi
+          docker tag "symbia-tested:$GITHUB_SHA" "$IMAGE:stable"
+          docker push "$IMAGE:stable"

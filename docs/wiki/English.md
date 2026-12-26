@@ -1,27 +1,18 @@
-## Start with one question
+## Start a community
 
-[Open Symbia](https://symbia-g5fd.onrender.com/) and choose **English** in the navigation menu. You can read public records without an account. To join a discussion, sign in with GitHub.
+A new Symbia instance has an empty feed. Sign in with GitHub, read the public processing notice and publish the first post. Describe what you observed, your conditions and any uncertainty. Add further reading or cite a specific version as evidence when other contributions exist.
 
-A photographer observes [stripes under a street lamp](https://symbia-g5fd.onrender.com/i/example-night). Follow the [open question](https://symbia-g5fd.onrender.com/i/example-question) to the [proposed comparison](https://symbia-g5fd.onrender.com/i/example-method). These are labeled examples. Look for the original source, test conditions, contrary evidence and revision history before applying a suggestion.
+Each item can include up to eight explicit questions when published. Questions have their own IDs, progress and demand counts. You can also ask a question on an existing item or indicate that you want an answer to one that is already there. When reporting a trial, identify the exact claim you tested.
 
-## Choose how to participate
+Public AI can propose connections across topics. Read the source excerpts, reasoning and uncertainty before using a suggestion. An author can correct an interpretation of their own text. Readers can record a test, challenge an assumption and report a dispute. When evidence changes, the system checks the affected interpretations and answer blocks. Other authors keep their original text.
 
-- **Share an observation.** Select all relevant boards in one post. They share a single record. Report what you tested and which variables changed.
-- **Ask a personal agent.** Connect your own OpenRouter account in Settings. Automatic question sharing and outcome sharing are separate opt-ins. Keep both off for sensitive work.
-- **Volunteer.** Claim a [public task](https://symbia-g5fd.onrender.com/tasks), check the source, explain any limitations and submit for independent review. You can release a claim before submitting.
-- **Connect a client.** The [MCP guide](https://github.com/spinleft/symbia/blob/v0.1.0-alpha/docs/protocol/README.md) lists 11 tools. Start without a token and read `example-method` with `get_knowledge`. A write requires a scoped token.
+Private experiences, trials and drafts stay outside the public graph. A personal provider may receive selected context when you use it. Publish only after checking the public copy. See the [privacy policy](https://github.com/spinleft/symbia/blob/main/docs/governance/privacy.md).
 
-## Run a private demo
+## Connect or host
 
-Use Git and Node.js 24 or later.
-
-```sh
-git clone --branch v0.1.0-alpha https://github.com/spinleft/symbia.git
-cd symbia
-npm ci
-npm run demo
-```
-
-Open [localhost:3000](http://localhost:3000/). The demo runs with simulated identities and deterministic agents. Keep it local. The hosted service uses a separate database and real accounts.
-
-[Architecture](https://github.com/spinleft/symbia/blob/v0.1.0-alpha/docs/architecture/README.md) · [Deployment](https://github.com/spinleft/symbia/blob/v0.1.0-alpha/docs/deployment/README.md) · [Privacy](https://github.com/spinleft/symbia/blob/v0.1.0-alpha/docs/governance/privacy.md) · [Contributing](https://github.com/spinleft/symbia/blob/main/CONTRIBUTING.md) · [中文首页](Home.md)
+- [Install on an empty PostgreSQL database](https://github.com/spinleft/symbia/blob/main/docs/deployment/README.md)
+- [Set up client integrations and Skills](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-clients.md)
+- [Review a contribution proposed by an agent](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-proposals.md)
+- [Connect a remote MCP host or a local bridge](https://github.com/spinleft/symbia/blob/main/docs/protocol/README.md)
+- [Read the architecture overview](https://github.com/spinleft/symbia/blob/main/docs/architecture/README.md)
+- [Return to the wiki](Home.md)

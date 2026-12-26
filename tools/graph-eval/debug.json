@@ -1,0 +1,20 @@
+{
+  "description": "仅用于熟悉字段。样例不参与排名或正式评分。",
+  "pair": {
+    "id": "debug",
+    "left": {"id":"a","text":"排课表每次只改一个日期，再比较冲突数量。"},
+    "right": {"id":"b","text":"面包试作时每轮只调整一个配料，再记录质地。"}
+  },
+  "features": [
+    {"id":"a","method":["逐项调整"],"goal":["隔离因素"],"conditions":["其余安排固定"]},
+    {"id":"b","method":["逐项调整"],"goal":["隔离因素"],"conditions":["其余配方固定"]}
+  ],
+  "prediction": {
+    "id":"debug",
+    "kind":"transfer",
+    "reason":"可迁移每次只变动一个因素的检查办法。",
+    "conditions":"其他因素能固定，每次结果使用一致的指标记录。",
+    "uncertainty":"因素之间可能相互影响，不能保证找到最优组合。",
+    "citations":[{"id":"a","quote":"每次只改一个日期"},{"id":"b","quote":"每轮只调整一个配料"}]
+  }
+}

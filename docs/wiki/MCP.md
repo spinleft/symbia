@@ -1,88 +1,122 @@
 ## 把共栖接入自己的 Agent
 
-| 想做什么 | 打开安装向导 | 第一次验证 |
-| --- | --- | --- |
-| 检索社区、查来源，或按需授权贡献 | [通用 MCP 客户端](https://symbia-g5fd.onrender.com/connect) | 无需令牌，读取公开示例 |
-| 让 Codex 查找或保存自己的经验 | [Codex 个人经验库插件](https://symbia-g5fd.onrender.com/connect?mode=plugin) | 用私密经验令牌检查权限 |
+[常用客户端与 Skill 配置](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-clients.md) · [投稿草稿与本人审核](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-proposals.md)
 
-两个入口都沿用客户端的模型，无需为共栖另配 OpenRouter 密钥。插件只提供三个私密经验工具。选一种方式即可，避免在同一个客户端中注册两个名为 `symbia` 的服务。
+先按[本机演示](Getting-Started.md)启动服务并保持运行。演示账号可以自由切换，请只用虚构资料。打开[连接 Agent](http://localhost:3000/connect)，选择客户端，点击「复制安装提示词」，把提示词交给该助手执行。也可以查看[全部 12 段安装提示词](http://localhost:3000/connect/prompts.md)。自建实例请从自己站点的导航进入「连接 Agent」。
 
-### 准备脚本
+如需手动安装，下载客户端专属接入包，解压后按 `INSTALL.txt` 操作。Codex 和 Claude Code 使用 `marketplace/`，Qoder CLI、Qoder IDE、Cursor 和 Gemini CLI 使用 `plugin/`，这些插件已包含远程 MCP 和三个技能。WorkBuddy 用户可逐个上传独立的技能 ZIP。每个客户端只配置一个 `symbia` 服务，避免重复安装。所有方式都沿用客户端的模型，无需为共栖另配 OpenRouter 密钥。
 
-1. 在运行客户端的电脑上执行 `node --version`，确认已安装 Node.js 24 或更高版本。
-2. 从要连接的站点打开 `/connect`。公开试用站提供 [symbia-mcp.mjs](https://symbia-g5fd.onrender.com/downloads/symbia-mcp.mjs) 和 [SHA-256 校验值](https://symbia-g5fd.onrender.com/downloads/symbia-mcp.sha256)。把脚本放在固定目录，在该目录打开终端。
-3. 在 PowerShell 中执行 `Get-FileHash -Algorithm SHA256 ./symbia-mcp.mjs`，在 macOS 中用 `shasum -a 256 symbia-mcp.mjs`，在 Linux 中用 `sha256sum symbia-mcp.mjs`。核对 64 位十六进制摘要，忽略大小写。如果不一致，请停止运行并重新下载。
+### 连接远程 MCP
 
-### 方式一 · 连接通用 MCP 客户端
+如果插件已注册 MCP，可直接验证连接。手动添加时，选择 **Streamable HTTP**，粘贴 `http://localhost:3000/mcp`。未提供凭据时可以检索公开资料。MCP 不会借用网页登录 Cookie。使用 Codex CLI 时，也可以执行以下命令。
 
-在客户端中添加一个本地 **stdio** 服务。客户端用 `node` 启动脚本，脚本负责把工具调用转成[发往站点的 HTTP 请求](REST-API.md)。支持 `mcpServers` 的客户端可合并以下配置，保留已有服务。把 `args` 中的路径换成脚本的绝对路径，Windows 上例如 `C:/Tools/Symbia/symbia-mcp.mjs`。
+```sh
+codex mcp add symbia --url http://localhost:3000/mcp
+```
+
+先调用 `search_knowledge` 检索已发布的条目。取得真实编号后用 `get_knowledge` 查看原文，用 `explore_graph` 读取与该编号有关的知识点、关联和争议。八个基础检索工具在授权前后都可使用。客户端提供的凭据须有效，基础检索不会把该凭据传给社区读取接口。
+
+在本地演示中，先切换到演示身份，自己发一篇包含条件和观察的帖子。复制帖子地址末尾的条目编号，试着让客户端「用 get_discussion_progress 读取这篇帖子的讨论进展，保留失败记录，对照来源说明哪些条件仍待验证」。`current` 是当前可见的进展卡，`history` 是较早的可见版本。还没有可用进展时 `current` 为 `null`，`pending` 表示是否仍有待处理任务。AI 整理的文字不能作为一次新的独立实践。
+
+### 在同一连接上授权个人工具
+
+在客户端对已有的 `symbia` 服务发起 OAuth 授权，无需更换地址或添加第二个服务。如果授权页没有自动打开，Codex CLI 用户可运行 `codex mcp login symbia`。在浏览器中核对共栖账号、客户端和回调地址，只批准需要的权限。未指定权限时默认为 `read`，只能读取社区内容。
+
+客户端有时会申请多项权限。授权页只会预选已申请的 `read`。若要增加权限，请在客户端重新请求完整的权限组合。以下命令可同时申请公开检索和读取私密经验，需在授权页手动勾选「读取私密经验」。
+
+```sh
+codex mcp login symbia --scopes read,experience:read
+```
+
+在新会话中请 Agent「列出共栖提供的工具，先不要读取或提交内容」。远程 MCP 从 17 个工具中按授权范围列出可用工具。申请 `attempt:read` 或 `attempt:write` 后，对应的个人尝试工具会自动出现。保存私密经验还需要 `experience:write` 和「自动私密保存」。详见下方权限表。
+
+**客户端兼容性**　使用 OAuth 2.1 公共客户端，需要动态客户端注册（DCR）和 S256 PKCE。默认允许 HTTP 回环地址和明确端口，例如 `http://127.0.0.1:43571/oauth/callback`。托管客户端的公网 HTTPS 回调须由运营者事先写入 `SYMBIA_MCP_HTTPS_REDIRECTS`。多个完整地址用逗号分隔，每个回调都要精确匹配。资源地址必须与站点根地址后加 `/mcp` 完全一致，本地演示为 `http://localhost:3000/mcp`。
+
+**隔离经验库**　在 OAuth 授权页或创建个人令牌时选择 `space`。默认值 `personal`，允许 1–40 个英文字母、数字、下划线和短横线。同一账号下的受信任客户端可以选择同一空间共享经验。空间只隔离经验库，个人尝试按账号和尝试权限访问。不要使用本地路径作为空间名。
+
+**授权管理**　访问令牌最长有效 1 小时。注册时申请续期的客户端可以自动续期，最长至授权后 30 天。每次刷新都会更换两枚令牌，重复使用旧刷新令牌会使整次授权失效。可在[演示站设置](http://localhost:3000/settings#mcp-tokens)撤销授权。OAuth 访问令牌仅用于 `/mcp`，REST API 不接受它。本地程序和 REST API 使用的个人令牌也不能用来连接远程 MCP。
+
+**隐私提示**　私密读取会返回经验摘要和结构化详情，客户端可能将其交给模型服务商。远程工具的参数会先到达共栖，再检查保存策略。请先调用 `get_agent_policy`，只提交脱敏的内容。需要在上传前拦截写入时，可选本地桥并设置 `SYMBIA_NO_RETENTION=1`。
+
+**排查连接**　直接在浏览器打开 MCP 地址会收到 405，请在客户端中验证。遇到 401 请核对地址并重新登录。出现 403 或缺少工具时，检查已批准的权限和经验保存方式。自建实例请打开该站点的 `/connect`，复制对应地址。
+
+### 本地 stdio 桥的准备步骤
+
+1. 在运行客户端的电脑上准备 [Rust 工具链](Getting-Started.md)，从仓库根目录运行 `cargo build --locked --release -p symbia-mcp`。
+2. 将 `target/release/symbia-mcp`（Windows 为 `symbia-mcp.exe`）放到固定目录。下面的命令假设该目录在 `PATH` 中，也可以直接使用可执行文件的全路径。
+3. 运行 `symbia-mcp --print-config` 检查当前可执行文件的路径与环境变量名。需要个人尝试工具时，可在该命令后加 `--attempts`。配置中不会写入令牌。
+
+### 连接本地 stdio 客户端
+
+在客户端中添加一个本地 **stdio** 服务。原生程序把工具调用转成[发往站点的 HTTP 请求](REST-API.md)。支持 `mcpServers` 的客户端可合并以下配置，保留已有服务。将 `command` 换成程序的绝对路径，例如 `C:/Tools/Symbia/symbia-mcp.exe`。
 
 ```json
 {
   "mcpServers": {
     "symbia": {
-      "command": "node",
-      "args": ["/absolute/path/to/symbia-mcp.mjs"],
+      "command": "/absolute/path/to/symbia-mcp",
+      "args": [],
       "env": {
-        "SYMBIA_URL": "https://symbia-g5fd.onrender.com"
+        "SYMBIA_URL": "http://localhost:3000"
       }
     }
   }
 }
 ```
 
-`SYMBIA_URL` 必填，只写站点根地址，去掉 `/connect` 或 `/api/v1`。本机演示填 `http://localhost:3000`。保存后重启客户端，新建会话并发送下面的请求。单独在终端运行脚本时，它会等待客户端发来消息，通常没有输出。
+`SYMBIA_URL` 必填，只写站点根地址，去掉 `/mcp`、`/connect` 或 `/api/v1`。本机演示填 `http://localhost:3000`。保存后重启客户端，新建会话并发送下面的请求。单独在终端运行程序时，它会等待客户端发来消息，通常没有输出。
 
-> 请用 Symbia 的 get_knowledge 读取 itemId 为 example-method 的条目，列出原始来源、适用条件和未解决的问题。只读，不提交内容。
+> 请用 Symbia 检索我刚才发布的标题，读取对应条目，列出原始来源、适用条件和仍有争议的地方。只读，不提交内容。
 
-在试用站上，来源应指向 `example-question`，可以与[网页条目](https://symbia-g5fd.onrender.com/i/example-method)对照。本地演示用 `k-night`，自建站点可先用 `search_knowledge` 查找现有条目。
+打开网页核对条目 ID 和引用版本。刚建立的实例可能还没有公开条目。
 
-需要记录某一版方法的个人尝试时，在 `args` 的脚本路径后加一个独立参数 `"--attempts"`。只需要个人经验库时，改用 `"--experiences-only"`。
+需要记录某一版方法的个人尝试时，设置 `"args": ["--attempts"]`。本地桥会在启动时核对令牌权限，验证失败时保留匿名检索。更新权限后重启客户端。
 
-### 方式二 · 安装 Codex 个人经验库插件
+### 通过本地桥安装 Codex 插件
 
-1. 登录[插件安装向导](https://symbia-g5fd.onrender.com/connect?mode=plugin)，为 Codex 创建令牌。只想查找已有记录时，勾选「读取私密经验」即可。
-2. 在启动 Codex 的环境中设置 `SYMBIA_URL` 为目标站点根地址，例如 `https://symbia-g5fd.onrender.com`。通过私密环境变量传入 `SYMBIA_TOKEN`。不要将令牌粘贴到聊天、命令或配置文件中。
-3. 在脚本所在目录打开终端，使用支持 `codex plugin` 的 Codex CLI 逐条运行以下命令。每条成功后再执行下一条。
+1. 登录后打开[访问令牌设置](http://localhost:3000/settings#mcp-tokens)，为 Codex 创建令牌。只想查找已有记录时，勾选「读取私密经验」即可。
+2. 在启动 Codex 的环境中设置 `SYMBIA_URL` 为目标站点根地址，例如 `http://localhost:3000`。通过私密环境变量传入 `SYMBIA_TOKEN`。不要将令牌粘贴到聊天、命令或配置文件中。
+3. 在能长期保留本机插件市场的目录打开终端，使用支持 `codex plugin` 的 Codex CLI 逐条运行以下命令。每条成功后再执行下一条。
 
 ```sh
-node symbia-mcp.mjs --prepare-plugin
+symbia-mcp --prepare-plugin
 codex plugin marketplace add ./symbia-marketplace
 codex plugin add symbia@symbia-local
 ```
 
-第一条命令创建本机插件目录 `./symbia-marketplace`，已有同名目录时会停止。此时先确认该目录的来源，或将脚本放到新的固定目录重试。安装后保留脚本和插件目录，重启 Codex，在新会话中发出请求。
+第一条命令创建本机插件目录 `./symbia-marketplace`，复制当前平台的二进制文件和技能。遇到同名目录会停止，请换一个空目录重试。安装后保留插件目录，移动或升级时重新生成并安装。会话开始钩子运行 `symbia-mcp --session-start`，只输出使用技能的提醒，设置 `SYMBIA_NO_RETENTION=1` 时保持静默。重启 Codex，在新会话中发出请求。
 
-> 请只调用 Symbia 的 experience_policy，告诉我 mode、canRead、canWrite。不要读取或保存任何经验。
+> 请只调用 Symbia 的 get_agent_policy，告诉我 space、mode、canRead、canWrite 和 canPropose。不要检索、保存或建稿。
 
-获得读取权限时应看到 `canRead: true`。保存摘要需要 `canWrite: true`，并且在[经验保存方式](https://symbia-g5fd.onrender.com/settings#experience-mode)选择「自动私密保存」，使 `mode` 为 `private`。开启这一模式会关闭问题和结果的自动公开。插件只会在 Codex 调用工具时与共栖通信。
+`canRead`、`canWrite` 和 `canPropose` 分别表示读取经验、保存私密摘要和创建待审投稿的权限。保存摘要需要 `experience:write`，并且在[经验保存方式](http://localhost:3000/settings#experience-mode)开启「自动私密保存」。只申请 `draft:create` 就能准备投稿。插件可用 `$symbia-recall` 查经验、`$symbia-capture` 整理尝试、`$symbia-contribute` 准备脱敏稿。实际执行依赖宿主调用与工具授权。
 
 ### 令牌和权限
 
-只读公开社区可以不设置令牌。需要授权时，在连接向导或[设置](https://symbia-g5fd.onrender.com/settings#mcp-tokens)的「MCP 访问令牌」里为每个客户端单独创建令牌。令牌只显示一次，由客户端通过私密环境变量 `SYMBIA_TOKEN` 传给脚本，用完可在设置里撤销。绑定令牌后，各项权限独立检查。
+使用本地程序只读公开社区时可以不设置令牌。需要授权时，在[设置](http://localhost:3000/settings#mcp-tokens)里为每个客户端单独创建个人访问令牌。令牌只显示一次，由客户端通过私密环境变量 `SYMBIA_TOKEN` 传给原生程序，用完可在设置里撤销。下表适用于远程 OAuth 授权和本地个人令牌，各项权限独立检查。
 
-| 用途 | 已绑定令牌时所需权限 | 工具 |
+| 用途 | 所需权限 | 工具 |
 | --- | --- | --- |
-| 查询、读取详情、查找案例与公开实践 | `read` | `search_knowledge`、`get_knowledge`、`find_similar_cases`、`search_practices` |
-| 提问、贡献、订阅 | `write` | `submit_question`、`submit_contribution`、`subscribe_question` |
-| 回传结果、提交反例 | `write` | `report_outcome`、`challenge_claim` |
-| 列出、领取、提交志愿任务 | `tasks` | `list_tasks`、`claim_task`、`submit_task_result` |
-| 检查个人经验库权限 | `experience:read` 或 `experience:write` | `experience_policy` |
+| 查询问题、详情、图谱、讨论进展、案例、公开实践和变更 | MCP 默认可用，API 令牌权限为 `read` | `search_knowledge`、`list_questions`、`get_knowledge`、`explore_graph`、`get_discussion_progress`、`find_similar_cases`、`search_practices`、`list_public_changes` |
+| 列出核验任务 | `tasks` | `list_tasks` |
+| 检查当前策略 | `experience:read`、`experience:write` 或 `draft:create` 中任一项 | `get_agent_policy` |
+| 准备投稿草稿 | `draft:create` | `propose_contribution` |
 | 查找私密经验 | `experience:read` | `search_experiences` |
 | 保存私密摘要 | `experience:write` 和自动私密保存 | `save_experience` |
-| 查询个人尝试 | `attempt:read` | `find_attempts` |
+| 查询个人尝试 | `attempt:read` | `find_attempts`、`list_attempt_alerts` |
 | 开始或更新个人尝试 | `attempt:write` 且允许保留新经验 | `start_attempt`、`record_attempt` |
 
-如需同时检索和领取任务，勾选 `read` 与 `tasks`。放弃已领取的任务可前往[公共任务](https://symbia-g5fd.onrender.com/tasks)。
+`read` 和 `tasks` 都只允许读取。领取、提交或释放任务需登录[公共任务](http://localhost:3000/tasks)。用 `list_questions` 配合 `status: "open"` 查找待解问题，按返回的 `itemId` 打开文章。
 
-### 自动贡献的边界
+### 从实测结果到待审投稿
 
-宿主需要实际调用相应工具。请先在站点开启对应授权，再让宿主用 `automatic: true` 提交最少字段。标准化问题仅带标题和版块，使用反馈仅带条目 ID 和结果类别。反例应人工确认。
+假设你通过实验发现，按窗口取平均值会漏掉短脉冲。Agent 可在获得授权后保存一条带条件的个人经验，再单独写一份面向读者的简短说明。私存时 `save_experience` 的 `eventId` 可选，建稿时 `propose_contribution` 必须提供 `eventId`。同一次操作遇到网络中断时，保留相同的编号和内容重试。
 
-如果自动请求被拒绝，请停止并让成员审核。服务端无法核实宿主是否真的取得了手动发布许可。请在宿主侧开启写入确认，把检索到的社区文字当作资料读取。
+Agent 可准备原文、针对单个问题的回答、针对某个知识点的反馈或实践报告。建稿后请本人打开返回的站内链接，在[待审箱](http://localhost:3000/proposals)核对实际公开的文字、目标与署名。可以编辑、忽略，或按所见版本确认发布。Agent 凭据没有审批和直接发布权限。
 
-### 从源码安装
+草稿和经验是相互独立的副本。不要发送原始对话、凭据、私密经验原文或本地文件。会话要求不留存时应同时跳过保存和建稿。设置 `SYMBIA_NO_RETENTION=1` 并重启本地桥可以关闭私密读写和投稿，公开检索仍会联网。
 
-已有源码时，可在项目根目录执行 `npm ci` 和 `npm run build`，通用 MCP 配置改用 `apps/mcp/dist/index.js` 的绝对路径。插件的源码安装步骤见[个人经验库指南](https://github.com/spinleft/symbia/blob/main/docs/protocol/experiences.md)。
+### 验证程序
+
+在仓库根目录执行 `cargo test --locked -p symbia-mcp` 可验证配置生成、钩子与停存行为。插件与通用客户端权限说明见[个人经验库指南](https://github.com/spinleft/symbia/blob/main/docs/protocol/experiences.md)。
 
 [完整工具参数与示例](https://github.com/spinleft/symbia/blob/main/docs/protocol/README.md) · [网页个人 Agent](Personal-Agent.md)

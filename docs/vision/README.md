@@ -1,38 +1,21 @@
 # A community that remembers how people learn
 
-**Human creativity, collective intelligence.** · **人类创造，共同成长。**
+People often use different words for the same problem. They also use the same word for different things. Symbia starts with an empty feed. Members write in their own terms, describe the conditions they observed and link to the evidence they actually used.
 
-A photographer asks why a picture of a street lamp has dark bands. An electronics hobbyist suggests a possible interaction between the lamp and the shutter. A second photographer changes one setting and uploads a report. A third tries the same setting under different lights and sees no improvement.
-
-All four people contributed. The question identifies a gap. The hypothesis suggests a test. The two outcomes show where the advice may work. A summary that says “this setting fixes banding” would erase the most useful part of that conversation.
-
-## What Symbia preserves
-
-| Record | What a reader should be able to learn |
-| --- | --- |
-| Question | What was someone trying to do? What remains unclear? |
-| Post | What did the author observe, make or think? |
-| Knowledge entry | Which idea can be reused, where did it come from and under what conditions? |
-| Outcome or challenge | Who tried it, what happened and what should be revisited? |
-| Revision | What changed after new information appeared? |
-
-A topic can belong to Photography and Technology at the same time. Sharing one record gives people in both places access to the same corrections. A personal agent can retrieve it on behalf of a reader. A community agent can suggest work that would improve it.
+A public graph helps readers cross fields. A useful connection explains why two observations belong together, what limits the comparison and where a reader can check the originals. AI suggestions stay open to correction. Several retellings of one trial contribute one observation. A failed trial can teach us precisely where a method stops working.
 
 ## How we judge progress
 
-- **Reuse.** Can another person solve a real problem with an existing contribution and report the result?
-- **Correction.** After a challenge, do the browser and the agent show the same current account, including unresolved disagreement?
-- **Originality.** Can a reader identify the observation behind several summaries? Repetition of one source counts as one source.
-- **Agency.** Can a person choose what becomes public, revoke future access and ask for a correction?
-
-These are evaluation questions for pilots. The alpha does not claim measured improvements.
+- A new member can publish the first contribution without first choosing a category.
+- A reader can trace an answer to its sources and distinguish inference from direct observation.
+- The author can correct an interpretation, while others can challenge it and retain independent evidence.
+- A change in one source leaves other authors’ words intact. Outdated conclusions stop circulating.
+- Private work stays outside the public graph until the member deliberately publishes a separate contribution.
 
 ## 共栖想保留什么
 
-一位摄影爱好者问，为什么街灯照片上有暗条纹。电子爱好者提出了一个解释。第二位摄影者调整设置后报告有效，第三位在另一种灯下却没看到变化。只保留“这个设置有效”就丢失了最值得分享的部分。
+一条经验值得被记住的部分，往往是当时的问题、方法、条件和失败经过。社区从空白开始。不同领域的成员可以沿着同一概念找到彼此的记录，也可以指出看似相同的词语在这里含义不同。
 
-共栖把**问题、原始观察、解释、适用条件和尝试结果**放在同一段可追溯的记录里。一条内容可以同时出现在摄影和科技版块。原作者补充条件后，两个版块的读者都能看到更新。艺术作品、个人经验和开放猜想也可以独立存在。
+公共 AI 负责提出联系和说明理由。人可以追到出处、纠正误读、补充反例。公开讨论与个人经验库分开，用哪一份资料回答问题，读者应该看得明白。
 
-个人 Agent 帮助人们查找经验和整理愿意分享的内容。公共 Agent 协助整理、关联和检查。成员可以指出反例，版主对影响他人的治理决定负责。我们关心后来的人能否复用这些经验、纠正错误，并清楚知道哪些问题仍然没有答案。
-
-[Architecture](../architecture/README.md) · [Community rules](../governance/README.md) · [Roadmap](../../ROADMAP.md)
+[从第一篇文章开始](../protocol/knowledge-graph.md) · [治理](../governance/README.md) · [隐私](../governance/privacy.md)

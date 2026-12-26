@@ -1,0 +1,478 @@
+use super::*;
+mod retrieval;
+mod scale;
+mod support {
+    include!("../../postgres/tests/support/mod.rs");
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated *_test database"]
+async fn first_round_before_paid_depth() {
+    support::isolated(|pool| async move {
+        symbia_postgres::migrate(&pool).await.unwrap();
+        symbia_postgres::seed(&pool, true).await.unwrap();
+        coverage(&pool).await.unwrap();
+    })
+    .await
+}
+
+async fn coverage(pool: &PgPool) -> Result<()> {
+    let mut db = pool.acquire().await?;
+    let budget = Budget::load(true)?;
+    run!(
+        db,
+        "INSERT INTO practices(id,author,entry,source)
+        SELECT x::text,CASE WHEN x%2=0 THEN 'alice' ELSE 'bob' END,
+            jsonb_build_object('title','Trial '||x),'manual' FROM generate_series(1,103) x"
+    );
+    run!(
+        db,
+        "UPDATE graph_jobs SET status='done' WHERE stage='extract'"
+    );
+    run!(
+        db,
+        "INSERT INTO claims(id,source_ref,generation,body,excerpt,kind)
+        SELECT source_id,id,generation,body,body,'report' FROM source_refs"
+    );
+    run!(
+        db,
+        "INSERT INTO search_fragments SELECT id,source_ref,generation,0,1,'{}'::jsonb FROM claims"
+    );
+    run!(
+        db,
+        "INSERT INTO fragment_features(claim,channel,feature)
+        SELECT id,'method','trial' FROM claims"
+    );
+    run!(db,"INSERT INTO graph_jobs(source_ref,generation,stage,claim)
+        SELECT source_ref,generation,v.stage,id FROM claims CROSS JOIN (VALUES('first'),('extra')) v(stage)
+        WHERE id::int<=100");
+    for round in 1..=100 {
+        assert!(step(pool, &budget).await?);
+        if round == 40 || round == 80 || round == 100 {
+            assert_eq!(
+                run!(
+                    db,
+                    "SELECT DISTINCT claim FROM graph_jobs WHERE stage='first' AND status='checked'"
+                ),
+                round
+            );
+            assert_eq!(
+                run!(db, "SELECT * FROM usage_ledger WHERE workload='extra'"),
+                0
+            );
+        }
+    }
+    assert!(step(pool, &budget).await?);
+    assert_eq!(
+        run!(db, "SELECT * FROM usage_ledger WHERE workload='extra'"),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated *_test database"]
+async fn reservations_and_late_usage() {
+    support::isolated(|pool| async move {
+        symbia_postgres::migrate(&pool).await.unwrap();
+        meter_test(&pool).await.unwrap();
+    })
+    .await
+}
+
+async fn meter_test(pool: &PgPool) -> Result<()> {
+    let configured = |unit: &str| {
+        Budget::from_settings(false, |k| {
+            match k {
+                "PUBLIC_BUDGET_UNIT" => unit,
+                "PUBLIC_BUDGET_TOKENS" | "PUBLIC_ANSWER_BUDGET_TOKENS" => "16384",
+                "PUBLIC_BUDGET_USD" => "1",
+                "PUBLIC_LLM_BASE_URL" => "https://provider.example",
+                "PUBLIC_LLM_API_KEY" => "local-meter-test",
+                "PUBLIC_LLM_MODEL" => "test-model",
+                _ => "",
+            }
+            .to_owned()
+        })
+    };
+    let budget = configured("tokens")?;
+    async fn reserve(pool: &PgPool, budget: &Budget, stage: &str) -> Result<Option<String>> {
+        let mut tx = pool.begin().await?;
+        let key = budget.claim(&mut tx, &id(), stage, "person").await?;
+        tx.commit().await?;
+        Ok(key)
+    }
+    let (a, b) = tokio::join!(
+        reserve(pool, &budget, "extract"),
+        reserve(pool, &budget, "answer")
+    );
+    let (a, b) = (a?, b?);
+    assert_ne!(a.is_some(), b.is_some());
+    let debit = a.or(b).unwrap();
+    let mut db = pool.acquire().await?;
+    assert_eq!(budget.info(pool).await?["spent"], 16384);
+    settle(pool, &debit, &Completion::default()).await?;
+    assert!(reserve(pool, &budget, "first").await?.is_none());
+    run!(
+        db,
+        "UPDATE usage_ledger SET run_status='failed',failure_code='interrupted' WHERE id=$1",
+        &debit
+    );
+    settle(
+        pool,
+        &debit,
+        &Completion {
+            total: Some(17),
+            ..Default::default()
+        },
+    )
+    .await?;
+    settle(pool, &debit, &Completion::demo(V::Null)).await?;
+    assert_eq!(budget.info(pool).await?["spent"], 17);
+    let row = one!(
+        db,
+        "SELECT status,token_amount,run_status FROM usage_ledger WHERE id=$1",
+        &debit
+    );
+    assert_eq!(
+        row,
+        json!({"status":"charged","token_amount":17,"run_status":"failed"})
+    );
+    assert!(finish(&mut db, &debit, "succeeded", None).await.is_err());
+    let budget = configured("usd")?;
+    assert!(reserve(pool, &budget, "first").await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated *_test database"]
+async fn public_graph_and_answers() {
+    support::isolated(|pool| async move {
+        symbia_postgres::migrate(&pool).await.unwrap();
+        symbia_postgres::seed(&pool, true).await.unwrap();
+        graph_test(&pool).await.unwrap();
+    })
+    .await
+}
+
+async fn graph_test(pool: &PgPool) -> Result<()> {
+    let budget = Budget::load(true)?;
+    let mut db = pool.acquire().await?;
+    assert!(next_pending_seconds(pool).await?.is_none());
+    run!(db,"INSERT INTO items(id,title,body,author,status) VALUES
+        ('q','烧制记录','只能试验十二次。','alice','published'),
+        ('m','adaptive sequential design','Use the last optical measurement for the next run.','bob','published'),
+        ('gone','Withdrawn record','Do not learn this','bob','withdrawn')");
+    run!(
+        db,
+        "INSERT INTO revisions(item,version,title,body,status,actor)
+        SELECT id,version,title,body,status,author FROM items"
+    );
+    run!(
+        db,
+        "INSERT INTO questions(id,item,author,body,status,revision) VALUES
+          ('one','q','alice','有限预算如何逐次安排烧制？','open',1),
+          ('two','q','bob','怎样记录失败条件？','open',1)"
+    );
+    run!(
+        db,
+        "INSERT INTO comments(id,item,author,body,question_id) VALUES
+          ('note','q','bob','The result was measured after each trial.',NULL),
+          ('reply','q','alice','烧制时逐次记录失败条件。','two')"
+    );
+    run!(
+        db,
+        "INSERT INTO practices(id,author,entry,source)
+        VALUES('standalone','bob','{\"title\":\"independent practice\"}','manual')"
+    );
+    run!(
+        db,
+        "INSERT INTO evidence(id,item,author,source,outcome,body)
+        VALUES('failure','q','bob','manual','failure','The whole batch was fired at once.')"
+    );
+    let question = json!({"questionId":"one","version":1,"supplementId":"note","confirmed":true});
+    let mut tx = pool.begin().await?;
+    // The thread rule also applies before any claims have been extracted.
+    let raw = context(&mut tx, &question).await?;
+    assert!(!raw.iter().any(|r| r["source_id"] == "reply"));
+    let raw = context(&mut tx, &json!({"questionId":"two","version":1})).await?;
+    assert!(raw.iter().any(|r| r["source_id"] == "reply"));
+    run!(
+        tx,
+        "INSERT INTO comments(id,item,author,body) VALUES('foreign','m','bob','Another item')"
+    );
+    assert!(
+        context(
+            &mut tx,
+            &json!({"questionId":"one","version":1,"supplementId":"foreign"})
+        )
+        .await
+        .is_err()
+    );
+    tx.rollback().await?;
+    assert_eq!(run!(db, "SELECT * FROM graph_jobs"), 8);
+    for _ in 0..64 {
+        if !step(pool, &budget).await? {
+            break;
+        }
+    }
+    let stats = rows!(db, "SELECT stage,status,result,attempts FROM graph_jobs");
+    assert!(
+        stats
+            .iter()
+            .all(|j| matches!(s(j, "status"), "checked" | "done" | "no_candidate")),
+        "{stats:?}"
+    );
+    assert!(run!(db, "SELECT * FROM live_claims") >= 5);
+    assert!(run!(db, "SELECT * FROM live_relations") >= 1);
+    assert_eq!(run!(db, "SELECT * FROM graph_jobs WHERE stage='extra'"), 0);
+    assert_eq!(
+        run!(
+            db,
+            "SELECT c.* FROM live_claims c JOIN source_refs s ON s.id=c.source_ref
+        WHERE s.kind='question' AND c.kind='question'"
+        ),
+        2
+    );
+    run!(
+        db,
+        "INSERT INTO item_links(item,version,target,target_version,purpose)
+        VALUES('q',1,'m',1,'evidence')"
+    );
+    for invalid in [
+        json!({"questionId":"one","version":1}),
+        json!({"questionId":"one","version":2,"confirmed":true}),
+        json!({"questionId":"q","version":1,"confirmed":true}),
+        json!({"questionId":"one","version":1,"confirmed":true,"supplementId":"unknown"}),
+        json!({"questionId":"one","version":1,"confirmed":true,"supplementId":"reply"}),
+        json!({"questionId":"one","version":1,"confirmed":true,"draft":"must never be sent"}),
+    ] {
+        assert!(
+            answer(pool, &budget, "alice", &invalid, None)
+                .await
+                .is_err()
+        );
+    }
+    run!(db, "UPDATE agents SET enabled=false WHERE id='reviewer'");
+    assert!(
+        answer(pool, &budget, "alice", &question, None)
+            .await
+            .is_err()
+    );
+    run!(db, "UPDATE agents SET enabled=true WHERE id='reviewer'");
+    assert_eq!(
+        run!(db, "SELECT * FROM usage_ledger WHERE purpose='answer'"),
+        0
+    );
+    assert_eq!(run!(db, "SELECT * FROM graph_jobs WHERE stage='extra'"), 0);
+    let target = one!(
+        db,
+        "SELECT c.id FROM live_claims c JOIN source_refs r ON r.id=c.source_ref
+        WHERE r.source_id='m' ORDER BY c.id LIMIT 1"
+    );
+    run!(db,"INSERT INTO evidence(id,item,author,source,outcome,body,claim_id)
+        VALUES('specific','m','bob','manual','failure','The second measurement was unavailable.',$1)",s(&target,"id"));
+    run!(
+        db,
+        "UPDATE claims SET status='disputed' WHERE id=$1",
+        s(&target, "id")
+    );
+    let mut tx = pool.begin().await?;
+    let selected = context(&mut tx, &question).await?;
+    assert!(!selected.iter().any(|x| x["source_id"] == "reply"));
+    let same_thread = context(
+        &mut tx,
+        &json!({"questionId":"two","version":1,"supplementId":"reply"}),
+    )
+    .await?;
+    assert_eq!(same_thread[1]["source_id"], "reply");
+    let ranked = context(&mut tx, &json!({"questionId":"two","version":1})).await?;
+    assert!(
+        ranked
+            .iter()
+            .any(|x| x["source_id"] == "reply" && x["claim"].is_string())
+    );
+    let payload = answer_input(&selected);
+    assert_eq!(payload["question"], "有限预算如何逐次安排烧制？");
+    assert!(s(&payload["sources"][0], "text").contains("烧制记录"));
+    assert!(
+        selected
+            .iter()
+            .all(|x| x["kind"] != "question" && x["point_kind"] != "question")
+    );
+    let counter = selected
+        .iter()
+        .find(|x| x["source_id"] == "specific")
+        .unwrap();
+    assert_eq!(counter["targets"], json!([target["id"]]));
+    // A cross-thread conflict cannot be silently stripped from the evidence.
+    assert_eq!(
+        run!(
+            tx,
+            "INSERT INTO relations(left_claim,right_claim,kind,reason)
+         SELECT $1,c.id,'conflicts','contradictory conditions'
+         FROM live_claims c JOIN source_refs r ON r.id=c.source_ref
+         WHERE r.kind='comment' AND r.source_id='reply'",
+            s(&target, "id")
+        ),
+        1
+    );
+    let filtered = context(&mut tx, &question).await?;
+    assert!(
+        filtered
+            .iter()
+            .all(|x| x["source_id"] != "reply" && x["claim"] != target["id"])
+    );
+    tx.rollback().await?;
+    let first = answer(pool, &budget, "alice", &question, Some("nonce")).await?;
+    let again = answer(pool, &budget, "alice", &question, Some("nonce")).await?;
+    assert_eq!(first["reused"], false);
+    assert_eq!(again["reused"], true);
+    assert_eq!(first["answer"]["itemId"], "q");
+    assert_eq!(first["answer"]["questionId"], "one");
+    assert_eq!(first["answer"]["question"], "有限预算如何逐次安排烧制？");
+    assert_eq!(
+        run!(
+            db,
+            "SELECT * FROM graph_jobs j JOIN source_refs r ON r.id=j.source_ref
+        WHERE j.stage='extra' AND r.kind='question' AND r.source_id='two'"
+        ),
+        0
+    );
+    assert_eq!(
+        run!(
+            db,
+            "SELECT DISTINCT d.claim FROM block_inputs d JOIN source_refs r ON d.source_ref=r.id
+        WHERE r.source_id='m' AND d.claim IS NOT NULL"
+        ),
+        2
+    );
+    assert!(
+        first["answer"]["blocks"][0]["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["id"] == "failure")
+    );
+    assert_eq!(
+        run!(db, "SELECT * FROM usage_ledger WHERE purpose='answer'"),
+        1
+    );
+    let mut other = question.clone();
+    other["questionId"] = json!("two");
+    assert!(
+        answer(pool, &budget, "alice", &other, Some("nonce"))
+            .await
+            .is_err()
+    );
+    let second = answer(pool, &budget, "alice", &other, Some("other")).await?;
+    assert_eq!(second["reused"], false);
+    assert_ne!(first["answer"]["id"], second["answer"]["id"]);
+    assert_eq!(second["answer"]["question"], "怎样记录失败条件？");
+    assert_eq!(second["answer"]["itemId"], "q");
+    assert_eq!(
+        run!(db, "SELECT * FROM usage_ledger WHERE purpose='answer'"),
+        2
+    );
+    run!(
+        db,
+        "INSERT INTO corrections(claim,version,author,body)
+        SELECT c.id,c.version,r.author,'The batches were simultaneous.' FROM live_claims c
+        JOIN source_refs r ON r.id=c.source_ref WHERE r.source_id='note'"
+    );
+    run!(
+        db,
+        "UPDATE claims SET active=false WHERE id IN (SELECT claim FROM corrections)"
+    );
+    run!(
+        db,
+        "UPDATE source_refs SET generation=generation+1,correction='The batches were simultaneous.' WHERE source_id='note'"
+    );
+    assert_eq!(run!(db, "SELECT * FROM visible_answers"), 0);
+    assert_eq!(
+        run!(
+            db,
+            "SELECT * FROM graph_jobs WHERE stage='reassess' AND status='pending'"
+        ),
+        1
+    );
+    assert!(step(pool, &budget).await?);
+    assert_eq!(
+        run!(
+            db,
+            "SELECT * FROM live_claims WHERE body='The batches were simultaneous.'"
+        ),
+        1
+    );
+    // Separate corrections to two points may arrive before the first review
+    // starts. Only their own spans are replaced, once each.
+    for (n, note) in ["First amendment", "Second amendment"].iter().enumerate() {
+        let target = one!(
+            db,
+            "SELECT c.id,c.source_ref FROM live_claims c JOIN source_refs r ON r.id=c.source_ref
+            WHERE r.source_id='m' ORDER BY c.id LIMIT 1"
+        );
+        let source = s(&target, "source_ref");
+        run!(
+            db,
+            "INSERT INTO corrections(claim,version,author,body) SELECT id,version,'bob',$2 FROM claims WHERE id=$1",
+            s(&target, "id"),
+            note
+        );
+        run!(
+            db,
+            "UPDATE claims SET active=false WHERE id=$1",
+            s(&target, "id")
+        );
+        run!(
+            db,
+            "UPDATE claims SET generation=generation+1 WHERE source_ref=$1 AND active",
+            source
+        );
+        run!(
+            db,
+            "UPDATE search_fragments f SET generation=f.generation+1 FROM claims c
+            WHERE f.claim=c.id AND c.active AND f.source_ref=$1",
+            source
+        );
+        run!(
+            db,
+            "UPDATE source_refs SET generation=generation+1,correction=$2 WHERE id=$1",
+            source,
+            note
+        );
+        assert_eq!(
+            run!(db, "SELECT * FROM live_claims WHERE source_ref=$1", source),
+            1 - n as u64
+        );
+    }
+    assert!(step(pool, &budget).await?);
+    assert!(step(pool, &budget).await?);
+    assert_eq!(
+        run!(
+            db,
+            "SELECT * FROM live_claims WHERE body IN ('First amendment','Second amendment')"
+        ),
+        2
+    );
+    run!(
+        db,
+        "UPDATE items SET status='withdrawn',version=2 WHERE id='q'"
+    );
+    run!(
+        db,
+        "INSERT INTO revisions(item,version,title,body,status,actor)
+        SELECT id,version,title,body,status,author FROM items WHERE id='q'"
+    );
+    assert!(
+        answer(pool, &budget, "alice", &question, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        run!(db, "SELECT * FROM usage_ledger WHERE purpose='answer'"),
+        2
+    );
+    cleanup(pool).await?;
+    Ok(())
+}

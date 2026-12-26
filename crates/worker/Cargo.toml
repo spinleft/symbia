@@ -1,0 +1,9 @@
+[package]
+name = "symbia-worker"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+symbia-server = {path="../server"}

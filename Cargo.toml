@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/app",
+    "crates/client",
+    "crates/contracts",
+    "crates/desktop",
+    "crates/domain",
+    "crates/identity",
+    "crates/images",
+    "crates/inference",
+    "crates/mcp",
+    "crates/personal",
+    "crates/postgres",
+    "crates/server",
+    "crates/ui",
+    "crates/web",
+    "crates/worker",
+    "crates/xtask",
+]
+default-members = ["crates/server", "crates/worker", "crates/mcp", "crates/domain", "crates/app", "crates/postgres", "crates/inference", "crates/contracts", "crates/identity", "crates/personal", "crates/images", "crates/client", "crates/xtask"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0-alpha"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+symbia-contracts = { path = "crates/contracts" }
+symbia-postgres = { path = "crates/postgres" }
+symbia-domain = { path = "crates/domain" }
+symbia-identity = { path = "crates/identity" }
+symbia-inference = { path = "crates/inference" }
+symbia-app = { path = "crates/app" }
+symbia-personal = { path = "crates/personal" }
+symbia-client = { path = "crates/client" }
+symbia-ui = { path = "crates/ui" }
+symbia-images = { path = "crates/images" }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio","tls-rustls","postgres","chrono","json","uuid","rust_decimal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["full"] }
+url = "2"
+anyhow = "1"
+thiserror = "2"
+sha2 = "0.10"
+hex = "0.4"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+reqwest = { version = "0.12", default-features = false, features = ["json","rustls-tls"] }
+rust_decimal = "1"
+
+[profile.dev]
+debug = 0

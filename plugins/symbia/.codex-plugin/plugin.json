@@ -1,12 +1,12 @@
 {
   "name": "symbia",
-  "version": "0.1.0",
-  "description": "Recall private Symbia experiences and save concise summaries of real attempts with opt-in capture.",
+  "version": "0.2.0",
+  "description": "Check community evidence, recall or save authorized personal lessons, and prepare contributions for the member to review.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Symbia · 共栖",
-    "shortDescription": "Find and save personal experience summaries",
+    "shortDescription": "Search Symbia, remember lessons and propose drafts",
     "category": "Productivity"
   }
 }

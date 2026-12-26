@@ -1,0 +1,82 @@
+/* The guide is independent of the optional WebAssembly application. */
+[hidden] { display: none !important }
+main { width: min(100% - 2.25rem, 64rem) }
+main > h1 { margin: 1.15em 0 .2em; letter-spacing: -.04em }
+section[data-workspace] { background: transparent; border: none; padding: 0; margin-top: 0 }
+#setup { --soft: color-mix(in srgb, var(--accent) 8%, var(--surface)); --warn: #98430c; font-size: .95rem; line-height: 1.65 }
+#setup p { margin: .65rem 0 }
+#setup button, #setup a { font-size: .92rem; font-weight: 550 }
+#setup button { line-height: 1.45 }
+#setup .line, #setup .intro, #setup .actions, #setup .endpoint { display: flex; align-items: center; gap: .75rem; justify-content: space-between }
+#setup .intro { color: var(--muted); margin-bottom: 1.05rem }
+#setup .intro a { white-space: nowrap }
+#setup .layout { display: grid; grid-template-columns: 17.5rem minmax(0,1fr); align-items: start; gap: 1.2rem }
+#setup .picker, #setup .setup-card { border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); box-shadow: 0 3px 10px #143c3005 }
+#setup .picker { padding: .7rem }
+#setup .picker label { display: block; margin: .35rem .65rem .65rem; color: var(--muted); font-size: .86rem; font-weight: 650 }
+#agent-select { display: none }
+#agents { display: grid; gap: .15rem }
+#agents button { display: flex; justify-content: start; align-items: center; gap: .7em; text-align: left; padding: .48rem .55rem; border: 1px solid transparent; border-radius: .65rem; color: var(--ink); background: transparent; font-weight: 500 }
+#agents button:hover { background: var(--paper) }
+#agents button[aria-pressed=true] { color: var(--accent); font-weight: 680; background: var(--soft); border-color: color-mix(in srgb, var(--accent) 27%, var(--surface)) }
+#agents button[aria-pressed=true]::after { content: ""; width: .45rem; height: .45rem; border-radius: 50%; background: currentColor; margin-inline-start: auto; flex-shrink: 0 }
+#agents .monogram { font: 700 .78rem/1 system-ui; text-align: center; letter-spacing: -.04em; flex: 0 0 1.9rem; height: 1.9rem; display: grid; place-items: center; border-radius: .52rem; color: var(--tone); background: color-mix(in srgb, currentColor 9%, var(--surface)) }
+#setup .panels { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: 1rem }
+#setup .setup-card { padding: clamp(1.15rem, 2.7vw, 1.65rem) }
+#setup .setup-card h2 { display: flex; gap: .45rem; align-items: center; font-size: 1.35rem; margin: 0; letter-spacing: -.02em }
+#setup .badge { white-space: nowrap; color: var(--accent); background: var(--soft); padding: .18rem .65rem; font-size: .8rem; border-radius: 1rem }
+#setup #install-prompt { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: .91rem; line-height: 1.7; max-height: 22rem }
+#setup #plugin-guide, #setup #skill-guide { overflow-wrap: anywhere; font-size: .93rem }
+#setup #method { color: var(--muted) }
+#setup h3 { font-size: .95rem; margin: 1.3rem 0 .48rem }
+#setup .endpoint { border: 1px solid var(--line); background: var(--paper); padding: .45rem .8rem; border-radius: .65rem }
+#setup pre { font-size: .87rem; line-height: 1.58; margin: .65rem 0; max-height: 15rem }
+#setup code { font-size: .86rem }
+#setup .actions { justify-content: start; flex-wrap: wrap; margin: 1.2rem 0 .35rem }
+#setup .text { border: 0; background: none; color: var(--accent); white-space: nowrap; padding: .35rem .1rem }
+#setup .text:hover { text-decoration: underline }
+#setup .primary, #setup .secondary { display: inline-flex; align-items: center; justify-content: center; gap: .45em; padding: .62rem 1rem; min-height: 2.65rem; line-height: 1.4; border-radius: .6rem; text-decoration: none }
+#setup .primary { background: var(--accent); color: var(--surface); border: 1px solid var(--accent); font-weight: 650 }
+#setup .secondary { color: var(--accent); border: 1px solid var(--line); background: var(--surface) }
+#setup .primary:hover { filter: brightness(1.12) }
+#setup .secondary:hover { background: var(--soft) }
+#setup svg { width: 1.22em; height: 1.22em; color: var(--accent); fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+#setup summary { font-size: .9rem; font-weight: 550 }
+#setup details { border-top: 1px solid var(--line); margin: 1.05rem 0 -.3rem; padding-top: .75rem }
+#setup #wb-skills { padding: 1rem 0 .2rem }
+#setup #wb-skills nav { margin-top: .35rem }
+#setup #diagnostic h2 { font-size: 1.12rem }
+#setup #run-test { font-size: .88rem; min-height: 2.25rem; padding: .42rem .8rem }
+#setup #result, #setup #install-help, #setup .muted { color: var(--muted); font-size: .9rem }
+#setup #prompt-note, #setup #action-note, #setup #receipt { color: var(--accent); margin-top: .7rem; font-size: .92rem }
+#setup #stages { display: grid; list-style: none; margin: .6rem 0; padding: 0; gap: .25rem; font-size: .9rem }
+#stages li { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; color: var(--muted) }
+#stages li span { white-space: nowrap }
+#stages [data-state=ok] span, #setup #result[data-state=ok] { color: var(--accent) }
+#setup .warning, #setup [role=status][data-state=failed], #stages [data-state=failed] { color: var(--warn) !important }
+#manual { margin: 2.25rem 0 .7rem; padding-top: 1em; border-top: 1px solid var(--line) }
+@media (prefers-color-scheme:dark) {
+  #setup { --warn:#ffb684 }
+  #agents .monogram { color: color-mix(in srgb, var(--tone), white 57%) }
+}
+@media (max-width: 790px) {
+  #setup .layout { grid-template-columns: minmax(0,1fr); gap: .9rem }
+  #agents { display: none }
+  #setup .picker { padding: .8rem 1rem; display: flex; gap: .8rem; align-items: center }
+  #setup .picker label { margin: 0; white-space: nowrap }
+  #agent-select { display: block; flex: 1; min-width: 0; font: inherit; font-size: 1rem; font-weight: 600; background: var(--paper); color: var(--ink); padding: .55rem; border: 1px solid var(--line); border-radius: .55rem }
+  #setup .setup-card h2 { font-size: 1.13rem }
+  #setup .intro { align-items: baseline }
+  #setup .actions { gap: .55rem }
+  #setup .actions > * { flex: auto; padding-inline: .6rem }
+  #setup summary { padding: .5rem 0 }
+}
+@media(max-width: 470px) {
+  main { width: calc(100% - 1.5rem) }
+  #setup .setup-card { padding: 1rem }
+  #setup .actions > * { width: 100% }
+  #setup .intro { flex-wrap: wrap; gap: 0 }
+  #setup .endpoint { padding: .42rem .6rem }
+  #setup .badge { font-size: .74rem }
+  #setup .picker { padding: .75rem }
+}

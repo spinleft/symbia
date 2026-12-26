@@ -1,5 +1,5 @@
-node_modules/
-**/dist/
+/tools/browser/node_modules/
+/symbia-marketplace/
 .env
 .env.*
 !.env.example
@@ -10,10 +10,10 @@ test-results/
 *.log
 *.dump
 *.bak
-*.tsbuildinfo
 .vscode/
 .idea/
 .DS_Store
 *.pem
 *.key
 *.local
+/target/

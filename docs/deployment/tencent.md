@@ -1,0 +1,121 @@
+# opensymbia.com 上线手册
+
+适用腾讯云 Lighthouse 新加坡、Ubuntu Server 24.04 LTS x86_64、2 核 4 GB。首次安装使用全新 PostgreSQL 17 卷。旧版数据库没有直接升级路径，先保留 Neon 与原站，不要把旧库导入生产卷。切换前确认是否需要单独迁移历史内容。
+
+## 1. 把完整版本发布到 GHCR
+
+现有 `.github/workflows/rust.yml` 在 main 推送或 Actions → Symbia → Run workflow 选择 main 时运行。PR 只测试。服务端测试和容器验收均通过才发布，桌面端矩阵独立运行。镜像由 Linux AMD64 runner 构建，验收后的同一份镜像通过一天有效的 Actions artifact 交给 publish。只给 publish 作业 packages:write。无需在 GitHub 存服务器 SSH 密钥、数据库密码或 GHCR 写入 PAT。
+
+在 Windows 仓库根目录先执行下面的检查。有其他开发改动时，先把准备上线的完整代码及新增源文件单独审查并提交，尤其是当前 Rust 工作区和迁移清单。不要把 .env 或生产凭据加入版本控制。工作流中已有的改动也要审查。若 main 有保护规则，改用分支和 PR 合并。
+
+```powershell
+git status --short
+git diff -- .github/workflows/rust.yml
+git add -- .github/workflows/rust.yml deploy docs/deployment/tencent.md
+git diff --cached --stat
+git diff --cached --check
+git commit -m "Publish tested Symbia images and deploy via Compose"
+git push origin main
+```
+
+查看 [运行记录](https://github.com/spinleft/symbia/actions/workflows/rust.yml)。首次发布等待 publish 成功，在日志核对 `ghcr.io/spinleft/symbia:sha-完整提交号` 与 `:stable`。只有尚处于 main 顶端的提交才更新 stable。若报 permission_denied，检查仓库允许 Actions 发布包，以及已有同名包 Package settings → Manage Actions access 对 spinleft/symbia 授予 Write。保护 main，对工作流变更进行审查，限制包写权限，拥有 stable 写权限的人可以改变线上代码。
+
+## 2. 初始化新服务器
+
+腾讯云防火墙仅给管理 IP 放行 TCP 22，对公网放行 TCP 80、443。勿开放 3000 和 5432。Cloudflare 的 opensymbia.com 区域添加 A 记录，名称 @，值为服务器公网 IPv4。先使用仅 DNS，检查有无冲突记录及失效 AAAA。若已有线上流量，等第 4 步本机验收通过后才切 DNS。
+
+SSH 登录后执行 `sudo -i`，下文均使用 root。只在新装 Ubuntu 24.04 上执行。已装 Docker 的主机先核实版本，跳过重复安装。使用近期 Docker Compose 插件（建议 v2.24.4 或更高，需支持 !reset 和 --wait）。
+
+```bash
+apt-get update
+apt-get install -y ca-certificates curl git openssl caddy
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" > /etc/apt/sources.list.d/docker.list
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+systemctl enable --now docker
+docker compose version
+```
+
+## 3. 拉取发布版，配置一次性凭据
+
+GitHub 公开仓库的包仍可能是私有的。公开包可以匿名拉取。私有包使用有包读取权限的账号，生成仅含 read:packages 的 classic PAT。执行 `docker login ghcr.io -u spinleft`，在密码提示处粘贴令牌。凭据保存在 root 的 Docker 配置，限制访问并在令牌过期前轮换。无需发给他人。
+
+```bash
+docker pull ghcr.io/spinleft/symbia:stable
+rev=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' ghcr.io/spinleft/symbia:stable)
+echo "$rev"
+```
+
+与 Actions 成功发布的 40 位提交号对照，一致后再执行。不要直接运行未经审查的远端脚本。
+
+```bash
+git clone https://github.com/spinleft/symbia.git /root/symbia-release
+cd /root/symbia-release
+git checkout --detach "$rev" && bash deploy/test-update.sh && bash deploy/install.sh
+nano /etc/symbia/instance.env
+```
+
+安装脚本复制运行文件到 /opt/symbia，生成数据库密码和加密密钥，不覆盖已有环境文件。单独加密保管该文件，勿在更新时重新生成密钥。默认模型预算为零。保持 TRUST_PROXY=off，直至确认代理信任边界。个人 GitHub 账号在 [OAuth Apps](https://github.com/settings/developers) 为生产站新建 OAuth App：
+
+- Homepage URL 填 `https://opensymbia.com`
+- Authorization callback URL 填 `https://opensymbia.com/api/v1/auth/github/callback`
+- 写入 GITHUB_CLIENT_ID、GITHUB_CLIENT_SECRET 和 ADMIN_GITHUB_ID。最后一项是首次登录前设置的数字 ID，可通过 `curl -fsS https://api.github.com/users/spinleft` 查看顶层 id。
+- 确认 SITE_URL=https://opensymbia.com，无末尾斜杠。POSTGRES_PASSWORD 仅用于初始化新卷，修改文件不会替现有数据库改密码。
+
+## 4. 验收后再启用自动更新
+
+```bash
+systemctl start symbia-update.service
+journalctl -u symbia-update.service -n 40 --no-pager
+curl -fsS http://127.0.0.1:3000/healthz
+cat /var/lib/symbia/current
+```
+
+应看到 Healthy、HTTP 成功和 ghcr.io/spinleft/symbia@sha256 摘要。若失败先排查，勿继续切流量。首次服务启动会拉取 PostgreSQL 并初始化数据库。以下 Caddy 配置用于空白主机，已有其他网站时仅合并相应站点段。
+
+```bash
+caddy validate --config /opt/symbia/deploy/Caddyfile --adapter caddyfile
+cp -n /etc/caddy/Caddyfile /etc/caddy/Caddyfile.before-symbia
+install -m 644 /opt/symbia/deploy/Caddyfile /etc/caddy/Caddyfile
+systemctl enable --now caddy
+systemctl reload caddy
+curl -fsS --retry 6 --retry-delay 5 --retry-all-errors https://opensymbia.com/healthz
+```
+
+证书就绪后可启用 Cloudflare 代理并设 SSL/TLS 为 Full (strict)，不要对 API、登录、MCP 或个性化 HTML 设置全站缓存。复测 HTTPS，打开 /new 和 /connect，用管理员账号完成 GitHub 登录。确认无误再执行：
+
+```bash
+systemctl enable --now symbia-update.timer
+systemctl list-timers symbia-update.timer
+```
+
+之后每次 main 发布成功，服务器约每 5 分钟检查 stable。未变更不重启。普通更新先备份，再仅替换 web，单机切换会短暂中断。数据库不自动升级。下次发布后对照 Actions 中 stable 的摘要与 current 文件验证真正上线。CI 成功仅表示镜像发布成功。
+
+## 5. 日常管理与恢复
+
+在 root 会话定义快捷命令。若首次安装未完成，使用 pending 代替 current。禁止执行 down -v 或清理生产卷。
+
+```bash
+cd /opt/symbia
+stack() {
+  SYMBIA_IMAGE="$(cat /var/lib/symbia/current 2>/dev/null || cat /var/lib/symbia/pending)" \
+    docker compose -p opensymbia --env-file /etc/symbia/instance.env \
+    -f compose.yaml -f deploy/production.yaml "$@"
+}
+stack ps
+stack logs --tail 80 web
+journalctl -u symbia-update.service -n 60 --no-pager
+df -h /
+docker system df
+```
+
+- 立即检查更新用 `systemctl start symbia-update.service`。只改了环境变量时，先暂停计时器，在服务空闲时执行 `stack up -d --no-build --pull never --no-deps --wait --force-recreate web`，验收后恢复计时器。
+- 暂停用 `systemctl stop symbia-update.timer`，确认 service 已结束。回退上一个健康版本用 `bash deploy/update.sh rollback`，需已有 previous 和本地镜像。手动指定已审查版本用 `bash deploy/update.sh apply ghcr.io/spinleft/symbia@sha256:完整摘要`。两者均会暂停自动更新。先修复或撤回错误的 stable，再恢复。
+- 健康检查失败会写 paused，有上一版时尝试自动回退。首次安装失败没有可回退版本，修正配置后可执行 `bash deploy/update.sh apply "$(cat /var/lib/symbia/pending)"`。恢复更新用 `rm -f /var/lib/symbia/paused && systemctl enable --now symbia-update.timer && systemctl start symbia-update.service`。
+- Compose 指纹变化时，核对发布提交中的 compose.yaml、deploy/production.yaml 和环境变量，保留旧文件，停止计时器后手动同步匹配文件并重新验收。迁移目录变化会阻止自动与手动脚本升级。应在隔离的测试库验证迁移和恢复，再制定专门升级方案。不要直接删状态文件跳过检查。
+- 更新前的 pg_dump 位于 /var/lib/symbia/backups，仅为本地快照。回退镜像不会撤销数据写入。另设每日异地备份，定期在新库验证恢复，监控空间并在确认备份可用后清理旧快照和无用镜像。保留 current、previous 对应镜像，避免盲目 prune。
+
+参考 [Docker Ubuntu](https://docs.docker.com/engine/install/ubuntu/)、[GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)、[项目部署约束](README.md)。

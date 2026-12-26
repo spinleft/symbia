@@ -10,7 +10,7 @@ body:
     id: environment
     attributes:
       label: Version and environment / 版本与运行环境
-      placeholder: 0.1.0-alpha · Node 24 · demo · Windows · browser or MCP client
+      placeholder: 0.1.0-alpha · Rust 1.100 · PostgreSQL 17 · Windows · browser or MCP client
     validations:
       required: true
   - type: textarea

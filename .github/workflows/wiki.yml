@@ -4,13 +4,13 @@ on:
   pull_request:
     paths:
       - 'docs/wiki/**'
-      - 'scripts/wiki.mjs'
+      - 'crates/xtask/**'
       - '.github/workflows/wiki.yml'
   push:
     branches: [main]
     paths:
       - 'docs/wiki/**'
-      - 'scripts/wiki.mjs'
+      - 'crates/xtask/**'
       - '.github/workflows/wiki.yml'
   workflow_dispatch:
 
@@ -24,16 +24,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-      - run: node scripts/wiki.mjs
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - run: cargo run --locked -p xtask -- wiki
 
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: write
     concurrency:
@@ -44,9 +42,7 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
       - name: Clone the existing Wiki
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,7 +50,7 @@ jobs:
           git -c credential.helper='!gh auth git-credential' clone --depth=1 \
             "https://github.com/${GITHUB_REPOSITORY}.wiki.git" "$RUNNER_TEMP/wiki"
       - name: Render Markdown and check for direct Wiki edits
-        run: node scripts/wiki.mjs "$RUNNER_TEMP/wiki"
+        run: cargo run --locked -p xtask -- wiki "$RUNNER_TEMP/wiki"
       - name: Publish changed pages
         env:
           GH_TOKEN: ${{ github.token }}

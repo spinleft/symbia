@@ -1,0 +1,4 @@
+services:
+  web:
+    image: ${SYMBIA_IMAGE:?Run deploy/update.sh to select a tested image}
+    build: !reset null
