@@ -41,7 +41,9 @@ Members can publish without a model. To enable graph processing, set `PUBLIC_LLM
 
 ## Connect your own agent
 
-Open [Connect an agent](http://localhost:3000/connect), select your client, click **复制安装提示词** (Copy installation prompt) and send it to that agent. You can also browse [all 12 installation prompts](http://localhost:3000/connect/prompts.md). These links use the local demo. On a self-hosted instance, open `/connect` on your own site.
+Use the same prompt to install, check for updates or repair. See [signed updates](docs/protocol/agent-updates.md) and [native marketplaces](docs/protocol/agent-marketplaces.md).
+
+Open [Connect an agent](http://localhost:3000/connect), select your client, click **复制接入提示词** (Copy setup prompt) and send it to that agent. You can also browse [all 12 setup prompts](http://localhost:3000/connect/prompts.md). These links use the local demo. On a self-hosted instance, open `/connect` on your own site.
 
 - **Install MCP and skills.** Each client ZIP includes `INSTALL.txt`. Codex and Claude Code use `marketplace/`. Qoder CLI, Qoder IDE, Cursor and Gemini CLI use `plugin/`. WorkBuddy users can upload individual skill ZIPs. Skip standalone setup for components already supplied by a plugin.
 - **Search public content.** All remote MCP connections use `/mcp`, for example `http://localhost:3000/mcp`. Call `search_knowledge` without credentials. Browser login cookies confer no MCP access.

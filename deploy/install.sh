@@ -11,7 +11,7 @@ if [[ -e /var/lib/symbia/current || -e /var/lib/symbia/pending ]]; then
   echo "Existing deployment. Review configuration changes manually." >&2
   exit 1
 fi
-install -m 600 compose.yaml /opt/symbia/
+install -m 600 compose.yaml compose.agent-updates.yaml /opt/symbia/
 install -m 600 deploy/{production.yaml,update.sh,Caddyfile} /opt/symbia/deploy/
 install -m 644 deploy/symbia-update.{service,timer} /etc/systemd/system/
 systemctl daemon-reload

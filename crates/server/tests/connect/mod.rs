@@ -54,6 +54,14 @@ pub(super) async fn run(server: Server) {
     let connect = format!("{base}/connect");
     let profiles = data(client.get(format!("{connect}/profiles"))).await;
     assert_eq!(profiles["origin"], site);
+    let manifest = data(client.get(format!("{connect}/manifest.json"))).await;
+    assert_eq!(manifest["version"], symbia_mcp::release::VERSION);
+    assert_eq!(manifest["origin"], site);
+    assert_eq!(manifest["signingKey"], profiles["release"]["signingKey"]);
+    assert_eq!(manifest["checkIntervalDays"], 7);
+    if manifest["signingKey"].is_null() {
+        send(client.get(format!("{connect}/manifest.sig")), 404).await;
+    }
     let hosts = profiles["profiles"].as_array().unwrap();
     assert_eq!(hosts.len(), 12);
     let prompts = send(client.get(format!("{connect}/prompts.md")), 200)
@@ -78,7 +86,14 @@ pub(super) async fn run(server: Server) {
         for field in ["skillGuide", "pluginGuide"] {
             assert!(!host[field].as_str().unwrap().trim().is_empty(), "{id}");
         }
+        let pkg = &manifest["agents"][id];
+        assert_eq!(pkg["sha256"], host["sha256"]);
+        assert_eq!(pkg["url"], format!("/connect/kits/{id}.zip"));
         let files = archive(client.get(format!("{connect}/kits/{id}.zip"))).await;
+        assert_eq!(pkg["files"].as_object().unwrap().len(), files.len());
+        for (path, data) in &files {
+            assert_eq!(pkg["files"][path], symbia_mcp::release::digest(data));
+        }
         assert!(files.contains_key("README.md"));
         assert_eq!(files[file], config.as_bytes());
         assert_eq!(files["INSTALL.txt"], prompt.as_bytes());

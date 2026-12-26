@@ -5,7 +5,7 @@ pub(super) fn add(files: &mut super::Files, id: &str, url: &str) {
     let prefix = "plugin/";
     let mut manifest = json!({
         "name": "symbia",
-        "version": "0.2.0",
+        "version": crate::release::VERSION,
         "description":"Search Symbia and, when authorized, save private lessons and draft contributions for review."
     });
     let path = match id {

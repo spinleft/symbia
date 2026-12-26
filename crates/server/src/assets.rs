@@ -100,30 +100,14 @@ async fn stream(path: &std::path::Path, h: &HeaderMap, mime: &'static str) -> Re
 
 // Only the embedded, allowlisted files are downloadable. No user directories,
 // account state, incoming Host or query parameters determine archive contents.
-fn download(name: &str, files: Vec<(String, Vec<u8>)>) -> Result<Response> {
-    use std::io::{Cursor, Write};
-    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
-    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-    for (path, data) in files {
-        archive
-            .start_file(path, options)
-            .map_err(|_| Problem::unavailable())?;
-        archive
-            .write_all(&data)
-            .map_err(|_| Problem::unavailable())?;
-    }
-    let content = archive
-        .finish()
-        .map_err(|_| Problem::unavailable())?
-        .into_inner();
+fn download(name: &str, content: &[u8]) -> Result<Response> {
     let disposition = format!(r#"attachment; filename="{name}.zip""#);
     Ok((
         [
             (header::CONTENT_TYPE, "application/zip"),
             (header::CONTENT_DISPOSITION, disposition.as_str()),
         ],
-        content,
+        content.to_vec(),
     )
         .into_response())
 }
@@ -197,10 +181,24 @@ pub async fn serve(State(site): State<Site>, req: Request) -> Result<Response> {
                     .into_response());
             }
             ["connect", "profiles"] => {
-                return Ok(Json(json!({
-                    "origin":site.origin,"profiles":clients::profiles(&site.origin)
-                }))
-                .into_response());
+                let catalog = site.release.as_ref().ok_or_else(missing)?;
+                return Ok(Json(&catalog.profiles).into_response());
+            }
+            ["connect", "manifest.json"] => {
+                let catalog = site.release.as_ref().ok_or_else(missing)?;
+                return Ok((
+                    [(header::CONTENT_TYPE, "application/json")],
+                    catalog.manifest.clone(),
+                )
+                    .into_response());
+            }
+            ["connect", "manifest.sig"] => {
+                let sig = site
+                    .release
+                    .as_ref()
+                    .and_then(|r| r.signature.as_ref())
+                    .ok_or_else(missing)?;
+                return Ok(sig.clone().into_response());
             }
             ["connect", "prompts.md"] => {
                 let book = clients::prompt_book(&site.origin).ok_or_else(missing)?;
@@ -216,21 +214,20 @@ pub async fn serve(State(site): State<Site>, req: Request) -> Result<Response> {
                 )
                     .into_response());
             }
-            ["connect", "kits", file] => {
+            ["connect", folder @ ("kits" | "skills"), file] => {
                 let id = file.strip_suffix(".zip").ok_or_else(missing)?;
-                let files = clients::kit(&site.origin, id).ok_or_else(missing)?;
-                return download(&format!("symbia-{id}"), files);
-            }
-            ["connect", "skills", file] => {
-                let id = file.strip_suffix(".zip").ok_or_else(missing)?;
-                let (name, content) = clients::SKILLS
-                    .iter()
-                    .find(|(name, _)| *name == id)
+                let url = format!("/connect/{folder}/{file}");
+                let bytes = site
+                    .release
+                    .as_ref()
+                    .and_then(|r| r.archives.get(&url))
                     .ok_or_else(missing)?;
-                return download(
-                    name,
-                    vec![(format!("{name}/SKILL.md"), content.as_bytes().to_vec())],
-                );
+                let name = if *folder == "kits" {
+                    format!("symbia-{id}")
+                } else {
+                    id.to_string()
+                };
+                return download(&name, bytes);
             }
             _ => {}
         }

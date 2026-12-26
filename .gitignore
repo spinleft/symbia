@@ -13,6 +13,7 @@ test-results/
 .vscode/
 .idea/
 .DS_Store
+*.pk8
 *.pem
 *.key
 *.local

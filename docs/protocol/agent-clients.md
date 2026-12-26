@@ -1,16 +1,20 @@
 # 给 Agent 安装 Symbia
 
-打开自己站点的 **「连接 Agent」**（`/connect`），选中正在用的客户端，点击 **「复制安装提示词」**，把整段文字发给该助手。它会检查现有配置、获取同站接入包、补齐 MCP 和技能，并尝试一次只读检索。需要本人登录、确认导入或重载时，按助手列出的步骤完成即可。
+打开自己站点的 **「连接 Agent」**（`/connect`），选中正在用的客户端，点击 **「复制接入提示词」**，把整段文字发给该助手。它会检查现有配置、获取同站接入包、补齐 MCP 和技能，并尝试一次只读检索。需要本人登录、确认导入或重载时，按助手列出的步骤完成即可。
 
-- [查看全部 12 段安装提示词](http://localhost:3000/connect/prompts.md)，或点击下表第一列直接选择客户端。链接以本机演示为例，自建站点请替换域名。云端助手需要可访问的 HTTPS 站点，无法访问你电脑的 `localhost`。
+- [查看全部 12 段接入提示词](http://localhost:3000/connect/prompts.md)，或点击下表第一列直接选择客户端。链接以本机演示为例，自建站点请替换域名。云端助手需要可访问的 HTTPS 站点，无法访问你电脑的 `localhost`。
 - 助手无法下载时，在网页下载对应 ZIP 并交给它，或解压后复制 `INSTALL.txt` 全文。核对站点，保留隐藏文件。只合并缺失项，已有同名服务时先核对地址。接入远程 MCP 无需编译本地程序。
 - 如需手动安装，按下表操作。在解压目录中运行命令，把 `<目录>` 换成实际的绝对路径。插件已包含 MCP 和三份技能时，无需再安装独立配置。
+
+## 已经接入的用户
+
+仍然点击「复制接入提示词」。助手会先识别旧组件并检查更新，保留站点、原授权及你编辑过的文件。接入包目录与实际运行的插件缓存是两处位置。更新后需要在客户端重载并验证，详见[更新和恢复](agent-updates.md)及[Git 插件市场](agent-marketplaces.md)。
 
 ## 按客户端安装
 
 单独安装技能时，将包内 `skills/` 的三个子目录复制到表中位置。例如 Codex 应能读取 `.agents/skills/symbia-recall/SKILL.md`。保留各自的 `SKILL.md`，避免重复嵌套 `skills/`。相对路径从目标工作区根目录算起。
 
-| 客户端与安装提示词 | 插件或 MCP 安装方法 | 单独安装技能与检查 |
+| 客户端与接入提示词 | 插件或 MCP 安装方法 | 单独安装技能与检查 |
 | --- | --- | --- |
 | [DeepSeek Harness](http://localhost:3000/connect?agent=deepseek-harness) | 在 MCP 管理器添加 Streamable HTTP 服务。仅静态组合需要合并 `mcp-client.yaml` 中的 [MCP 客户端插件](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)项。 | [`.dsh/skills`](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.md)。重载组合，检查 `mcp__symbia__search_knowledge`。 |
 | [Qoder CLI](http://localhost:3000/connect?agent=qoder-cli) | 对 `plugin/` 依次执行 `qoder plugins validate <目录>`、`qoder plugins install <目录> --scope project`。手动配置见 [`~/.qoder/settings.json`](https://docs.qoder.com/cli/mcp-reference)。 | [`.qoder/skills`](https://docs.qoder.com/cli/Skills)。用 `qoder mcp list` 和 `/skills` 核对。 |
@@ -39,7 +43,7 @@
 - [`symbia-capture`](../../plugins/symbia/skills/symbia-capture/SKILL.md) 整理尝试和结果。保存私密摘要需要 `experience:write`，并开启「自动私密保存」。
 - [`symbia-contribute`](../../plugins/symbia/skills/symbia-contribute/SKILL.md) 用独立的 `draft:create` 权限创建脱敏草稿，**由本人在 Symbia 审核后发布**。
 
-技能是否自动触发取决于客户端、模型和工具审批。MCP 只接收客户端发来的请求。安装提示词不会启用 `optional/` 下的提醒钩子。需要时可以明确要求助手执行某个技能。
+技能是否自动触发取决于客户端、模型和工具审批。MCP 只接收客户端发来的请求。接入提示词不会启用 `optional/` 下的提醒钩子。需要时可以明确要求助手执行某个技能。
 
 ## 用命令行生成接入包
 

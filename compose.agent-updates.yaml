@@ -1,0 +1,11 @@
+# Optional overlay. Keep the release key separate from OAuth and data encryption.
+services:
+  web:
+    environment:
+      SYMBIA_RELEASE_KEY_FILE: /run/secrets/symbia_release
+    secrets:
+      - symbia_release
+
+secrets:
+  symbia_release:
+    file: ${SYMBIA_RELEASE_KEY_PATH:?Set SYMBIA_RELEASE_KEY_PATH to a private PKCS#8 file outside the repository}

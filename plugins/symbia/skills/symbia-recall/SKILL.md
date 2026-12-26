@@ -11,3 +11,5 @@ Use only the selected Symbia connection. Skip all calls for temporary, sensitive
 4. Separate private recollections from public citations. Present relevant limitations and unresolved conflicts. Mark hypotheses. Missing hits do not establish that a method fails. Avoid repeating the search unless conditions change.
 
 Keep any private references inside the authorized conversation. This workflow does not write anything.
+
+When a required tool is missing or incompatible, refresh discovery and check `get_symbia_capabilities` if available. Its version describes the MCP service or bridge. For a known managed kit and an approved update check, use `symbia-mcp --check-client DIR --if-due` with the trusted kit path. Do not send task data or change permissions. If unavailable, suggest reopening the site's /connect page. Skip maintenance on sensitive or offline tasks.

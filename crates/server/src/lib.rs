@@ -41,6 +41,7 @@ struct Site {
     wake: jobs::Wake,
     rates: RateBuckets,
     probes: Arc<Mutex<connect_probe::Probes>>,
+    release: Option<Arc<symbia_mcp::release::Catalog>>,
     trusted_proxy: bool,
 }
 
@@ -220,6 +221,24 @@ pub async fn start(worker: bool) -> anyhow::Result<()> {
     if demo && (readonly || env::var("SYMBIA_ENV").as_deref() == Ok("production")) {
         bail!("Demo requires a local writable test instance")
     }
+    // Fail before opening the database if a configured signing key cannot be used.
+    let release = if worker || readonly {
+        None
+    } else {
+        let key = env::var_os("SYMBIA_RELEASE_KEY_FILE")
+            .filter(|s| !s.is_empty())
+            .map(std::fs::read)
+            .transpose()
+            .context("Cannot read SYMBIA_RELEASE_KEY_FILE")?;
+        if key.is_none() && symbia_mcp::clients::origin(&origin).is_none() {
+            None
+        } else {
+            Some(Arc::new(symbia_mcp::release::Catalog::build(
+                &origin,
+                key.as_deref(),
+            )?))
+        }
+    };
     let db = env::var(if demo {
         "SYMBIA_DEMO_DATABASE_URL"
     } else {
@@ -265,6 +284,7 @@ pub async fn start(worker: bool) -> anyhow::Result<()> {
     let gpui = !worker && env::var("SYMBIA_GPUI").as_deref() != Ok("off");
     let bundle = if gpui { assets::current().await } else { None };
     let site = Site {
+        release,
         budget,
         wake: Default::default(),
         pool: pool.clone(),

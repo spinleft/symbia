@@ -11,3 +11,5 @@ Skip temporary, sensitive, no-memory and no-upload work entirely. Skip routine c
 4. Reuse the exact event ID and payload on a permitted transport retry. A changed payload or conflict requires review. Report only confirmed saves, distinguish duplicates, and respect revocations.
 
 This saves a private note. An existing private entry must never be used as input to community tools.
+
+When a required tool is missing or incompatible, refresh discovery and check `get_symbia_capabilities` if available. Its version describes the MCP service or bridge. For a known managed kit and an approved update check, use `symbia-mcp --check-client DIR --if-due` with the trusted kit path. Do not send task data or change permissions. If unavailable, suggest reopening the site's /connect page. Skip maintenance on sensitive or offline tasks.

@@ -5912,14 +5912,21 @@ dependencies = [
 
 [[package]]
 name = "symbia-mcp"
-version = "0.1.0-alpha"
+version = "0.3.0"
 dependencies = [
+ "anyhow",
+ "hex",
  "regex",
  "reqwest",
+ "ring",
+ "semver",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "unicode-normalization",
  "url",
+ "zip",
 ]
 
 [[package]]

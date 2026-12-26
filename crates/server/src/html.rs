@@ -169,7 +169,7 @@ pub fn connect(site: &Site) -> String {
 <section><details data-address open><summary>Symbia 服务地址</summary>
 <p>在支持 Streamable HTTP 的助手中添加名为 symbia 的服务。需要更多权限时，在同一连接上完成 OAuth 授权。</p>
 <pre tabindex="0"><code>{origin}/mcp</code></pre>
-<a href="/connect/prompts.md" download>下载各 Agent 安装提示词</a></details></section>
+<a href="/connect/prompts.md" download>下载各 Agent 接入提示词</a></details></section>
 <section><details id="local"><summary>高级设置 · 本地客户端与离线配置</summary><p>仅在需要本地 stdio 桥时使用。请勿与已有的远程连接重复安装。在助手所在的电脑上，从 Symbia 源码根目录构建 <code>symbia-mcp</code>。</p>
 <pre tabindex="0"><code>cargo build --locked --release -p symbia-mcp</code></pre>
 <p>在助手中选择 stdio，将启动程序设为 <code>target/release/symbia-mcp</code> 的绝对路径。Windows 使用 <code>symbia-mcp.exe</code>。将环境变量 <code>SYMBIA_URL</code> 设为本实例地址。</p>

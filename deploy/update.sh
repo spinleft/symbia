@@ -11,9 +11,13 @@ flock -n 9 || exit 1
 [[ -s "$envfile" ]] || { echo "Missing $envfile" >&2; exit 1; }
 current=
 if [[ -f "$state/current" ]]; then current=$(cat "$state/current"); fi
+overlays=()
+if grep -Eq '^[[:space:]]*SYMBIA_RELEASE_KEY_PATH[[:space:]]*=' "$envfile"; then
+  overlays=(-f compose.agent-updates.yaml)
+fi
 compose() {
   SYMBIA_IMAGE="$1" docker compose -p opensymbia --env-file "$envfile" \
-    -f compose.yaml -f deploy/production.yaml "${@:2}"
+    -f compose.yaml -f deploy/production.yaml "${overlays[@]}" "${@:2}"
 }
 label() {
   docker image inspect --format "{{ index .Config.Labels \"org.opensymbia.$2\" }}" "$1"
@@ -46,6 +50,10 @@ esac
 expected=$(sha256sum compose.yaml deploy/production.yaml | sha256sum | cut -d' ' -f1)
 [[ $(label "$next" compose) == "$expected" ]] ||
   { echo "Compose files changed. Review and install matching files first." >&2; exit 1; }
+if (( ${#overlays[@]} )); then
+  [[ $(label "$next" agent-updates) == "$(sha256sum compose.agent-updates.yaml | cut -d' ' -f1)" ]] ||
+    { echo "Review the Agent signing overlay before deploying this image." >&2; exit 1; }
+fi
 schema=$(label "$next" schema)
 [[ "$schema" =~ ^[a-f0-9]{40}$ ]] || exit 1
 if [[ -n "$current" && $(label "$current" schema) != "$schema" ]]; then

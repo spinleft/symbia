@@ -12,5 +12,6 @@
 **/.env*
 **/*.key
 **/*.pem
+**/*.pk8
 **/target/
 **/node_modules/

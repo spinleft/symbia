@@ -28,7 +28,7 @@ Agent 准备社区投稿需独立的 `draft:create`，不要求读取或保存�
 
 ### 远程 MCP 账号授权（本地开发）
 
-启动本地演示后，打开[接入向导](http://localhost:3000/connect)，选择客户端并将安装提示词交给助手。远程 MCP 统一使用 `http://localhost:3000/mcp`，无凭据可读公开内容。需要经验库权限时，在已有连接上启动 OAuth。网页登录 Cookie 不会自动授予工具权限。
+启动本地演示后，打开[接入向导](http://localhost:3000/connect)，选择客户端并将接入提示词交给助手。远程 MCP 统一使用 `http://localhost:3000/mcp`，无凭据可读公开内容。需要经验库权限时，在已有连接上启动 OAuth。网页登录 Cookie 不会自动授予工具权限。
 
 Codex CLI 若尚未配置服务，可先运行 `codex mcp add symbia --url http://localhost:3000/mcp`。已有同名服务时请核对地址并跳过添加。以下命令申请公开读取及私库检索。
 

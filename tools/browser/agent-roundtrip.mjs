@@ -61,9 +61,24 @@ function result(data, rpc) {
   return rpc.method === 'tools/call' ? data.result.structuredContent : data.result
 }
 
+function verifyDiscovery(init, list, metadata, transport) {
+  check(init.protocolVersion === protocol && init.capabilities.tools.listChanged === false, 'stateless discovery')
+  const names = list.tools.map(t => t.name)
+  check(names.includes('get_symbia_capabilities') &&
+    JSON.stringify(metadata.allowedTools) === JSON.stringify(names), transport + ' allowed tools')
+  check(metadata.transport === transport && metadata.versionSource === (transport === 'http' ? 'mcpServer' : 'stdioBridge') &&
+    metadata.integrationVersion && metadata.minimumUpdaterVersion && metadata.workflow &&
+    metadata.checkIntervalDays === 7 && Array.isArray(metadata.features), transport + ' integration metadata')
+  const text = JSON.stringify(metadata)
+  check(!text.includes('://') && !text.includes(space) && !text.includes(owner) &&
+    (!accessToken || !text.includes(accessToken)), transport + ' metadata privacy')
+  return names
+}
+
 function saveViaStdio(token, note) {
   const write = call('save_experience', note)
-  const requests = [initialize(), initialized, packet('tools/list'), call('get_agent_policy'), write, call('save_experience', note)]
+  const requests = [initialize(), initialized, packet('tools/list'), call('get_symbia_capabilities'),
+    call('get_agent_policy'), write, call('save_experience', note)]
   const child = spawnSync(bridge, [], {
     input: requests.map(r => JSON.stringify(r) + '\n').join(''),
     encoding: 'utf8', windowsHide: true, timeout: 30_000,
@@ -73,8 +88,9 @@ function saveViaStdio(token, note) {
   const replies = child.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line))
   const awaited = requests.filter(r => r.id !== undefined)
   check(replies.length === awaited.length, 'stdio reply count')
-  const [init, list, policy, saved, duplicate] = awaited.map((rpc, i) => result(replies[i], rpc))
-  check(init.protocolVersion === protocol && list.tools.some(t => t.name === 'save_experience'), 'stdio discovery')
+  const [init, list, metadata, policy, saved, duplicate] = awaited.map((rpc, i) => result(replies[i], rpc))
+  const names = verifyDiscovery(init, list, metadata, 'stdio')
+  check(names.includes('save_experience') && !names.includes('search_experiences'), 'stdio discovery')
   check(policy.space === space && policy.canWrite && !policy.canRead && !policy.canPropose, 'stdio grant')
   check([saved, duplicate].every(r => r.saved === true && Object.keys(r).length === 1), 'write-only event receipts')
 }
@@ -101,9 +117,9 @@ const guest = transport(false)
 
 async function connect(send) {
   const init = await send(initialize())
-  check(init.protocolVersion === protocol, 'MCP version')
   await send(initialized)
-  return (await send(packet('tools/list'))).tools.map(t => t.name)
+  const list = await send(packet('tools/list'))
+  return verifyDiscovery(init, list, await send(call('get_symbia_capabilities')), 'http')
 }
 
 async function authorize(resource) {
@@ -187,7 +203,7 @@ async function run() {
 
   stage = 'anonymous MCP and OAuth challenge'
   const tools = await connect(guest)
-  check(tools.length === 8 && tools.includes('search_knowledge') &&
+  check(tools.length === 9 && tools.includes('search_knowledge') &&
     !tools.includes('search_experiences') && !tools.includes('get_agent_policy'), 'public tools')
   const challenge = await request('/mcp', {
     headers: {...mcpHeaders, cookie:browser.cookie}, data:call('get_agent_policy'), status:401,
@@ -246,7 +262,9 @@ async function cleanup() {
   if (accessToken) tasks.push(['revoke OAuth grant', async () => {
     await request('/oauth/revoke',{data:new URLSearchParams({client_id:client,token:accessToken})})
     await request('/mcp',{data:packet('tools/list'),headers:{...mcpHeaders,authorization:'Bearer '+accessToken},status:401})
-    check((await guest(packet('tools/list'))).tools.length === 8, 'public access after revocation')
+    await request('/mcp',{data:call('get_symbia_capabilities'),headers:{...mcpHeaders,authorization:'Bearer '+accessToken},status:401})
+    const names = await connect(guest)
+    check(names.length === 9 && !names.includes('get_agent_policy'), 'public access after revocation')
   }])
   if (browser.cookie) {
     tasks.push(['revoke stdio token', async () => {

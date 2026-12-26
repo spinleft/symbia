@@ -43,6 +43,12 @@ section[data-workspace] { background: transparent; border: none; padding: 0; mar
 #setup svg { width: 1.22em; height: 1.22em; color: var(--accent); fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
 #setup summary { font-size: .9rem; font-weight: 550 }
 #setup details { border-top: 1px solid var(--line); margin: 1.05rem 0 -.3rem; padding-top: .75rem }
+#release { font-size: .9rem }
+#release summary > span { color: var(--muted); margin-inline-start: .5em; font-weight: 500 }
+#release strong { font-size: .84rem }
+#release code { display: block; padding: .55rem .7rem; margin: .25rem 0 .65rem; border-radius: .45rem; background: var(--paper); overflow-wrap: anywhere; user-select: all }
+#release-notes { white-space: pre-line }
+#signing-status { font-weight: 550 }
 #setup #wb-skills { padding: 1rem 0 .2rem }
 #setup #wb-skills nav { margin-top: .35rem }
 #setup #diagnostic h2 { font-size: 1.12rem }

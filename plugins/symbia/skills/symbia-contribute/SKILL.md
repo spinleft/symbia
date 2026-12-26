@@ -19,3 +19,5 @@ Skip sensitive, temporary, no-memory or no-upload sessions. Skip when the member
 
 5. Reuse an event ID only for an identical retry. On a stale target, recheck the source. If denied, stop. Do not retry via a direct publishing tool or silently change the target.
 6. Only after a confirmed pending response, show the member the proposed action, the text and the review link on their configured Symbia site. Explain that the draft is private and publishing requires review of that revision. Never approve a draft on the member's behalf.
+
+When a required tool is missing or incompatible, refresh discovery and check `get_symbia_capabilities` if available. Its version describes the MCP service or bridge. For a known managed kit and an approved update check, use `symbia-mcp --check-client DIR --if-due` with the trusted kit path. Do not send task data or change permissions. If unavailable, suggest reopening the site's /connect page. Skip maintenance on sensitive or offline tasks.

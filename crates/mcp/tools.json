@@ -1,5 +1,22 @@
 [
   {
+    "name": "get_symbia_capabilities",
+    "description": "Read local MCP integration metadata and supported features. The version describes the responding server or stdio bridge only. Check installed skills and plugins separately on the client. Use allowedTools for this connection's permissions. No arguments or account data are needed. Reconnect to refresh tools after changes.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
     "name": "get_agent_policy",
     "description": "Check current space and permissions before recall, private capture or drafting. Send no task content. Only private mode permits automatic private saves. Drafting requires canPropose and never publishes.",
     "inputSchema": {

@@ -7,7 +7,9 @@ use axum::{
     http::{Method, Request, Uri},
     routing::any,
 };
-use symbia_mcp::{Call, Gateway, Options, VERSIONS, dispatch, grants, invalid, valid_rpc};
+use symbia_mcp::{
+    Call, Gateway, Options, Transport, VERSIONS, dispatch, grants, invalid, valid_rpc,
+};
 use tower::ServiceExt;
 
 pub(super) fn router(api: Router) -> Router<Auth> {
@@ -59,6 +61,10 @@ impl Drop for Proof<'_> {
 }
 
 impl Gateway for Bridge {
+    fn transport(&self) -> Transport {
+        Transport::Http
+    }
+
     async fn send(&self, call: Call) -> std::result::Result<Value, String> {
         let fail = || "Service unavailable".to_owned();
         let mut request = Request::builder().uri(format!("/api/v1{}", call.path));

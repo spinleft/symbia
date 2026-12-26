@@ -221,7 +221,7 @@ pub fn profiles(site: &str) -> Value {
 pub fn prompt_book(site: &str) -> Option<String> {
     let site = origin(site)?;
     let mut book = format!(
-        "# Symbia 安装提示词\n\n适用站点 {site}。选择自己的客户端，复制对应的整段文字。安装前请核对站点与工作区。\n\n"
+        "# Symbia 接入提示词\n\n适用站点 {site}。选择自己的客户端，复制对应的整段文字。安装前请核对站点与工作区。\n\n"
     );
     for host in HOSTS {
         let guide = prompts::guide(host, &site);
@@ -243,7 +243,7 @@ fn portable_plugin(files: &mut Files, site: &str) {
     let prefix = "plugin";
     let manifest = json!({
         "$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-        "name":"symbia","version":"0.2.0","license":"Apache-2.0",
+        "name":"symbia","version":crate::release::VERSION,"license":"Apache-2.0",
         "description":"Recall evidence, capture personal lessons and create private drafts for human review."
     });
     files.skills("plugin/");
@@ -298,7 +298,7 @@ fn workbuddy_connector(files: &mut Files, site: &str) {
         "description_en":"Search public evidence, save private lessons and draft contributions for personal review.",
         "examples_zh":["查找这个方法的反例","把验证结果整理成待审稿"],
         "examples_en":["Look for counterexamples to this method.","Draft the verified result for my review."],
-        "type":"mcp","auth_mode":"token","version":"0.2.0"
+        "type":"mcp","auth_mode":"token","version":crate::release::VERSION
     });
     let schema = json!({
         "title":"连接 Symbia","docUrl":format!("{site}/connect#local"),
@@ -324,6 +324,18 @@ fn build_kit(site: &str, host: &Host) -> Vec<(String, Vec<u8>)> {
         "# Symbia · {}\n\n打开 INSTALL.txt，将整段内容发给目标助手。先检查已有配置，插件已含 MCP 和技能时不要重复安装。\n\n{}\n\n{}\n\n手动配置可参考 {file}。{}\n\n服务地址为 {url}。由助手按需发起授权，不能把个人访问令牌放进远程配置。\n\n",
         host.name, guide.plugin, guide.skills, host.install
     );
+    files.add(
+        "SYMBIA.json",
+        serde_json::to_string_pretty(&json!({
+            "version":crate::release::VERSION,"origin":site,"agent":id,
+            "manifest":format!("{site}/connect/manifest.json"),
+            "checkIntervalDays":crate::release::CHECK_DAYS
+        }))
+        .unwrap(),
+    );
+    instructions.push_str(&format!(
+        "## 检查更新与修复\n\n查看 SYMBIA.json 中的来源与版本。更新前备份，保留本地编辑、地址和权限。已用可信 symbia-mcp 管理的目录可执行 `symbia-mcp --check-client DIR --if-due` 或 `symbia-mcp --update-client DIR`。首次请从独立渠道核对发布公钥，再执行 `symbia-mcp --sync-client {site} {id} DIR --trust-key HEX`。请替换 DIR 和 HEX。旧包须先检查差异并经本人允许才可加 --adopt。无签名时仅手动核对下载来源与内容。\n\n更新接入包后，按宿主的安装方式刷新已注册插件或同步独立技能。不要重复添加服务。若验证失败，可执行 `symbia-mcp --rollback-client DIR` 恢复上一份源包，随后重新加载插件或手动恢复宿主配置。\n\n"
+    ));
     files.add("INSTALL.txt", guide.text);
     if id == "vscode-copilot" {
         let native = json!({"servers":{"symbia":{"type":"http","url":url}}});
@@ -391,7 +403,7 @@ pub fn all_kits(site: &str) -> Option<Vec<(String, Vec<u8>)>> {
     let site = origin(site)?;
     let mut files = Files::default();
     let mut index = format!(
-        "# Symbia 接入包\n\n站点 {site}。为每种宿主生成独立配置。从 INSTALL.md 复制所用 Agent 的完整提示词。手动安装可查看对应的 README。\n\n"
+        "# Symbia 接入包\n\n站点 {site}。为每种宿主生成独立配置。从 INSTALL.md 复制所用 Agent 的接入提示词。手动安装可查看对应的 README。\n\n"
     );
     for host in HOSTS {
         let id = host.id;

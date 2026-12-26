@@ -2,9 +2,13 @@
 
 [常用客户端与 Skill 配置](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-clients.md) · [投稿草稿与本人审核](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-proposals.md)
 
-先按[本机演示](Getting-Started.md)启动服务并保持运行。演示账号可以自由切换，请只用虚构资料。打开[连接 Agent](http://localhost:3000/connect)，选择客户端，点击「复制安装提示词」，把提示词交给该助手执行。也可以查看[全部 12 段安装提示词](http://localhost:3000/connect/prompts.md)。自建实例请从自己站点的导航进入「连接 Agent」。
+先按[本机演示](Getting-Started.md)启动服务并保持运行。演示账号可以自由切换，请只用虚构资料。打开[连接 Agent](http://localhost:3000/connect)，选择客户端，点击「复制接入提示词」，把提示词交给该助手执行。也可以查看[全部 12 段接入提示词](http://localhost:3000/connect/prompts.md)。自建实例请从自己站点的导航进入「连接 Agent」。
 
 如需手动安装，下载客户端专属接入包，解压后按 `INSTALL.txt` 操作。Codex 和 Claude Code 使用 `marketplace/`，Qoder CLI、Qoder IDE、Cursor 和 Gemini CLI 使用 `plugin/`，这些插件已包含远程 MCP 和三个技能。WorkBuddy 用户可逐个上传独立的技能 ZIP。每个客户端只配置一个 `symbia` 服务，避免重复安装。所有方式都沿用客户端的模型，无需为共栖另配 OpenRouter 密钥。
+
+### 已安装时怎么更新
+
+从原站点再次复制接入提示词，或在受管理的包目录上运行 `symbia-mcp --check-client DIR --if-due`。网页只能展示站点版本。用 `get_symbia_capabilities` 查询远程服务或本地桥的能力，另行核对客户端插件和技能。重载后验证连接。发布密钥、下载校验和故障恢复见[更新说明](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-updates.md)。
 
 ### 连接远程 MCP
 
@@ -14,7 +18,7 @@
 codex mcp add symbia --url http://localhost:3000/mcp
 ```
 
-先调用 `search_knowledge` 检索已发布的条目。取得真实编号后用 `get_knowledge` 查看原文，用 `explore_graph` 读取与该编号有关的知识点、关联和争议。八个基础检索工具在授权前后都可使用。客户端提供的凭据须有效，基础检索不会把该凭据传给社区读取接口。
+先调用 `search_knowledge` 检索已发布的条目。取得真实编号后用 `get_knowledge` 查看原文，用 `explore_graph` 读取与该编号有关的知识点、关联和争议。八个基础检索工具和一个能力查询工具在授权前后都可使用。客户端提供的凭据须有效，基础检索不会把该凭据传给社区读取接口。
 
 在本地演示中，先切换到演示身份，自己发一篇包含条件和观察的帖子。复制帖子地址末尾的条目编号，试着让客户端「用 get_discussion_progress 读取这篇帖子的讨论进展，保留失败记录，对照来源说明哪些条件仍待验证」。`current` 是当前可见的进展卡，`history` 是较早的可见版本。还没有可用进展时 `current` 为 `null`，`pending` 表示是否仍有待处理任务。AI 整理的文字不能作为一次新的独立实践。
 
@@ -28,7 +32,7 @@ codex mcp add symbia --url http://localhost:3000/mcp
 codex mcp login symbia --scopes read,experience:read
 ```
 
-在新会话中请 Agent「列出共栖提供的工具，先不要读取或提交内容」。远程 MCP 从 17 个工具中按授权范围列出可用工具。申请 `attempt:read` 或 `attempt:write` 后，对应的个人尝试工具会自动出现。保存私密经验还需要 `experience:write` 和「自动私密保存」。详见下方权限表。
+在新会话中请 Agent「列出共栖提供的工具，先不要读取或提交内容」。远程 MCP 从 18 个工具中按授权范围列出可用工具。申请 `attempt:read` 或 `attempt:write` 后，对应的个人尝试工具会自动出现。保存私密经验还需要 `experience:write` 和「自动私密保存」。详见下方权限表。
 
 **客户端兼容性**　使用 OAuth 2.1 公共客户端，需要动态客户端注册（DCR）和 S256 PKCE。默认允许 HTTP 回环地址和明确端口，例如 `http://127.0.0.1:43571/oauth/callback`。托管客户端的公网 HTTPS 回调须由运营者事先写入 `SYMBIA_MCP_HTTPS_REDIRECTS`。多个完整地址用逗号分隔，每个回调都要精确匹配。资源地址必须与站点根地址后加 `/mcp` 完全一致，本地演示为 `http://localhost:3000/mcp`。
 

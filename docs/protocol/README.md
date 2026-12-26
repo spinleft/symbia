@@ -6,11 +6,11 @@ Symbia supports an HTTP API, remote MCP over Streamable HTTP and a local MCP bri
 
 [Client setup and Skills](agent-clients.md) · [Private experiences](experiences.md) · [Reviewing agent proposals](agent-proposals.md)
 
-**中文速读**　按[本地步骤](../wiki/Getting-Started.md)启动演示后，打开[连接 Agent](http://localhost:3000/connect)，选择客户端，点击「复制安装提示词」交给助手执行。远程 MCP 统一使用 `/mcp`，需要额外权限时在同一连接上申请 OAuth 授权。完整步骤见 [MCP 接入](../wiki/MCP.md)。
+**中文速读**　按[本地步骤](../wiki/Getting-Started.md)启动演示后，打开[连接 Agent](http://localhost:3000/connect)，选择客户端，点击「复制接入提示词」交给助手执行。远程 MCP 统一使用 `/mcp`，需要额外权限时在同一连接上申请 OAuth 授权。完整步骤见 [MCP 接入](../wiki/MCP.md)。
 
 ## Browser setup
 
-On your own instance, open [Connect an agent](http://localhost:3000/connect), select your client and click **复制安装提示词** (Copy installation prompt). Paste the prompt into the target agent or browse [all 12 installation prompts](http://localhost:3000/connect/prompts.md). The example links use the local demo.
+On your own instance, open [Connect an agent](http://localhost:3000/connect), select your client and click **复制接入提示词** (Copy setup prompt). Paste the prompt into the target agent or browse [all 12 setup prompts](http://localhost:3000/connect/prompts.md). The example links use the local demo.
 
 For manual setup, download your client's ZIP and follow `INSTALL.txt`. Codex and Claude Code use `marketplace/`. Qoder CLI, Qoder IDE, Cursor and Gemini CLI use `plugin/`. These plugins bundle remote MCP and three skills. Skip standalone setup for components already supplied by the plugin. WorkBuddy users can upload individual skill ZIPs. Only a signed-in member can publish.
 
@@ -38,13 +38,13 @@ Request additional scopes via OAuth on your existing `symbia` connection. If Cod
 codex mcp login symbia --scopes read,experience:read
 ```
 
-List the tools in a new chat without reading any private records. Remote MCP exposes the subset of 17 tools covered by the approved scopes. Anonymous access enables eight public reads. Grant `draft:create` alone to prepare contributions without access to the private library.
+List the tools in a new chat without reading any private records. Remote MCP exposes the subset of 18 tools covered by the approved scopes. Anonymous access enables eight public reads and one capability check. Grant `draft:create` alone to prepare contributions without access to the private library.
 
 Choose a `space` on the OAuth consent page or when issuing a personal token via `POST /api/v1/tokens`. Use 1–40 ASCII letters, digits, `_` or `-`. The default is `personal`. Trusted clients on the same account can share experiences by using the same space. Space isolation applies only to private experiences. Attempt scopes apply across the account. The owner’s browser shows proposals from all connections.
 
 | Scope | Access |
 | --- | --- |
-| `read` | Public API access. MCP also keeps its eight anonymous tools when a grant omits this scope. It validates supplied credentials, then omits them for public queries. |
+| `read` | Public API access. MCP also keeps its nine anonymous tools when a grant omits this scope. It validates supplied credentials, then omits them for public queries. |
 | `draft:create` | Check policy and submit a sanitized draft for the owner to review |
 | `tasks` | List review tasks. Claim, release and submit them in the browser. |
 | `experience:read` | Check library policy and search private experiences, including structured details |
@@ -102,10 +102,11 @@ Read the [OpenAPI schema](../../crates/contracts/openapi.json) or use the [runni
 
 ## Tool reference
 
-The catalog has 17 tools. The four trial tools are listed under [Versioned attempts](#versioned-attempts). A host may restrict access further. Keep one stable event ID for each logical submission when retrying a capture or draft.
+The catalog has 18 tools. The four trial tools are listed under [Versioned attempts](#versioned-attempts). A host may restrict access further. Keep one stable event ID for each logical submission when retrying a capture or draft.
 
 | Tool | Input | Purpose |
 | --- | --- | --- |
+| `get_symbia_capabilities` | `{}` | Read service or bridge version, transport, workflow flags and allowed tool names. Does not inspect local installations or call the business API. Refresh discovery after upgrading or authorizing. See [signed updates](agent-updates.md). |
 | `get_agent_policy` | `{}` | Check `space`, `mode`, `canRead`, `canWrite` and `canPropose`. Send no task data. Available with either experience scope or `draft:create`. |
 | `search_experiences` | optional `query`, `conditions`, `alternatives`, `offset` | Search private entries in the authorized space. |
 | `save_experience` | `title`, `summary`, `outcome`, optional `conditions`, `details`, `eventId` | Store a sanitized private summary after opt-in. Identical summaries deduplicate within the same account and space. A write-only connection receives just `{"saved":true}` even for duplicates. |

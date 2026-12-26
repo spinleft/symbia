@@ -39,7 +39,7 @@ pub(super) fn add(files: &mut Files, id: &str, url: &str) {
         });
         let manifest = json!({
             "name":"symbia",
-            "version":"0.2.0",
+            "version":crate::release::VERSION,
             "description":"Search Symbia and use personal experience and drafting tools when authorized."
         });
         files.add(
@@ -92,6 +92,7 @@ mod tests {
                 "plugins/symbia/.claude-plugin/plugin.json"
             });
             assert_eq!(manifest["name"], "symbia");
+            assert_eq!(manifest["version"], crate::release::VERSION);
             assert!(manifest.get("hooks").is_none());
             let mcp = parse("plugins/symbia/.mcp.json");
             let server = &mcp["mcpServers"]["symbia"];

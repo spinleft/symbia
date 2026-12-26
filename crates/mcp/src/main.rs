@@ -1,3 +1,5 @@
+mod skill_sync;
+mod update;
 use reqwest::{Client, redirect::Policy};
 use serde_json::{Value, json};
 use std::{
@@ -187,6 +189,23 @@ fn prepare() -> io::Result<()> {
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = env::args().skip(1).collect();
+    if let [command, _] = args.as_slice()
+        && command == "--session-check"
+    {
+        // This opt-in hook never consumes stdin or injects remote text.
+        if env::var("SYMBIA_NO_RETENTION").as_deref() != Ok("1")
+            && !matches!(
+                tokio::time::timeout(Duration::from_secs(5), update::run(&args)).await,
+                Ok(Ok(()))
+            )
+        {
+            eprintln!("Symbia update check unavailable. Existing installation kept.");
+        }
+        return Ok(());
+    }
+    if args.first().is_some_and(|s| update::handles(s)) {
+        return update::run(&args).await.map_err(Into::into);
+    }
     if args == ["--session-start"] {
         // This branch deliberately never consumes stdin, credentials or API configuration.
         reminder("SessionStart", clients::REMINDER);
@@ -278,11 +297,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 #[tokio::main]
 async fn main() {
     if let Err(e) = run().await {
-        if matches!(
-            env::args().nth(1).as_deref(),
-            Some("--prepare-plugin" | "--prepare-clients")
-        ) {
-            eprintln!("{e}");
+        if env::args().nth(1).is_some_and(|arg| {
+            update::handles(&arg)
+                || matches!(arg.as_str(), "--prepare-plugin" | "--prepare-clients")
+        }) {
+            eprintln!("{e:#}");
         } else {
             eprintln!(
                 "Symbia MCP could not start. Check SYMBIA_URL, the selected mode and the stdio connection."

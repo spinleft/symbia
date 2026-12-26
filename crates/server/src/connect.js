@@ -9,7 +9,7 @@ const marks = {
   'gemini-cli': ['G', '#5747ba'], openclaw: ['OC', '#b03839'], opencode: ['<>', '#434653'],
   chatgpt: ['Ch', '#247368']
 }
-let profiles, origin, selected, value, check, pending, revision = 0
+let profiles, origin, release, selected, value, check, pending, revision = 0
 const endpoint = () => origin + '/mcp'
 
 function installer(id, url) {
@@ -70,6 +70,22 @@ function instructions(profile) {
     text: profile.config.trim(), help: hints[id] || profile.install}
 }
 
+function showRelease() {
+  $('release-version').textContent = release.version
+  $('release-notes').textContent = release.notes
+  $('check-interval').textContent = release.checkIntervalDays
+  if (/^[a-f\d]{64}$/i.test(release.signingKey)) {
+    message('signing-status', '本站提供清单签名，页面未验证签名。')
+    $('signing-key').textContent = release.signingKey
+    $('signing-guide').hidden = false
+    $('signature').href = '/connect/manifest.sig'
+    $('signature').hidden = false
+  } else {
+    message('signing-status', '本站未配置有效签名公钥，不能自动更新。请通过可信渠道手动核对接入包的 SHA-256，确认后再安装。')
+    $('signing-status').classList.add('warning')
+  }
+}
+
 function render(profile) {
   check?.abort()
   pending?.abort()
@@ -81,7 +97,7 @@ function render(profile) {
   for (const b of $('agents').children) b.setAttribute('aria-pressed', b.dataset.agent === profile.id)
   $('next-step').textContent = (['chatgpt','workbuddy'].includes(profile.id) && origin.startsWith('http:'))
     ? '云端连接需要可访问的 HTTPS 地址。请在正式站点复制提示词，或请助手先检查接入条件。'
-    : '在 ' + profile.name + ' 中粘贴提示词，让它检查已有配置、安装支持的组件并测试连接。'
+    : '把提示词发给 ' + profile.name + '，让它检查已有配置、补齐或更新组件并测试连接。'
   $('install-prompt').textContent = profile.prompt
   $('skill-guide').textContent = profile.skillGuide
   $('plugin-guide').textContent = profile.pluginGuide
@@ -101,6 +117,8 @@ function render(profile) {
   if (setup.link) $('launch').href = setup.link
   $(setup.link ? 'launch' : 'copy').textContent = setup.label
   $('kit').href = '/connect/kits/' + profile.id + '.zip'
+  $('kit-name').textContent = profile.id + '.zip · SHA-256'
+  $('kit-hash').textContent = profile.sha256
   $('wb-skills').hidden = profile.id !== 'workbuddy'
   $('filename').textContent = profile.file
   $('config').textContent = profile.config.trim()
@@ -114,7 +132,7 @@ function render(profile) {
   message('action-note','')
   message('receipt','')
   message('challenge','')
-  message('result', '先检查本站服务，安装后可验证 Agent 的实际连接。')
+  message('result', '先检查本站服务，再验证 Agent 的实际连接。')
 }
 
 async function copy(text, node, success, status = 'action-note') {
@@ -155,7 +173,7 @@ async function diagnose() {
   const run = $('run-test')
   run.disabled = true
   run.textContent = '检查中…'
-  message('result','正在检查本站的MCP 服务…')
+  message('result','正在检查本站的 MCP 服务…')
   stages.hidden = false
   stages.replaceChildren()
   let phase
@@ -199,8 +217,14 @@ async function diagnose() {
     const {tools} = await rpc(2,'tools/list',{})
     requireResult(Array.isArray(tools) && tools.some(t => t.name === 'search_knowledge'), '没有找到检索工具。')
     mark(phase,'ok',tools.length + ' 项可用')
+    mark(step('接入服务版本'),'running','核对中')
+    requireResult(tools.some(t => t.name === 'get_symbia_capabilities'), '本站 MCP 缺少版本查询工具，请联系管理员更新服务。')
+    const capabilities = await rpc(3,'tools/call',{name:'get_symbia_capabilities',arguments:{}})
+    requireResult(capabilities.structuredContent?.integrationVersion === release.version,
+      '本站 MCP 与接入包版本不一致，请刷新页面重试。若仍不一致，请联系管理员。')
+    mark(phase,'ok','v' + release.version)
     mark(step('知识检索'),'running','查询中')
-    const search = await rpc(3,'tools/call',{name:'search_knowledge',arguments:{query:'symbia'}})
+    const search = await rpc(4,'tools/call',{name:'search_knowledge',arguments:{query:'symbia'}})
     requireResult(Array.isArray(search.structuredContent?.items),'检索响应格式不正确，请核对社区服务版本。')
     mark(phase,'ok','通过')
     mark(step('账号授权入口'),'running','检查中')
@@ -217,7 +241,7 @@ async function diagnose() {
     requireResult(sameSite,'当前访问地址与配置中的站点地址不一致，请从站点正式地址重试。')
     const hosted = ['chatgpt','workbuddy'].includes(selected.id) && origin.startsWith('http:')
     message('result', (hosted ? '本机服务已通过。云端连接还需要可访问的 HTTPS 站点。' :
-      '本站服务自检通过。安装后可在下方验证客户端回执。'),'ok')
+      '本站服务自检通过。重载客户端后可在下方验证回执。'),'ok')
   } catch (error) {
     if (controller !== check) return
     if (phase) mark(phase,'failed','未通过')
@@ -290,6 +314,12 @@ async function start() {
     message('setup-error','当前站点地址无法生成配置。请使用 HTTPS 站点或本机回环地址。')
     return
   }
+  release = data.release
+  if (!release?.version || !data.profiles.every(p => /^[a-f\d]{64}$/.test(p.sha256))) {
+    message('setup-error','本站接入包版本或校验信息不完整，请刷新页面重试。')
+    return
+  }
+  showRelease()
   profiles = new Map(data.profiles.map(p => [p.id,p]))
   for (const [id,[mark,tone]] of Object.entries(marks)) {
     const profile = profiles.get(id)

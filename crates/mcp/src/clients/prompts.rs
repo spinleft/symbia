@@ -86,13 +86,38 @@ pub(super) fn guide(host: &Host, site: &str) -> Guide {
     } else {
         ""
     };
+    let refresh = match id {
+        "codex" => {
+            "保留已注册 marketplace/ 的绝对路径，在原位置更新受管理的插件源，再运行 codex plugin add symbia@symbia-remote，核对缓存清单和技能。不要重复添加市场。"
+        }
+        "claude-code" => {
+            "先更新原有市场来源，再在原作用域使用 claude plugin update symbia@symbia-remote，按提示重新加载。"
+        }
+        "qoder-cli" => {
+            "能用原生市场时从原来源更新。对于本地插件，先校验新目录，按当前版本 CLI 帮助在原作用域更新并重载。"
+        }
+        "qoder-ide" => "先检查原插件来源，按 IDE 支持的方式更新或重新导入原插件，重载窗口。",
+        "gemini-cli" => {
+            "核对 gemini extensions list 中的来源，优先原生更新。本地扩展按当前 CLI 支持的方式从已核验目录重新加载。"
+        }
+        "workbuddy" => {
+            "保留已配置的连接器，检查三份已安装技能，按界面支持的方式更新变动的 ZIP。无法操作界面时交给我确认。"
+        }
+        "cursor" => "保留原插件目录和服务，更新其中未被用户修改的组件，重载窗口并核对技能。",
+        "chatgpt" => {
+            "先在原连接上刷新工具，已安装的插件通过原工作区更新。无法管理时列出必要的管理员操作。"
+        }
+        _ => "保留现有 MCP 服务，从原工作区更新变动的技能，重载并确认实际生效的文件。",
+    };
     let text = format!(
-        "请在我当前的 {name} 中直接安装并验证 Symbia。请只连接 {endpoint} 这一项 MCP 服务。{local}\n\n\
-         1. 检查本机版本、已有的 symbia 服务、插件和技能。优先使用我提供的同站接入包，否则从 {site}/connect/kits/{id}.zip 下载。检查来源和清单，安全解压到独立目录，保留隐藏文件。备份要修改的配置，只合并缺项，遇到同名异址先问我。\n\
-         2. {install}\n\
-         3. {skills} 分别核对 symbia-recall（检索）、symbia-capture（记录经验）、symbia-contribute（拟写投稿）。插件已提供的组件不要重复注册，不执行包内脚本或自动启用可选钩子。\n\
-         4. {auth} {test}实际调用 Symbia 的 search_knowledge，查询词为 Symbia，空结果也算成功。若 get_agent_policy 可用，再核对本次授权。测试不写入经验、不建稿、不发布，不上传聊天和工作区内容。\n\
-         5. 分别报告 MCP、三份技能、插件和实测结果。宿主已内建的功能标记为内建。遇到必须由我操作的登录、导入、重载或确认，先完成其余步骤，再告诉我具体操作。不能验证的项目请标注待验证。"
+        "请为当前 {name} 接入 Symbia。先检查再操作，已接入就更新或修复，已是最新只需验证。只使用 {endpoint} 这一项 MCP 服务。{local}\n\n\
+         1. 确认已有服务、插件来源和技能路径，备份配置并保留原授权。同名异址、本地编辑、额外权限、执行程序或 Hook 的变化先交给我确认。不要上传对话、工作区文件或凭据。\n\
+         2. 查阅 {site}/connect/manifest.json 的 agents.{id}，下载地址为 {site}/connect/kits/{id}.zip 。比对本地 SYMBIA.json、实际安装文件和 SHA-256。用已信任的公钥验证同站 /connect/manifest.sig 对清单原始字节的 Ed25519 签名。签名错误、密钥变化或降级立即停止。无签名或无可信公钥时只做手动核对，先让我确认来源和差异。\n\
+         3. 如已有可信 symbia-mcp 和受管理目录，执行 symbia-mcp --update-client DIR。首次可用 symbia-mcp --sync-client {site} {id} DIR --trust-key HEX，替换为专用目录和已独立核对的公钥。未经我确认不要接管旧目录。没有该程序时按宿主方式校验、解压和比对，保留隐藏文件。禁止运行下载包内脚本。\n\
+         4. 首次安装时，{install} 已安装时，{refresh}\n\
+         5. {skills} 核对 symbia-recall（检索）、symbia-capture（记录经验）、symbia-contribute（拟写投稿）。单独安装时可用 symbia-mcp --sync-skills DIR SKILL_ROOT。插件已提供的组件不要重复安装。\n\
+         6. {auth} {test}重连后用 get_symbia_capabilities 核对当前服务或桥的能力，另查本地插件版本。实际调用 search_knowledge 查询 Symbia，空结果也算成功。若 get_agent_policy 可用，再核对权限。自检不要写入经验、建稿或发布。\n\
+         7. 分别报告组件版本变化、修复项和实际验证结果，未验证的明确标注。失败时保留原配置，必要时用 symbia-mcp --rollback-client DIR 恢复受管理源包并重新加载原插件。获我允许后可在适当会话用 symbia-mcp --check-client DIR --if-due 每七天检查一次。"
     );
     Guide {
         text,

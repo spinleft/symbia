@@ -27,6 +27,20 @@ START = """# Symbia · Agent 接入包
 3. 只添加一个 symbia 服务。需要权限时在同一连接上授权，勿把令牌粘贴到聊天或共享配置。用 `search_knowledge` 自检，授权后用 `get_agent_policy` 核实可用操作。投稿草稿需在 /proposals 由本人确认才会发布。
 4. WorkBuddy 可以逐个上传 `workbuddy-skills/` 中的三个 ZIP。若必须使用本地 stdio 桥，将 command 设为本地程序的可信绝对路径。Codex 本地桥可单独运行 `{command} --prepare-plugin`。勿和同一个远程服务重复安装。
 
+## 更新接入包
+
+站点启用签名后，先通过独立渠道核对发布方的 Ed25519 公钥。将 SITE 换成站点根地址，AGENT 换成客户端目录名（如 codex），DIR 换成新的专用目录，HEX 换成公钥的 64 位十六进制字符串。请按需分别运行以下命令。
+
+```sh
+{command} --sync-client SITE AGENT DIR --trust-key HEX
+{command} --check-client DIR
+{command} --update-client DIR
+```
+
+定时运行检查或更新时，可在对应命令末尾加 `--if-due`。接管旧版专用包需先备份、检查差异并获得本人同意，再在首次同步命令末尾加 `--adopt`。不要指定整个工作区或客户端配置目录。站点未启用签名时，请从原站点下载新包，手动核对来源和差异。
+
+上述命令只维护 DIR 中的接入包。独立技能可用 `{command} --sync-skills DIR SKILL_ROOT` 同步到目标技能目录。经本人同意后，可在支持 SessionStart 的宿主中单独配置 `{command} --session-check DIR` 按七天间隔检查更新。更新后按客户端说明刷新插件或同步独立技能，重载并重新自检。若已有上一份备份，可用 `{command} --rollback-client DIR` 恢复上一份源包，再按宿主方式恢复插件或技能。已从 Git 插件市场安装时，在宿主内更新原市场和插件，避免重复安装。
+
 The examples use a reserved domain. Generate a fresh set with your trusted origin, then follow the README for your host. No credentials or user profiles are bundled.
 """
 

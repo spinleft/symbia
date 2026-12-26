@@ -1,6 +1,7 @@
 // Read-only Playwright checks for the local Symbia setup guide.
 // Never activate a custom URI or touch the system clipboard.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { chromium } from 'playwright'
 
@@ -34,13 +35,15 @@ async function checkLaunch(page, agent, endpoint) {
   assert.equal(config.url, endpoint)
 }
 
-async function checkZip(page, href) {
+async function checkZip(page, href, sha256) {
   const url = new URL(href, origin)
   assert.equal(url.origin, origin.origin)
   const reply = await page.request.get(url.href, {maxRedirects: 0})
   assert.equal(reply.status(), 200)
   assert.equal(reply.headers()['content-type'], 'application/zip')
-  assert.equal((await reply.body()).readUInt32LE(), 0x04034b50)
+  const bytes = await reply.body()
+  assert.equal(bytes.readUInt32LE(), 0x04034b50)
+  if (sha256) assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256, href)
 }
 
 const page = await browser.newPage({viewport:{width:1280,height:960}})
@@ -76,10 +79,41 @@ async function checkProfile(profile) {
   }
   const kit = new URL(await page.locator('#kit').getAttribute('href'), origin)
   assert.equal(kit.href, new URL('/connect/kits/' + profile.id + '.zip', origin).href)
+  assert.match(profile.sha256, /^[a-f0-9]{64}$/)
+  assert.equal(await page.locator('#kit-name').textContent(), profile.id + '.zip · SHA-256')
+  assert.equal(await page.locator('#kit-hash').textContent(), profile.sha256)
+  assert.equal(await page.locator('#copy-prompt').innerText(), '复制接入提示词')
   await page.evaluate(() => { window.copied = '' })
   await (await reveal('#copy-prompt')).click()
   await page.waitForFunction(() => Boolean(window.copied))
   assert.equal(await page.evaluate(() => window.copied), profile.prompt, profile.id)
+}
+async function checkRelease(release) {
+  assert.match(release.version, /^\d+\.\d+\.\d+/)
+  assert.equal(release.checkIntervalDays, 7)
+  assert(await page.locator('#release-version').isVisible())
+  assert.equal(await page.locator('#release-version').innerText(), release.version)
+  assert(await page.locator('#release-notes').isHidden())
+  await page.locator('#release summary').click()
+  assert.equal(await page.locator('#release-notes').textContent(), release.notes)
+  assert.equal(await page.locator('#check-interval').textContent(), String(release.checkIntervalDays))
+  assert.match(await page.locator('#release').innerText(), /无法读取本机版本/)
+  assert.equal(await page.locator('#manifest').getAttribute('href'), '/connect/manifest.json')
+  const status = await page.locator('#signing-status').innerText()
+  if (release.signingKey) {
+    assert.match(release.signingKey, /^[a-f0-9]{64}$/i)
+    assert.match(status, /未验证签名/)
+    assert.equal(await page.locator('#signing-key').innerText(), release.signingKey)
+    assert(await page.locator('#signature').isVisible())
+    assert.equal(await page.locator('#signature').getAttribute('href'), '/connect/manifest.sig')
+  } else {
+    assert.match(status, /不能自动更新.*手动核对/)
+    assert(await page.locator('#signing-guide').isHidden())
+    assert(await page.locator('#signature').isHidden())
+    assert.equal(await page.locator('#signature').getAttribute('href'), null)
+  }
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+  await page.locator('#release summary').click()
 }
 const shot = async name => {
   await page.evaluate(() => window.scrollTo(0, 0))
@@ -89,7 +123,9 @@ const shot = async name => {
 try {
   await page.goto(new URL('/connect', origin).href)
   await page.locator('#setup').waitFor()
-  const {origin: site, profiles} = await (await page.request.get(new URL('/connect/profiles', origin).href)).json()
+  const profileUrl = new URL('/connect/profiles', origin).href
+  const data = await (await page.request.get(profileUrl)).json()
+  const {origin: site, profiles, release} = data
   assert(['localhost','127.0.0.1','[::1]'].includes(new URL(site).hostname))
   const endpoint = site + '/mcp'
   const byId = new Map(profiles.map(profile => [profile.id, profile]))
@@ -98,18 +134,41 @@ try {
   assert.equal(new Set(profiles.map(profile => profile.prompt)).size, 12)
   assert.equal(await page.locator('#agents button').count(), 12)
   assert(await page.locator('#agent-select').isHidden())
+  await checkRelease(release)
+  const manifest = await page.request.get(new URL('/connect/manifest.json', origin).href, {maxRedirects:0})
+  assert.equal(manifest.status(), 200)
+  assert((await manifest.text()).includes(harness.sha256))
+  if (release.signingKey) {
+    const signature = await page.request.get(new URL('/connect/manifest.sig', origin).href, {maxRedirects:0})
+    assert.equal(signature.status(), 200)
+    assert.match((await signature.text()).trim(), /^[a-f0-9]{128}$/i)
+  }
   await checkProfile(harness)
   assert.equal(new URL(page.url()).search, '?agent=deepseek-harness')
   await page.locator('#result[data-state=ok]').waitFor()
-  assert.equal(await page.locator('#stages [data-state=ok]').count(), 4)
+  assert.equal(await page.locator('#stages [data-state=ok]').count(), 5)
+  assert.equal(await page.locator('#stages li').nth(2).locator('span').innerText(), 'v' + release.version)
   await shot('desktop')
+  const mcp = new URL('/mcp', origin).href
+  const mismatchedVersion = route => {
+    const request = route.request().postDataJSON()
+    if (request.params?.name !== 'get_symbia_capabilities') return route.continue()
+    return route.fulfill({json:{jsonrpc:'2.0', id:request.id, result:{structuredContent:{integrationVersion:'0.0.0'}}}})
+  }
+  await page.route(mcp, mismatchedVersion)
+  await page.locator('#run-test').click()
+  await page.locator('#result[data-state=failed]').waitFor()
+  assert.equal(await page.locator('#stages [data-state=ok]').count(), 2)
+  assert.match(await page.locator('#result').innerText(), /版本不一致/)
+  await page.unroute(mcp, mismatchedVersion)
   await page.route('**/.well-known/oauth-protected-resource/mcp', route => route.fulfill({status:200, json:{}}), {times:1})
   await page.locator('#run-test').click()
   await page.locator('#result[data-state=failed]').waitFor()
-  assert.equal(await page.locator('#stages [data-state=ok]').count(), 3)
+  assert.equal(await page.locator('#stages [data-state=ok]').count(), 4)
   for (const profile of profiles) {
     await agent(profile.id).click()
     await checkProfile(profile)
+    await checkZip(page, await page.locator('#kit').getAttribute('href'), profile.sha256)
     if (['qoder-ide','vscode-copilot','cursor'].includes(profile.id)) {
       await checkLaunch(page, profile.id, endpoint)
     }
@@ -121,9 +180,6 @@ try {
   await (await reveal('#copy-url')).click()
   await page.waitForFunction(url => window.copied === url, endpoint)
   await page.locator('#result[data-state=ok]').waitFor()
-  const kit = await page.locator('#kit').getAttribute('href')
-  assert.equal(new URL(kit, origin).pathname, '/connect/kits/qoder-ide.zip')
-  await checkZip(page, kit)
 
   // A failed request must replace the prior success, then a copy can retry.
   await page.route('**/mcp', route => route.fulfill({status:503, json:{error:'offline'}}), {times:1})
@@ -174,6 +230,7 @@ try {
   await page.locator('#agent-select').selectOption('deepseek-harness')
   await checkProfile(harness)
   await shot('mobile')
+  await checkRelease(release)
   // No access to the system clipboard must leave a usable selected address.
   await page.locator('#agent-select').selectOption('workbuddy')
   await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('denied') } })
@@ -185,13 +242,17 @@ try {
   await page.locator('#action-note[data-state=failed]').waitFor()
   assert.equal(await page.evaluate(() => getSelection().toString()), endpoint)
   await page.locator('#result[data-state=ok]').waitFor()
+  // Exercise the other signing state without changing the server's configuration.
+  const alternate = {...release, signingKey:release.signingKey ? null : 'ab'.repeat(32)}
+  await page.route(profileUrl, route => route.fulfill({json:{...data, release:alternate}}), {times:1})
   await page.goto(new URL('/connect?agent=unknown&url=https://evil.invalid',origin).href)
   await page.locator('#setup').waitFor()
+  await checkRelease(alternate)
   await checkProfile(harness)
   assert.equal(new URL(page.url()).search, '?agent=deepseek-harness')
   assert.equal(await page.locator('#endpoint').textContent(),endpoint)
   assert.deepEqual(errors, [])
-  console.log('Verified 12 install prompts and guides, launch links, ZIP downloads, failure, retry, live MCP receipt and 390px setup.')
+  console.log('Verified 12 setup prompts and ZIP hashes, signing guidance, launch links, five service checks, version mismatch, retry, live MCP receipt and 390px setup.')
 } catch (error) {
   await page.screenshot({path:folder + '/error.png'}).catch(() => {})
   throw error

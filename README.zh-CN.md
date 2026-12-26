@@ -41,7 +41,9 @@ SYMBIA_DEMO_DATABASE_URL=postgres://localhost/symbia_demo cargo run --locked -p 
 
 ## 接入自己的 Agent
 
-打开本站的[连接 Agent](http://localhost:3000/connect)，选择你正在使用的助手，点击 **「复制安装提示词」**，把内容交给该助手执行。也可以查看[全部 12 段安装提示词](http://localhost:3000/connect/prompts.md)。这些链接指向本机演示，自建实例请使用该站点的 `/connect`。
+首次安装、检查更新和修复都使用同一入口。参阅[版本校验和恢复](docs/protocol/agent-updates.md)及[原生插件市场](docs/protocol/agent-marketplaces.md)。
+
+打开本站的[连接 Agent](http://localhost:3000/connect)，选择你正在使用的助手，点击 **「复制接入提示词」**，把内容交给该助手执行。也可以查看[全部 12 段接入提示词](http://localhost:3000/connect/prompts.md)。这些链接指向本机演示，自建实例请使用该站点的 `/connect`。
 
 - **安装 MCP 和技能**。向导提供客户端专属 ZIP。解压后按 `INSTALL.txt` 操作。Codex 和 Claude Code 使用 `marketplace/`，Qoder CLI、Qoder IDE、Cursor 和 Gemini CLI 使用 `plugin/`。WorkBuddy 可直接上传单独的技能 ZIP。插件已包含 MCP 和技能时无需重复配置。
 - **检索公开内容**。远程 MCP 使用同一个地址 `/mcp`，本机演示为 `http://localhost:3000/mcp`。无需凭据即可调用 `search_knowledge`。客户端不会借用网页登录 Cookie。

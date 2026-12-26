@@ -107,6 +107,10 @@ fn tool(name: &str) -> Value {
     json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":name,"arguments":{}}})
 }
 
+async fn capabilities(app: &Router, cookie: &str, token: &str) -> Output {
+    call(app, "/mcp", cookie, token, tool("get_symbia_capabilities")).await
+}
+
 // Discovery and OAuth challenges must work without opening a database connection.
 #[tokio::test]
 async fn anonymous_mcp() -> TestResult {
@@ -118,16 +122,31 @@ async fn anonymous_mcp() -> TestResult {
     let hello = call(&app, "/mcp", "", "", init).await;
     assert_eq!(hello.status, 200);
     assert_eq!(hello.body["result"]["serverInfo"]["name"], "symbia");
+    assert_eq!(
+        hello.body["result"]["capabilities"]["tools"]["listChanged"],
+        false
+    );
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
     let anonymous = call(&app, "/mcp", "", "", list.clone()).await;
     assert_eq!(anonymous.status, 200);
     let tools = anonymous.body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     assert!(
         tools
             .iter()
             .all(|t| symbia_mcp::grants(t["name"].as_str().unwrap()) == ["read"])
     );
+    let discovery = capabilities(&app, "", "").await;
+    assert_eq!(discovery.status, 200);
+    let metadata = &discovery.body["result"]["structuredContent"];
+    assert_eq!(metadata["transport"], "http");
+    assert_eq!(metadata["versionSource"], "mcpServer");
+    assert_eq!(metadata["checkIntervalDays"], 7);
+    let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(metadata["allowedTools"], json!(names));
+    assert!(names.contains(&"get_symbia_capabilities"));
+    assert!(!metadata.to_string().contains("community.example"));
+    assert_eq!(capabilities(&app, "", "malformed").await.status, 401);
     let invalid = call(&app, "/mcp", "", "malformed", list).await;
     assert_eq!(invalid.status, 401);
     assert_eq!(invalid.body["error"], "invalid_token");
@@ -237,8 +256,11 @@ async fn exercise(pool: PgPool) -> TestResult {
     assert_eq!(anonymous.status, 200);
     assert_eq!(
         anonymous.body["result"]["tools"].as_array().unwrap().len(),
-        8
+        9
     );
+    let guest = capabilities(&app, &sid, "").await;
+    assert_eq!(guest.status, 200);
+    assert_eq!(guest.body, capabilities(&app, "", "").await.body);
     let public = call(&app, "/mcp", &sid, "", detail.clone()).await;
     assert_eq!(
         public.body["result"]["structuredContent"],
@@ -333,6 +355,13 @@ async fn exercise(pool: PgPool) -> TestResult {
     );
     let policy = call(&app, "/mcp", &switched, access, tool("get_agent_policy")).await;
     assert_eq!(policy.body["result"]["structuredContent"]["owner"], "alice");
+    let reader = capabilities(&app, &switched, access).await;
+    assert_eq!(reader.status, 200);
+    let metadata = &reader.body["result"]["structuredContent"];
+    let names = metadata["allowedTools"].as_array().unwrap();
+    assert!(names.iter().any(|n| n == "search_experiences"));
+    assert!(!names.iter().any(|n| n == "save_experience"));
+    assert!(!metadata.to_string().contains("alice"));
     let rotate = |token: &str, scope: &str| {
         form(&[
             ("grant_type", "refresh_token"),
@@ -359,6 +388,8 @@ async fn exercise(pool: PgPool) -> TestResult {
         401
     );
     let allowed = call(&app, "/mcp", "", fresh, list.clone()).await;
+    assert_eq!(capabilities(&app, "", access).await.status, 401);
+    assert_eq!(capabilities(&app, "", fresh).await.body, guest.body);
     assert_eq!(
         allowed.body["result"]["tools"],
         anonymous.body["result"]["tools"]
@@ -373,6 +404,8 @@ async fn exercise(pool: PgPool) -> TestResult {
         400
     );
     assert_eq!(call(&app, "/mcp", "", fresh, list).await.status, 401);
+    assert_eq!(capabilities(&app, &sid, fresh).await.status, 401);
+    assert_eq!(capabilities(&app, "", "").await.body, guest.body);
     assert_eq!(a.tokens("alice").await?.as_array().unwrap().len(), 1);
     assert_eq!(a.tokens("bob").await?, json!([]));
     assert!(a.proofs.lock().unwrap().is_empty());
@@ -420,7 +453,7 @@ async fn revoke_between_preflight_and_write(a: &Auth, client: &str) -> TestResul
     let list = json!({"jsonrpc":"2.0","id":0,"method":"tools/list"});
     let writer = call(&app, "/mcp", "", &access, list).await;
     let tools = writer.body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 11);
     assert!(tools.iter().any(|t| t["name"] == "search_knowledge"));
     assert!(tools.iter().any(|t| t["name"] == "save_experience"));
     assert!(tools.iter().any(|t| t["name"] == "get_agent_policy"));

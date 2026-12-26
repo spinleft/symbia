@@ -1,6 +1,6 @@
 <div id="setup" hidden>
   <div class="intro">
-    <p>选择你的 Agent，把安装提示词发给它。</p>
+    <p>选择你的 Agent。安装、更新或修复都用同一段提示词。</p>
     <a href="/connect/prompts.md" download>下载全部提示词</a>
   </div>
   <div class="layout">
@@ -17,17 +17,34 @@
         </div>
         <p id="next-step"></p>
         <div class="actions">
-          <button class="primary" type="button" id="copy-prompt">复制安装提示词</button>
+          <button class="primary" type="button" id="copy-prompt">复制接入提示词</button>
           <a class="secondary" id="kit" download><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>下载接入包</a>
         </div>
         <p id="prompt-note" role="status" hidden></p>
         <p class="muted">需要权限时请在授权页确认。投稿只会生成草稿，由你决定是否发布。</p>
         <details>
-          <summary>预览安装提示词</summary>
+          <summary>预览接入提示词</summary>
           <pre id="install-prompt" tabindex="0"></pre>
         </details>
+        <details id="release">
+          <summary>更新说明 <span>本站接入包 v<span id="release-version"></span></span></summary>
+          <p id="release-notes"></p>
+          <p class="muted">本站无法读取本机版本。建议每 <span id="check-interval"></span> 天让 Agent 检查一次。更新后请重载客户端并自检，失败时保留原配置。</p>
+          <p id="signing-status"></p>
+          <div id="signing-guide" hidden>
+            <p>首次使用请通过可信渠道向站点管理员核对并保存公钥。更新前用已保存的公钥验证发布清单原文的签名，再核对清单中对应接入包的 SHA-256。公钥变化或校验失败时请停止更新。</p>
+            <strong>Ed25519 公钥</strong>
+            <code id="signing-key"></code>
+          </div>
+          <strong id="kit-name"></strong>
+          <code id="kit-hash"></code>
+          <nav aria-label="更新校验文件">
+            <a id="manifest" href="/connect/manifest.json" download>下载发布清单</a>
+            <a id="signature" download hidden>下载清单签名</a>
+          </nav>
+        </details>
         <details>
-          <summary>如何安装 Skill 和插件</summary>
+          <summary>手动安装 Skill 和插件</summary>
           <h3>插件</h3>
           <p id="plugin-guide"></p>
           <h3>Skills</h3>
@@ -66,11 +83,11 @@
           <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>连接自检</h2>
           <button type="button" class="secondary" id="run-test">立即自检</button>
         </div>
-        <p id="result" role="status">先检查本站服务，安装后可验证 Agent 的实际连接。</p>
+        <p id="result" role="status">先检查本站服务，再验证 Agent 的实际连接。</p>
         <ol id="stages" hidden></ol>
         <details id="verify">
           <summary>验证客户端是否已接入</summary>
-          <p>完成安装后，把一次性测试指令发给助手。本站收到指定的测试查询后会在这里显示回执。请保持此页打开。</p>
+          <p>重载客户端后，把一次性测试指令发给助手。本站收到指定的测试查询后会在这里显示回执。请保持此页打开。</p>
           <button id="proof" class="secondary" type="button">复制测试指令并等待回执</button>
           <pre id="challenge" hidden tabindex="0"></pre>
           <p id="receipt" role="status" hidden></p>

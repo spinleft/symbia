@@ -14,7 +14,7 @@ pub(super) fn add(files: &mut super::Files, id: &str, url: &str) {
     let manifest = json!({
         "name":"symbia",
         "displayName":"Symbia · 共栖",
-        "version":"0.2.0",
+        "version":crate::release::VERSION,
         "description":description
     });
     let config = json!({"mcpServers":{"symbia":server}});
