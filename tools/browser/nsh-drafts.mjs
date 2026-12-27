@@ -181,11 +181,22 @@ try {
   await button('加入收集箱 · '+seed).click()
   await button('插入正文 · '+seed).click()
   const picture=button('查看大图')
-  const wide=await picture.boundingBox()
+  // The browser viewport updates before NSH has laid out the editor node.
+  // Wait for the rendered photo and reacquire it if the node was remounted.
+  async function photoLayout(matches,label) {
+    const deadline=Date.now()+8000
+    let box
+    do {
+      box=await picture.boundingBox()
+      if (box && matches(box)) return box
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)))
+    } while (Date.now()<deadline)
+    assert.fail(label+' '+JSON.stringify(box))
+  }
+  const wide=await photoLayout(b=>b.width>600 && b.height>350,'Wide photo layout')
   await page.setViewportSize({width:390,height:840})
-  await page.waitForFunction(()=>window.innerWidth===390)
-  const compact=await picture.boundingBox()
-  assert.ok(compact.height<wide.height && compact.height<=compact.width,'Photo height follows a resized viewport')
+  await photoLayout(b=>b.width>0 && b.width<=390 && b.height>0 && b.height<wide.height &&
+    b.height<=b.width,'Photo height follows a resized viewport '+JSON.stringify(wide))
   await button('发布帖子').click()
   await page.waitForURL(/#\/read\//)
   const id=page.url().split('/').at(-1)
