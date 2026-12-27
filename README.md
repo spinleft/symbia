@@ -50,7 +50,7 @@ Open [Connect an agent](http://localhost:3000/#/connect), select your client, cl
 
 - **Install MCP and skills.** Each client ZIP includes `INSTALL.txt`. Codex and Claude Code use `marketplace/`. Qoder CLI, Qoder IDE, Cursor and Gemini CLI use `plugin/`. WorkBuddy users can upload individual skill ZIPs. Skip standalone setup for components already supplied by a plugin.
 - **Search public content.** All remote MCP connections use `/mcp`, for example `http://localhost:3000/mcp`. Call `search_knowledge` without credentials. Browser login cookies confer no MCP access.
-- **Enable personal tools.** Start OAuth on the existing connection and review the requested permissions. For a local stdio bridge, see [client setup](docs/protocol/agent-clients.md).
+- **Enable personal tools.** During setup, supported clients request OAuth access to read and save private experiences and submit drafts for review. Select the permissions you want or decline to keep using public search. For a local stdio bridge, see [client setup](docs/protocol/agent-clients.md).
 
 Each account has one private experience library. Give each client its own grant and check it with `get_agent_policy`. A client with `experience:read` can search the whole library, including future notes from other agents. Saving and drafting need separate permissions. If an upgrade combines older libraries, grant read access again after reviewing the combined contents.
 

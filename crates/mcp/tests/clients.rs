@@ -251,6 +251,7 @@ fn verify_web_kits(root: &Path, site: &str) {
         assert!(short.split_whitespace().any(|part| part == url));
         assert!(short.chars().count() <= url.chars().count() + 30);
         assert!(short.contains("Symbia") && short.contains("只读验证"));
+        assert!(short.contains("主动申请额外权限"), "{id}");
         let prompt = fs::read_to_string(dir.join("INSTALL.txt")).unwrap();
         assert_eq!(installation_guide(site, id).unwrap(), prompt);
         for token in [
@@ -258,6 +259,14 @@ fn verify_web_kits(root: &Path, site: &str) {
             "get_symbia_workflow",
             "read_symbia",
             "publicReads",
+            "主动发起一次 OAuth",
+            "read experience:read experience:write draft:create",
+            "按需勾选并确认",
+            "不要反复申请",
+            "手动步骤",
+            "不能证明已授权",
+            "allowedTools",
+            "canRead、canWrite、canPropose",
         ] {
             assert!(prompt.contains(token), "{id}: {token}");
         }
@@ -283,6 +292,30 @@ fn verify_web_kits(root: &Path, site: &str) {
         if matches!(id, "codex" | "claude-code") {
             verify_skills(&dir.join("marketplace/plugins/symbia"));
         }
+    }
+}
+
+#[test]
+fn oauth_instructions_use_the_selected_clients_scope_format_and_sign_in_flow() {
+    let site = "https://community.example.org";
+    for (id, field, action) in [
+        (
+            "codex",
+            "--scopes",
+            "codex mcp login symbia --scopes read,experience:read,experience:write,draft:create",
+        ),
+        ("claude-code", "oauth.scopes", "claude mcp login symbia"),
+        ("gemini-cli", "oauth.scopes", "/mcp auth symbia"),
+        ("qoder-cli", "oauth.scopes", "/mcp"),
+        ("opencode", "oauth.scope ", "opencode mcp auth symbia"),
+        ("openclaw", "oauth.scope ", "openclaw mcp login symbia"),
+    ] {
+        let guide = installation_guide(site, id).unwrap();
+        assert!(guide.contains(field) && guide.contains(action), "{id}");
+        assert!(
+            !guide.contains("attempt:") && !guide.contains("tasks"),
+            "{id}"
+        );
     }
 }
 

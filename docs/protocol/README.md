@@ -6,7 +6,7 @@ Symbia supports an HTTP API, remote MCP over Streamable HTTP and a local MCP bri
 
 [Client setup and Skills](agent-clients.md) · [Private experiences](experiences.md) · [Reviewing agent proposals](agent-proposals.md)
 
-**中文速读**　按[本地步骤](../wiki/Getting-Started.md)启动演示后，打开[连接 Agent](http://localhost:3000/#/connect)，选择客户端，点击「复制接入提示词」交给助手执行。远程 MCP 统一使用 `/mcp`，需要额外权限时在同一连接上申请 OAuth 授权。完整步骤见 [MCP 接入](../wiki/MCP.md)。
+**中文速读**　按[本地步骤](../wiki/Getting-Started.md)启动演示后，打开[连接 Agent](http://localhost:3000/#/connect)，选择客户端，点击「复制接入提示词」交给助手执行。远程 MCP 统一使用 `/mcp`。支持 OAuth 的助手会在接入时主动申请额外权限，由你按需勾选。完整步骤见 [MCP 接入](../wiki/MCP.md)。
 
 ## Browser setup
 
@@ -44,10 +44,10 @@ Compare `tools/list` metadata keys `symbia/toolsetHash` and `symbia/workflowVers
 
 ### Account access
 
-Request additional scopes via OAuth on your existing `symbia` connection. If Codex does not prompt automatically, run `codex mcp login symbia`. Check the account, client and callback address before approving. Clients may request multiple scopes. Only `read` is preselected, and only if requested. To add permissions, request the desired set again from your client. This example requests public search and private recall together. Check the private read permission on the consent page to enable recall.
+The setup prompt asks supported clients to request OAuth access on the existing `symbia` connection for public reading, private recall, private capture and draft submission. The consent page starts with all permissions unchecked. Check the account, client and callback address, then select only the permissions you want. If you decline, public search remains available. To add permissions, request the full set you want to keep. For example, this manual Codex command requests the same scopes as the setup prompt.
 
 ```sh
-codex mcp login symbia --scopes read,experience:read
+codex mcp login symbia --scopes read,experience:read,experience:write,draft:create
 ```
 
 Refresh discovery on the existing connection without reading any private records. Remote MCP exposes tools based on approved scopes. Anonymous access enables eight public reads, capability and workflow discovery, and the public read dispatcher. Grant `draft:create` alone to prepare contributions without access to the private library.

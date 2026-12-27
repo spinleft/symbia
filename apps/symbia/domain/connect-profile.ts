@@ -52,7 +52,7 @@ export function instructions(profile:{id:string,name:string,config:string,instal
   }
   const commands:Record<string,string[]> = {
     codex: ['codex mcp add symbia --url ',
-      '运行后用 codex mcp list 查看连接。需要授权时运行 codex mcp login symbia。'],
+      '用 codex mcp list 核对服务名。申请额外权限时，请使用「快速接入」完整指南中带 --scopes 的登录命令。'],
     'claude-code': ['claude mcp add --transport http symbia ',
       '在目标项目目录运行，然后在 Claude Code 中用 /mcp 查看连接。'],
     'gemini-cli': ['gemini mcp add --transport http symbia ',

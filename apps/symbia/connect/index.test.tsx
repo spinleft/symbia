@@ -1,7 +1,7 @@
 import {open,test,expect} from 'nsh/test'
 import {checkedCatalog} from '../domain/connect-profile'
 const root="http://localhost:4174"
-const prompt=(id:string)=>"请按 "+root+"/connect/"+id+".txt 接入 Symbia 并做只读验证。"
+const prompt=(id:string)=>"请按 "+root+"/connect/"+id+".txt 接入 Symbia，主动申请额外权限并做只读验证。"
 const data={origin:root,release:{version:"1",notes:"sample"},profiles:["codex","cursor","chatgpt"].map(id=>({
  id,name:id,config:root+"/mcp",file:"test",install:"install",prompt:prompt(id),skillGuide:"skill",pluginGuide:"plugin",sha256:"a".repeat(64)
 }))}
@@ -39,11 +39,13 @@ for(const width of [1271,390])test("MCP setup, anonymous diagnostics and test re
  await a.press("label:连接 Agent")
  await a.waitFor("label:复制接入提示词")
  expect(a.shows("text:"+prompt("codex"))).toBe(true)
+ expect(a.texts().some(t=>t.includes("请按需勾选，拒绝后仍可搜索公开帖子"))).toBe(true)
  expect(a.shows("label:查看完整指南")).toBe(true)
  await a.press("label:复制接入提示词")
  await a.waitUntil(()=>!a.texts().some(t=>t.includes("已请求复制")||t.includes("已复制，请粘贴")))
  expect(a.requests().some(r=>r.url.endsWith("/connect/codex.txt"))).toBe(false)
  await a.press("label:手动配置")
+ expect(a.texts().some(t=>t.includes("--scopes"))).toBe(true)
  await a.press("label:连接遇到问题？检查本站服务")
  expect(a.shows("text:开始自检")).toBe(true)
  await a.press("label:开始自检")

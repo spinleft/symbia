@@ -106,7 +106,7 @@ const HOSTS: &[Host] = &[
         id: "codex",
         name: "Codex",
         file: "config.toml",
-        install: "合并到 ~/.codex/config.toml。通过 codex mcp list 检查服务。需要授权时运行 codex mcp login symbia。",
+        install: "合并到 ~/.codex/config.toml。用 codex mcp list 核对服务名，按完整指南中的 --scopes 参数申请额外权限。",
         skills: ".agents/skills",
         hook: Some("~/.codex/hooks.json"),
     },
@@ -327,7 +327,7 @@ fn build_kit(site: &str, host: &Host) -> Vec<(String, Vec<u8>)> {
     let guide = prompts::guide(host, site);
     let url = format!("{site}/mcp");
     let mut instructions = format!(
-        "# Symbia · {}\n\n打开 INSTALL.txt，将整段内容发给目标助手。先检查已有配置，插件已含 MCP 和技能时不要重复安装。\n\n{}\n\n{}\n\n手动配置可参考 {file}。{}\n\n服务地址为 {url}。由助手按需发起授权，不能把个人访问令牌放进远程配置。\n\n",
+        "# Symbia · {}\n\n打开 INSTALL.txt，将整段内容发给目标助手。先检查已有配置，插件已含 MCP 和技能时不要重复安装。\n\n{}\n\n{}\n\n手动配置可参考 {file}。{}\n\n服务地址为 {url}。支持 OAuth 的助手会主动申请额外权限，由你勾选并确认。拒绝后仍可公开检索。不要把个人访问令牌放进远程配置。\n\n",
         host.name, guide.plugin, guide.skills, host.install
     );
     files.add(

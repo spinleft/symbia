@@ -18,7 +18,7 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MINIMUM_UPDATER: &str = "0.3.0";
 pub const CHECK_DAYS: u64 = 7;
-const NOTES: &str = "助手在重要进展和收尾时检查可复用的经验，按独立用途整理证据、失败和适用范围。保存前仍需核对私存授权。读取结果附带当前工作流，公开读取目录可在原连接中查询。";
+const NOTES: &str = "接入时，支持 OAuth 的助手会主动申请读写私密经验和提交待审草稿的权限，由你逐项勾选确认。助手分别验证公开检索和实际权限，不读取私密经验或写入数据。";
 
 pub fn capabilities() -> Value {
     json!({

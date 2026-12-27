@@ -312,7 +312,7 @@ export function Connect(props:{ctx:Context,id:string}) {
               onPress={()=>ctx.go("/settings/agent")} hoverStyle={{borderColor:lavender}}>
             <View style={{gap:9,flexGrow:1,flexShrink:1,minWidth:200}}>
               <View style={row}><Icon name="lock" size={19} color={primary}/><Text style={title}>助手授权</Text></View>
-              <Text style={muted}>搜索公开帖子无需登录。读取个人经验或提交私密草稿时，再按需授权。</Text>
+              <Text style={muted}>支持 OAuth 的助手会在接入时申请读写私密经验和提交待审草稿的权限。请按需勾选，拒绝后仍可搜索公开帖子。</Text>
             </View>
             <View style={row}><Text style={{...hint,color:primary}}>管理授权</Text><Icon name="arrow" size={16} color={primary}/></View>
           </View>

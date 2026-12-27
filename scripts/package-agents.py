@@ -24,7 +24,7 @@ START = """# Symbia · Agent 接入包
    ```
 
 2. 从新生成的 `symbia-clients/INSTALL.md` 或本站「连接 Agent」页面复制对应的一句话，助手会从链接读取接入步骤。若无法访问链接，将对应客户端目录交给助手并让它读取 `INSTALL.txt`。完整插件已附带的 MCP 和 Skill 无需再安装。
-3. 只添加一个 symbia 服务。需要权限时在同一连接上授权，勿把令牌粘贴到聊天或共享配置。用 `search_knowledge` 自检，授权后用 `get_agent_policy` 核实可用操作。投稿草稿需在 /proposals 由本人确认才会发布。
+3. 只添加一个 symbia 服务。支持 OAuth 的助手会在原连接上主动申请读写私密经验和提交待审草稿的权限。请按需勾选，勿把令牌粘贴到聊天或共享配置。用 `search_knowledge` 验证公开检索，授权后用 `get_agent_policy` 核实可用操作。投稿草稿需由本人确认才会发布。
 4. WorkBuddy 可以逐个上传 `workbuddy-skills/` 中的三个 ZIP。若必须使用本地 stdio 桥，将 command 设为本地程序的可信绝对路径。Codex 本地桥可单独运行 `{command} --prepare-plugin`。勿和同一个远程服务重复安装。
 
 ## 更新接入包

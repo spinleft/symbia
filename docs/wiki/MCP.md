@@ -24,13 +24,13 @@ codex mcp add symbia --url http://localhost:3000/mcp
 
 ### 在同一连接上授权个人工具
 
-在客户端对已有的 `symbia` 服务发起 OAuth 授权，无需更换地址或添加第二个服务。如果授权页没有自动打开，Codex CLI 用户可运行 `codex mcp login symbia`。在浏览器中核对共栖账号、客户端和回调地址，只批准需要的权限。未指定权限时默认为 `read`，只能读取社区内容。
-
-客户端有时会申请多项权限。授权页只会预选已申请的 `read`。若要增加权限，请在客户端重新请求完整的权限组合。以下命令可同时申请公开检索和读取私密经验，需在授权页手动勾选「读取私密经验」。
+接入提示词会让支持 OAuth 的助手在原连接上检查授权。缺少权限时，助手会主动申请公开阅读、读写私密经验和提交待审草稿的权限，无需更换地址或添加第二个服务。手动配置时可用 `codex mcp list` 核对服务名，再按实际名称执行以下命令。
 
 ```sh
-codex mcp login symbia --scopes read,experience:read
+codex mcp login symbia --scopes read,experience:read,experience:write,draft:create
 ```
+
+客户端未指定权限时，本站只会收到默认的 `read` 请求。授权页默认不勾选任何权限。请核对站点、账号、客户端和回调地址，按需勾选。只想查阅个人经验时，可以只勾选「读取私密经验」。若要增加权限，请在客户端重新请求包含原有需要保留的权限在内的完整组合。拒绝后仍可匿名检索公开资料。
 
 请 Agent「列出共栖提供的工具，先不要读取或提交内容」。远程 MCP 按授权范围列出可用工具。批准 `attempt:read` 或 `attempt:write` 后，刷新工具发现即可看到对应的个人尝试工具。保存私密经验还需要 `experience:write` 和「自动私密保存」。详见下方权限表。
 

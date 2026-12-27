@@ -50,7 +50,7 @@ SYMBIA_DEMO_DATABASE_URL=postgres://localhost/symbia_demo cargo run --locked -p 
 
 - **安装 MCP 和技能**。向导提供客户端专属 ZIP。解压后按 `INSTALL.txt` 操作。Codex 和 Claude Code 使用 `marketplace/`，Qoder CLI、Qoder IDE、Cursor 和 Gemini CLI 使用 `plugin/`。WorkBuddy 可直接上传单独的技能 ZIP。插件已包含 MCP 和技能时无需重复配置。
 - **检索公开内容**。远程 MCP 使用同一个地址 `/mcp`，本机演示为 `http://localhost:3000/mcp`。无需凭据即可调用 `search_knowledge`。客户端不会借用网页登录 Cookie。
-- **使用个人工具**。需要私库或拟稿时，在原连接上发起 OAuth 并核对权限。使用本地 stdio 桥时，请参阅[本地客户端与技能配置](docs/protocol/agent-clients.md)。
+- **使用个人工具**。支持 OAuth 的助手会在接入时主动申请读写私密经验和提交待审草稿的权限。你可以逐项勾选或拒绝。使用本地 stdio 桥时，请参阅[本地客户端与技能配置](docs/protocol/agent-clients.md)。
 
 **跨 Agent 复用**。每个账号只有一个私密经验库。分别给客户端授权，用 `get_agent_policy` 核对权限。获得 `experience:read` 的助手可以检索全部个人经验，包括其他助手以后保存的记录。私存和拟稿分别授权。如果升级时合并了旧经验库，请核对合并后的内容，再重新授予读取权限。
 
