@@ -1,4 +1,5 @@
 import {expect,test} from 'nsh/test'
+import {attachmentUrl,native,origin} from '../core'
 import {createRichEditor, insertContent, insertText, redo, setTextSelection, undo,
   type RichNodeJSON as Node} from 'nsh/base'
 import {
@@ -7,6 +8,13 @@ import {
 } from './document'
 
 const images=[{id:'cover',caption:'独立封面'},{id:'first',caption:'第一张'},{id:'last',caption:'尾图'}]
+test('Reopened covers use root-relative web URLs and the configured native origin',()=>{
+  const path='/api/v1/images/cover'
+  expect(attachmentUrl(path,'')).toBe(path)
+  expect(attachmentUrl(path,'https://community.example')).toBe('https://community.example'+path)
+  const post=deserializePost({body:'Hello\n\n[symbia-cover]: attachment:1',images:images.slice(0,1)})
+  expect(post.cover?.url).toBe((native ? origin : '')+path)
+})
 const links=[{target:'page',version:3,purpose:'reading'}]
 const ref=(version:number|null=3):Node=>({type:'reference',attrs:{id:'page',title:'原[文]',version}})
 const paragraph=(...content:Node[]):Node=>({type:'paragraph',content})

@@ -11,6 +11,11 @@ import { BackHandler } from 'nsh/mobile'
 export const native = platform.os !== 'web'
 const address = native ? '' : UrlScheme.url()
 export const origin = address && /^https?:\/\//.test(address) ? new URL(address).origin : nativeOrigin
+// NSH checks absolute image URLs against the native host list even on Web.
+// Root-relative paths keep web attachments on the current deployment.
+export function attachmentUrl(path:string, base = native ? origin : '') {
+  return base + path
+}
 type Options = {method?:string, key?:string, revision?:number, library?:boolean, anonymous?:boolean, signal?:AbortSignal}
 export type Context = ReturnType<typeof createContext>
 export function routePath(path:string) {
@@ -54,6 +59,7 @@ export function createContext() {
   const width = () => windowSize().width
   function url(path:string) {
     if (!path) return ''
+    if (path.startsWith('/api/v1/images/')) return attachmentUrl(path)
     if (/^https:\/\/avatars\.githubusercontent\.com\//.test(path)) return path
     if (path.startsWith(origin + '/')) return path
     return origin + '/' + path.replace(/^\/+/,'')

@@ -2,7 +2,7 @@ import {
   StarterKit, RichEditorPlugin, defineExtension, starterSchema,
   type RichExtensionConfig, type RichMarkJSON as Mark, type RichNodeJSON as Node,
 } from 'nsh/base'
-import {origin} from '../core'
+import {attachmentUrl} from '../core'
 
 export type Photo = {id?:string|null, url:string, caption:string}
 type View = ReturnType<NonNullable<RichExtensionConfig['addNodeView']>>
@@ -190,7 +190,7 @@ function inline(node:Node,versions:Map<string,number>):Node[] {
 function asPhoto(image:any):Photo {
   const path=image.private ? '/api/v1/draft-images/' : '/api/v1/images/'
   return {id:image.id || null,caption:image.caption || '',
-    url:image.url || (image.id ? origin+path+encodeURIComponent(image.id) : '')}
+    url:image.url || (image.id ? attachmentUrl(path+encodeURIComponent(image.id)) : '')}
 }
 
 export function deserializePost(item:{id?:string,body?:string,images?:any[],links?:ReadingLink[]}) {
