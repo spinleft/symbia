@@ -42,17 +42,37 @@ async fn sweep(site: &Site, personal: bool, stop: &watch::Receiver<bool>) -> Res
         symbia_app::proposals::expire(&mut *site.pool.acquire().await?).await?;
         official::cleanup(&site.pool).await?;
     }
-    for _ in 0..32 {
+    for index in 0..32 {
         if *stop.borrow() {
             return Ok(false);
         }
         let next = if personal {
-            symbia_personal::step(&site.pool, &site.auth, site.demo).await?
+            // Alternate the first queue so a burst of new posts cannot starve
+            // other authorized personal work, or vice versa.
+            let knowledge = home_knowledge::step(site);
+            let scheduled = symbia_personal::step(&site.pool, &site.auth, site.demo);
+            if index % 2 == 0 {
+                let handled = knowledge.await?;
+                handled || scheduled.await?
+            } else {
+                let handled = scheduled.await?;
+                handled || knowledge.await?
+            }
         } else {
-            sqlx::query_scalar::<_, bool>("SELECT refresh_evidence_batch()")
+            let refreshed = sqlx::query_scalar::<_, bool>("SELECT refresh_evidence_batch()")
                 .fetch_one(&site.pool)
-                .await?
-                || official::step(&site.pool, &site.budget).await?
+                .await?;
+            if refreshed {
+                true
+            } else if let Some(posts) = site.local_analysis.as_ref() {
+                // Two bounded lanes share the existing advisory lock, reservation
+                // and lease protocol. Always finish settling both calls.
+                let step = || official::step_with_posts(&site.pool, &site.budget, Some(posts));
+                let (a, b) = tokio::join!(step(), step());
+                a? | b?
+            } else {
+                official::step(&site.pool, &site.budget).await?
+            }
         };
         if !next {
             return Ok(false);
@@ -64,12 +84,29 @@ async fn delay(site: &Site, personal: bool, mode: Mode, more: bool) -> Duration 
     if more {
         return Duration::from_millis(250);
     }
-    let idle = if mode == Mode::Resident {
+    let idle = if mode == Mode::Resident || (!personal && site.local_analysis.is_some()) {
         Duration::from_secs(30)
     } else {
         Duration::from_secs(86400)
     };
-    if personal || !site.budget.ready() {
+    if personal {
+        // On restart a running job may still own its lease. Wake once it
+        // expires, even if no other user visits this instance.
+        let seconds = sqlx::query_scalar::<_, Option<f64>>(
+            "SELECT extract(epoch FROM least(
+                (SELECT min(lease_until) FROM knowledge_jobs WHERE status='running'),
+                (SELECT min(resume_at) FROM knowledge_rules WHERE resume_at>now())
+             )-clock_timestamp())::float8",
+        )
+        .fetch_one(&site.pool)
+        .await
+        .ok()
+        .flatten();
+        return seconds.map_or(idle, |s| {
+            Duration::from_secs_f64(s.clamp(1., 86400.)).min(idle)
+        });
+    }
+    if !site.budget.ready() {
         return idle;
     }
     let seconds = official::next_pending_seconds(&site.pool)

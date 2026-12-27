@@ -146,7 +146,12 @@ fn strings(value: &Value) -> Vec<&str> {
         .collect()
 }
 
-async fn detail(conn: &mut PgConnection, id: &str, after: Option<&str>) -> Result<Value> {
+async fn detail(
+    conn: &mut PgConnection,
+    id: &str,
+    after: Option<&str>,
+    live_analysis: bool,
+) -> Result<Value> {
     let record = item(conn, id)
         .await?
         .ok_or_else(|| Problem::new(404, "Content unavailable"))?;
@@ -172,17 +177,6 @@ async fn detail(conn: &mut PgConnection, id: &str, after: Option<&str>) -> Resul
         id,
     )
     .await?;
-    let related_sql = format!(
-        "{ITEMS} AND i.id <> $1 AND i.tags && $2::text[]
-        ORDER BY i.updated_at DESC,i.id LIMIT 16"
-    );
-    let related = normalize(
-        sqlx::query_scalar(&projection(&related_sql))
-            .bind(id)
-            .bind(strings(&record["tags"]))
-            .fetch_all(&mut *conn)
-            .await?,
-    );
     let practices = linked(
         conn,
         &format!(
@@ -199,10 +193,58 @@ async fn detail(conn: &mut PgConnection, id: &str, after: Option<&str>) -> Resul
         id,
     )
     .await?;
-    let graph = crate::graph::detail(conn, id, after).await?;
-    Ok(json!({"item":record,
+    let reading = if live_analysis {
+        let sql = include_str!("../queries/item_reading.sql").replace("/*visible*/", VISIBLE);
+        Some(
+            sqlx::query_scalar::<_, Value>(&sql)
+                .bind(id)
+                .fetch_one(&mut *conn)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let graph = crate::graph::detail_with_analysis(conn, id, after, reading.as_ref()).await?;
+    let related = if live_analysis {
+        // Supply the author and cover even when the linked post no longer
+        // appears in the feed. Don't pad an empty result with tag matches.
+        let mut ids = Vec::new();
+        for relation in graph["graph"]["relations"].as_array().into_iter().flatten() {
+            let other = if relation["leftItem"] == id {
+                "rightItem"
+            } else {
+                "leftItem"
+            };
+            if let Some(peer) = relation[other].as_str()
+                && !ids.iter().any(|seen| seen == peer)
+            {
+                ids.push(peer.to_owned());
+                if ids.len() == 16 {
+                    break;
+                }
+            }
+        }
+        items(conn, Some(&ids)).await?
+    } else {
+        let related_sql = format!(
+            "{ITEMS} AND i.id <> $1 AND i.tags && $2::text[]
+            ORDER BY i.updated_at DESC,i.id LIMIT 16"
+        );
+        normalize(
+            sqlx::query_scalar(&projection(&related_sql))
+                .bind(id)
+                .bind(strings(&record["tags"]))
+                .fetch_all(&mut *conn)
+                .await?,
+        )
+    };
+    let mut data = json!({"item":record,
         "graph":graph["graph"],"links":graph["links"],"backlinks":graph["backlinks"],"nextBacklinkCursor":graph["nextBacklinkCursor"],"comments":comments,"evidence":evidence,"practices":practices,
-        "revisions":revisions,"related":related,"answers":answers}))
+        "revisions":revisions,"related":related,"answers":answers});
+    if let Some(reading) = reading {
+        data["reading"] = reading;
+    }
+    Ok(data)
 }
 
 async fn progress(conn: &mut PgConnection, id: &str) -> Result<Value> {
@@ -339,6 +381,16 @@ async fn feed(conn: &mut PgConnection, params: &Params) -> Result<Value> {
 /// The path has no /api/v1 prefix. The HTTP layer handles parameter decoding
 /// and session-specific state. No login, scheduler or inference hooks run here.
 pub async fn query(pool: &PgPool, path: &str, params: &Params) -> Result<Value> {
+    query_with_analysis(pool, path, params, false).await
+}
+
+/// The server selects the analysis mode. A request parameter cannot opt in.
+pub async fn query_with_analysis(
+    pool: &PgPool,
+    path: &str,
+    params: &Params,
+    live_analysis: bool,
+) -> Result<Value> {
     if path.contains('\0') || params.values().any(|v| v.contains('\0')) {
         return Err(Problem::invalid());
     }
@@ -353,6 +405,7 @@ pub async fn query(pool: &PgPool, path: &str, params: &Params) -> Result<Value> 
                 &mut tx,
                 id,
                 params.get("backlinkCursor").map(String::as_str),
+                live_analysis,
             )
             .await?;
             tx.commit().await?;

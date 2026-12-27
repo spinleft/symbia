@@ -1,11 +1,16 @@
-//! The provider allowlist is operator-owned. Only credential-free projections
-//! of connections are serialized. Decryption is bound to owner and destination.
+//! Operator presets and per-account model connections. Only credential-free
+//! projections are serialized. Encrypted keys are bound to their destinations.
 use super::*;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag, aead::AeadInPlace};
 use base64::engine::general_purpose::STANDARD;
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 
 const PERSONAL: &str = "personal-deepseek";
+/// A browser-only selector for the explicitly enabled local integration server.
+pub const LOCAL_INTERACTIVE: &str = "local-interactive";
+// A colon is invalid in an operator ID. This cannot collide with a pre-existing
+// provider named "custom", or be selected through the ordinary preset path.
+const CUSTOM: &str = "custom:url";
 const RESERVE: i64 = 33480 + 3072 + 312;
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 const MODELS: [&str; 2] = ["qwen/qwen3-30b-a3b-instruct-2507", "openai/gpt-4.1-mini"];
@@ -28,6 +33,32 @@ pub struct Provider {
     pub max_cost: Decimal,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub personal_tokens: bool,
+}
+impl Provider {
+    pub fn is_custom(&self) -> bool {
+        self.id == CUSTOM
+    }
+    /// This checks URL syntax only. Resolve and pin a public address for each
+    /// request at the transport boundary, including background jobs.
+    pub fn custom_endpoint(&self) -> Option<Url> {
+        if !self.is_custom() || !valid_endpoint(&self.endpoint) {
+            return None;
+        }
+        let url = Url::parse(&self.endpoint).ok()?;
+        let host = url.domain()?;
+        let label = |s: &str| {
+            (1..=63).contains(&s.len())
+                && !s.starts_with('-')
+                && !s.ends_with('-')
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        };
+        (url.port().is_none()
+            && host.len() <= 253
+            && host.split('.').all(label)
+            && !host.ends_with(".arpa")
+            && !host.ends_with(".lan"))
+        .then_some(url)
+    }
 }
 fn number<S: serde::Serializer>(d: &Decimal, s: S) -> std::result::Result<S::Ok, S::Error> {
     if let Some(i) = d.to_i64().filter(|_| d.fract().is_zero()) {
@@ -53,7 +84,9 @@ pub struct Connection {
 pub(super) struct Config {
     pub master: Option<[u8; 32]>,
     providers: Vec<Provider>,
+    pub(super) allow_custom: bool,
     personal: Option<Personal>,
+    interactive: Option<Personal>,
 }
 struct Personal {
     owner: String,
@@ -98,6 +131,60 @@ fn decimal(number: &serde_json::Number) -> Option<Decimal> {
     raw.parse().or_else(|_| Decimal::from_scientific(&raw)).ok()
 }
 
+fn allow_custom(value: &str, has_operator_presets: bool) -> Result<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "" => Ok(!has_operator_presets),
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        _ => Err(Problem::new(500, "Invalid ALLOW_CUSTOM_MODEL_ENDPOINTS")),
+    }
+}
+
+// The server validates its loopback address and isolated database at startup.
+// Keep this separate from the production account grant and automatic jobs.
+fn interactive_config(demo: bool, setting: impl Fn(&str) -> String) -> Result<Option<Personal>> {
+    if !demo || setting("SYMBIA_LOCAL_INFERENCE") != "on" {
+        return Ok(None);
+    }
+    let invalid = || Problem::new(500, "Invalid local interactive model configuration");
+    let cap = setting("SYMBIA_LOCAL_INTERACTIVE_TOKENS");
+    let cap = match cap.as_str() {
+        "" => 1_500_000,
+        raw if raw.bytes().all(|b| b.is_ascii_digit()) => {
+            raw.parse::<i64>().map_err(|_| invalid())?
+        }
+        _ => return Err(invalid()),
+    };
+    let root = setting("PUBLIC_LLM_BASE_URL");
+    let root = root.trim_end_matches('/');
+    let prefix = if root.ends_with("/v1") { "" } else { "/v1" };
+    let endpoint = format!("{root}{prefix}/chat/completions");
+    let model = setting("PUBLIC_LLM_MODEL");
+    let key = setting("PUBLIC_LLM_API_KEY");
+    if !(RESERVE..=MAX_SAFE).contains(&cap)
+        || !valid_endpoint(&endpoint)
+        || root.ends_with("/chat/completions")
+        || !valid_text(&model, 100)
+        || model.chars().any(char::is_control)
+        || !valid_key(&key)
+    {
+        return Err(invalid());
+    }
+    Ok(Some(Personal {
+        owner: "alice".into(),
+        cap,
+        key,
+        provider: Provider {
+            id: LOCAL_INTERACTIVE.into(),
+            name: "本地联调".into(),
+            endpoint,
+            models: vec![model],
+            max_cost: Decimal::ZERO,
+            personal_tokens: true,
+        },
+    }))
+}
+
 impl Config {
     pub(super) fn new(demo: bool) -> Result<Self> {
         let mut providers = vec![Provider {
@@ -112,7 +199,9 @@ impl Config {
             return Ok(Self {
                 master: None,
                 providers,
+                allow_custom: false,
                 personal: None,
+                interactive: interactive_config(demo, env)?,
             });
         }
         let key = env("ENCRYPTION_KEY");
@@ -164,6 +253,7 @@ impl Config {
                 });
             }
         }
+        let allow_custom = allow_custom(&env("ALLOW_CUSTOM_MODEL_ENDPOINTS"), providers.len() > 1)?;
         let raw = env("PERSONAL_DEEPSEEK_BUDGET_TOKENS");
         let personal = if raw.is_empty() || raw == "0" {
             None
@@ -209,7 +299,9 @@ impl Config {
         Ok(Self {
             master,
             providers,
+            allow_custom,
             personal,
+            interactive: None,
         })
     }
 }
@@ -225,6 +317,52 @@ fn binding(owner: &str, id: &str, p: &Provider) -> String {
         p.max_cost.normalize().to_string()
     ])
     .to_string()
+}
+
+// Keep the user's destination, model, key and per-call reservation in a single
+// authenticated envelope. A database change cannot redirect a stored key.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct CustomCredential {
+    endpoint: String,
+    model: String,
+    key: String,
+    max_cost: serde_json::Number,
+}
+
+fn custom_binding(owner: &str, id: &str, limit: Decimal) -> String {
+    json!([
+        "symbia/connection/custom/v1",
+        owner,
+        id,
+        limit.normalize().to_string()
+    ])
+    .to_string()
+}
+
+impl CustomCredential {
+    fn provider(&self, limit: Decimal) -> Option<Provider> {
+        let cost = decimal(&self.max_cost)?;
+        if !(Decimal::new(1, 8)..=limit).contains(&cost)
+            || cost.normalize().scale() > 8
+            || limit.normalize().scale() > 8
+            || !valid_key(&self.key)
+            || !valid_text(self.model.trim(), 100)
+            || self.model.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let p = Provider {
+            id: CUSTOM.into(),
+            name: "Custom".into(),
+            endpoint: self.endpoint.clone(),
+            models: vec![self.model.trim().into()],
+            max_cost: cost,
+            personal_tokens: false,
+        };
+        p.custom_endpoint()?;
+        Some(p)
+    }
 }
 fn seal(master: &[u8; 32], aad: &str, plain: &str) -> Result<String> {
     let mut iv = [0; 12];
@@ -290,6 +428,9 @@ const SAVED: &str =
     "SELECT id,name,provider,encrypted,monthly_limit FROM auth_connections WHERE owner_id=$1";
 
 impl Auth {
+    pub fn custom_models_enabled(&self) -> bool {
+        !self.demo && self.config.master.is_some() && self.config.allow_custom
+    }
     pub fn providers(&self) -> Value {
         if self.config.master.is_some() {
             json!(self.config.providers)
@@ -308,23 +449,86 @@ impl Auth {
             return Ok(None);
         };
         let id: String = row.try_get("id")?;
-        let provider: &str = row.try_get("provider")?;
-        let Some(p) = self.config.providers.iter().find(|p| p.id == provider) else {
-            return Ok(None);
-        };
+        let provider_id: &str = row.try_get("provider")?;
+        let monthly_limit = row.try_get("monthly_limit")?;
         let encrypted: String = row.try_get("encrypted")?;
-        let Some(key) = open(master, &binding(owner, &id, p), &encrypted) else {
-            return Ok(None);
+        let (provider, key) = if provider_id == CUSTOM {
+            if !self.custom_models_enabled() {
+                return Ok(None);
+            }
+            let Some(limit) = monthly_limit else {
+                return Ok(None);
+            };
+            let Some(credential) = open(master, &custom_binding(owner, &id, limit), &encrypted)
+                .and_then(|data| serde_json::from_str::<CustomCredential>(&data).ok())
+            else {
+                return Ok(None);
+            };
+            let Some(p) = credential.provider(limit) else {
+                return Ok(None);
+            };
+            (p, credential.key)
+        } else {
+            let Some(p) = self.config.providers.iter().find(|p| p.id == provider_id) else {
+                return Ok(None);
+            };
+            let Some(key) = open(master, &binding(owner, &id, p), &encrypted) else {
+                return Ok(None);
+            };
+            (p.clone(), key)
         };
         Ok(Some(Connection {
             id,
             key: Some(key),
-            provider: p.clone(),
-            monthly_limit: row.try_get("monthly_limit")?,
+            provider,
+            monthly_limit,
             revision: encrypted,
             credential_version: None,
             settings_version: None,
         }))
+    }
+    fn interactive(&self, owner: &str) -> Option<&Personal> {
+        self.config.interactive.as_ref().filter(|c| {
+            self.demo
+                && c.owner == owner
+                && matches!(
+                    self.origin.as_str(),
+                    "http://localhost:4174" | "http://127.0.0.1:4174"
+                )
+        })
+    }
+    /// Never add this grant to the collection used to configure automations.
+    pub fn interactive_connection(&self, owner: &str) -> Option<Value> {
+        let c = self.interactive(owner)?;
+        Some(
+            json!({"id":LOCAL_INTERACTIVE,"provider":LOCAL_INTERACTIVE,"name":c.provider.name,
+            "models":c.provider.models,"ready":true,"settingsVersion":c.settings_version("local"),
+            "unit":"tokens","reservation":RESERVE,"monthlyLimit":c.cap,"interactiveOnly":true}),
+        )
+    }
+    /// Only the manual /ask path may resolve an integration grant. The
+    /// automated workers and credential management API use load() exclusively.
+    pub async fn load_interactive(
+        &self,
+        tx: &mut PgConnection,
+        owner: &str,
+        id: &str,
+        lock: bool,
+    ) -> Result<Option<Connection>> {
+        if self.demo && id == LOCAL_INTERACTIVE {
+            return Ok(self.interactive(owner).map(|c| Connection {
+                // Use the existing per-owner personal token ledger in the
+                // isolated demo database. Provider identifies the local run.
+                id: PERSONAL.into(),
+                provider: c.provider.clone(),
+                key: Some(c.key.clone()),
+                monthly_limit: Some(c.cap.into()),
+                revision: c.credential_version(),
+                credential_version: None,
+                settings_version: Some(c.settings_version("local")),
+            }));
+        }
+        self.load(tx, owner, id, lock).await
     }
     pub async fn load(
         &self,
@@ -413,8 +617,20 @@ impl Auth {
             let limit = row
                 .try_get::<Option<Decimal>, _>("monthly_limit")?
                 .and_then(|d| d.to_f64());
-            data.push(json!({"id":id,"name":name,"provider":provider,"ready":grant.is_some(),"monthlyLimit":limit,
-                "models":grant.map(|g|g.provider.models).unwrap_or_default(),"spent":spent(id,"usd")}));
+            let mut projection = json!({"id":id,"name":name,"provider":provider,"ready":grant.is_some(),"monthlyLimit":limit,
+                "models":grant.as_ref().map(|g|&g.provider.models).cloned().unwrap_or_default(),"spent":spent(id,"usd")});
+            if provider == CUSTOM {
+                projection["provider"] = json!("custom");
+                if let Some(c) = grant {
+                    let url = c
+                        .provider
+                        .custom_endpoint()
+                        .ok_or_else(Problem::unavailable)?;
+                    projection["host"] = json!(url.domain());
+                    projection["reservation"] = json!(c.provider.max_cost.to_f64());
+                }
+            }
+            data.push(projection);
         }
         if let Some(c) = self.personal(owner) {
             let settings = c.settings(&mut conn, false).await?;
@@ -470,7 +686,17 @@ impl Auth {
     }
 }
 
+async fn revoke_knowledge(tx: &mut PgConnection, owner: &str, id: &str) -> Result<()> {
+    sqlx::query("DELETE FROM knowledge_rules WHERE owner=$1 AND connection_id=$2")
+        .bind(owner)
+        .bind(id)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
 async fn pause(tx: &mut PgConnection, owner: &str, id: &str) -> Result<()> {
+    revoke_knowledge(tx, owner, id).await?;
     sqlx::query("WITH paused AS (UPDATE automation_rules SET reason='connection' WHERE owner=$1 AND connection_id=$2 RETURNING id)
         UPDATE automation_jobs SET status='cancelled',error='connection',lease_until=NULL
         WHERE rule_id IN (SELECT id FROM paused) AND status IN ('queued','running')")
@@ -485,6 +711,9 @@ struct NewConnection {
     provider: String,
     key: String,
     monthly_limit: serde_json::Number,
+    endpoint: Option<String>,
+    model: Option<String>,
+    max_cost: Option<serde_json::Number>,
 }
 async fn add(State(a): State<Auth>, h: HeaderMap, Json(body): Json<Value>) -> Result<Json<Value>> {
     let (mut tx, user) = a.session_transaction(&h).await?;
@@ -504,17 +733,42 @@ async fn add(State(a): State<Auth>, h: HeaderMap, Json(body): Json<Value>) -> Re
         .master
         .as_ref()
         .ok_or_else(|| Problem::new(409, "Model connections disabled"))?;
-    let p = a
-        .config
-        .providers
-        .iter()
-        .find(|p| p.id == input.provider.trim())
-        .ok_or_else(|| Problem::new(400, "Unsupported provider"))?;
-    if limit < p.max_cost {
-        return Err(Problem::new(400, "Limit below a single reservation"));
-    }
     let id = uuid::Uuid::new_v4().to_string();
-    let encrypted = seal(master, &binding(&user.id, &id, p), &input.key)?;
+    let (provider_id, encrypted) = match (input.endpoint, input.model, input.max_cost) {
+        (None, None, None) => {
+            let p = a
+                .config
+                .providers
+                .iter()
+                .find(|p| p.id == input.provider.trim())
+                .ok_or_else(|| Problem::new(400, "Unsupported provider"))?;
+            if limit < p.max_cost {
+                return Err(Problem::new(400, "Limit below a single reservation"));
+            }
+            (
+                p.id.as_str(),
+                seal(master, &binding(&user.id, &id, p), &input.key)?,
+            )
+        }
+        (Some(endpoint), Some(model), Some(max_cost)) if input.provider == "custom" => {
+            if !a.custom_models_enabled() {
+                return Err(Problem::new(403, "Custom model connections disabled"));
+            }
+            let credential = CustomCredential {
+                endpoint,
+                model,
+                max_cost,
+                key: input.key,
+            };
+            credential.provider(limit).ok_or_else(invalid)?;
+            let data = serde_json::to_string(&credential).map_err(|_| Problem::unavailable())?;
+            (
+                CUSTOM,
+                seal(master, &custom_binding(&user.id, &id, limit), &data)?,
+            )
+        }
+        _ => return Err(invalid()),
+    };
     let count = sqlx::query_scalar::<_, i64>(
         "SELECT count(monthly_limit) FROM auth_connections WHERE owner_id=$1",
     )
@@ -525,7 +779,7 @@ async fn add(State(a): State<Auth>, h: HeaderMap, Json(body): Json<Value>) -> Re
         return Err(Problem::new(409, "Connection limit reached"));
     }
     sqlx::query("INSERT INTO auth_connections(id,owner_id,name,provider,encrypted,monthly_limit) VALUES($1,$2,$3,$4,$5,$6)")
-        .bind(&id).bind(&user.id).bind(name).bind(&p.id).bind(encrypted).bind(limit).execute(&mut *tx).await?;
+        .bind(&id).bind(&user.id).bind(name).bind(provider_id).bind(encrypted).bind(limit).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
 }
@@ -595,6 +849,8 @@ async fn update(
         .await?;
         if !enabled {
             pause(&mut tx, owner, PERSONAL).await?
+        } else {
+            revoke_knowledge(&mut tx, owner, PERSONAL).await?
         }
     }
     tx.commit().await?;
@@ -641,6 +897,171 @@ async fn unlink(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fixture_setting(name: &str) -> String {
+        match name {
+            "SYMBIA_LOCAL_INFERENCE" => "on",
+            "SYMBIA_LOCAL_INTERACTIVE_TOKENS" => "",
+            "PUBLIC_LLM_BASE_URL" => "https://example.org/v1/",
+            "PUBLIC_LLM_API_KEY" => "only-a-test-key",
+            "PUBLIC_LLM_MODEL" => "test-model",
+            _ => panic!("Unexpected setting {name}"),
+        }
+        .to_owned()
+    }
+
+    #[test]
+    fn interactive_only_checks_explicit_local_configuration() {
+        assert!(interactive_config(false, |_| panic!()).unwrap().is_none());
+        assert!(
+            interactive_config(true, |name| {
+                assert_eq!(name, "SYMBIA_LOCAL_INFERENCE");
+                "off".into()
+            })
+            .unwrap()
+            .is_none()
+        );
+        for (field, value) in [
+            ("SYMBIA_LOCAL_INTERACTIVE_TOKENS", "36863"),
+            ("SYMBIA_LOCAL_INTERACTIVE_TOKENS", "1.5"),
+            ("PUBLIC_LLM_MODEL", ""),
+            ("PUBLIC_LLM_API_KEY", ""),
+            ("PUBLIC_LLM_BASE_URL", "http://example.org"),
+            (
+                "PUBLIC_LLM_BASE_URL",
+                "https://example.org/v1/chat/completions",
+            ),
+        ] {
+            assert!(
+                interactive_config(true, |name| if field == name {
+                    value.into()
+                } else {
+                    fixture_setting(name)
+                })
+                .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn interactive_projection_is_local_owner_only_and_never_listed_for_automation() {
+        let local = interactive_config(true, fixture_setting).unwrap().unwrap();
+        assert_eq!(
+            local.provider.endpoint,
+            "https://example.org/v1/chat/completions"
+        );
+        let mut auth = Auth {
+            pool: PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
+            origin: "http://localhost:4174".to_owned(),
+            secure: false,
+            demo: true,
+            config: Arc::new(Config {
+                master: None,
+                providers: vec![],
+                allow_custom: false,
+                personal: None,
+                interactive: Some(local),
+            }),
+            proofs: Default::default(),
+            desktop: None,
+        };
+        let public = auth.interactive_connection("alice").unwrap();
+        assert_eq!(public["id"], LOCAL_INTERACTIVE);
+        assert_eq!(public["models"], json!(["test-model"]));
+        assert_eq!(public["reservation"], 36864);
+        assert_eq!(public["monthlyLimit"], 1_500_000);
+        assert_eq!(public["interactiveOnly"], true);
+        assert!(public["settingsVersion"].is_string());
+        assert!(!public.to_string().contains("only-a-test-key"));
+        assert!(!public.to_string().contains("example.org"));
+        assert!(auth.interactive_connection("bob").is_none());
+        assert!(
+            !auth
+                .connections("alice")
+                .await
+                .unwrap()
+                .to_string()
+                .contains(LOCAL_INTERACTIVE)
+        );
+        auth.origin = "http://127.0.0.1:4174".into();
+        assert!(auth.interactive_connection("alice").is_some());
+        auth.origin = "http://localhost:4173".into();
+        assert!(auth.interactive_connection("alice").is_none());
+        auth.origin = "http://localhost:4174".into();
+        auth.demo = false;
+        assert!(auth.interactive_connection("alice").is_none());
+    }
+
+    #[test]
+    fn operator_policy_preserves_restricted_installations() {
+        assert!(allow_custom("", false).unwrap());
+        assert!(!allow_custom("", true).unwrap());
+        assert!(!allow_custom("0", false).unwrap());
+        assert!(!allow_custom("false", false).unwrap());
+        assert!(allow_custom("TRUE", true).unwrap());
+        assert!(allow_custom("1", true).unwrap());
+        assert!(allow_custom("typo", false).is_err());
+        assert!(!Config::new(true).unwrap().allow_custom);
+    }
+
+    #[test]
+    fn custom_connections_require_a_public_https_name_and_exact_reservation() {
+        let mut c = CustomCredential {
+            endpoint: "https://example.org/v1/chat/completions".into(),
+            key: "fixture".into(),
+            model: "model-1".into(),
+            max_cost: serde_json::Number::from_f64(0.05).unwrap(),
+        };
+        let p = c.provider(Decimal::ONE).unwrap();
+        assert!(p.is_custom());
+        assert_eq!(p.max_cost, Decimal::new(5, 2));
+        assert_eq!(p.models, ["model-1"]);
+        let mut preset = p.clone();
+        preset.id = "custom".into();
+        assert!(!preset.is_custom());
+        assert!(preset.custom_endpoint().is_none());
+        assert!(c.provider(Decimal::new(4, 2)).is_none());
+        assert!(c.provider(Decimal::new(123456789, 9)).is_none());
+        for url in [
+            "http://example.org/",
+            "https://example.org:9443/",
+            "https://example.org./",
+            "https://example.org/?key=value",
+            "https://example.org/#fragment",
+            "https://user@example.org/",
+            "https://127.0.0.1/",
+            "https://[::1]/",
+            "https://localhost/",
+            "https://test.localhost/",
+            "https://test.internal/",
+            "https://test.local/",
+            "https://test.lan/",
+            "https://home.arpa/",
+            "https://invalid..org/",
+        ] {
+            c.endpoint = url.into();
+            assert!(c.provider(Decimal::ONE).is_none(), "{url}");
+        }
+        c.endpoint = p.endpoint;
+        c.max_cost = serde_json::Number::from_f64(0.050000001).unwrap();
+        assert!(c.provider(Decimal::ONE).is_none());
+    }
+
+    #[test]
+    fn custom_grant_cannot_be_moved_to_another_account_id_or_budget() {
+        let master = [4; 32];
+        let aad = custom_binding("a", "id", Decimal::ONE);
+        let encrypted = seal(&master, &aad, "fixture").unwrap();
+        assert_eq!(open(&master, &aad, &encrypted).as_deref(), Some("fixture"));
+        for wrong in [
+            custom_binding("b", "id", Decimal::ONE),
+            custom_binding("a", "other", Decimal::ONE),
+            custom_binding("a", "id", Decimal::TWO),
+            binding("a", "id", &Config::new(true).unwrap().providers[0]),
+        ] {
+            assert!(open(&master, &wrong, &encrypted).is_none());
+        }
+    }
+
     #[test]
     fn managed_credentials_and_budget_changes_have_separate_versions() {
         let mut grant = Personal {

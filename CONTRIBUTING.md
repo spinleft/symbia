@@ -1,6 +1,6 @@
 # Contributing · 参与共栖
 
-Use Rust 1.100.0 and PostgreSQL 17. Start with the [local demo](README.md#run-a-local-demo). The workspace defaults include the server-side crates, shared client and xtask. Desktop builds require native GPUI dependencies. See the [desktop guide](crates/desktop/README.md) and [CI workflow](.github/workflows/rust.yml).
+Use Rust 1.100.0 and PostgreSQL 17. Start with the [local demo](README.md#run-a-local-demo). The Cargo workspace covers the Rust services, MCP client and Wiki checks. Install NSH 0.11.1 to check the [Web, Windows and Android app](apps/symbia/README.md). See the [CI workflow](.github/workflows/rust.yml).
 
 ## Checks
 
@@ -8,7 +8,8 @@ Use Rust 1.100.0 and PostgreSQL 17. Start with the [local demo](README.md#run-a-
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-cargo test --locked -p symbia-client -p symbia-ui -p symbia-desktop
+nsh check apps/symbia
+nsh test apps/symbia
 cargo run --locked -p xtask -- wiki
 ```
 
@@ -22,4 +23,4 @@ For security reports follow [SECURITY.md](SECURITY.md). See [governance](docs/go
 
 ## 中文
 
-使用 [本机演示](README.zh-CN.md#本地体验)和虚构数据复现问题。涉及权限、公共数据、费用和协议的改动，请说明场景和取舍，补充 Rust 回归测试和中英文文案。协议与实现同步更新，已发布的 SQL 保持原样，新版本追加迁移和校验值。提交前列出已跑的检查、尚未验证的环境及升级步骤。数据库、图片、桌面和浏览器的专项检查见[验收手册](docs/deployment/rust.md)。
+使用 [本机演示](README.zh-CN.md#本地体验)和虚构数据复现问题。涉及权限、公共数据、费用和协议的改动，请说明场景和取舍，补充 Rust 回归测试和中英文文案。协议与实现同步更新，已发布的 SQL 保持原样，新版本追加迁移和校验值。提交前列出已跑的检查、尚未验证的环境及升级步骤。数据库、图片、原生客户端和浏览器的专项检查见[验收手册](docs/deployment/rust.md)。

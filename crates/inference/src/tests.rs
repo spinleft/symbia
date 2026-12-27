@@ -1,8 +1,119 @@
 use super::*;
+mod post_analysis;
 mod retrieval;
 mod scale;
 mod support {
     include!("../../postgres/tests/support/mod.rs");
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated *_test database"]
+async fn selective_extraction_with_noisy_model_output() {
+    support::isolated(|pool| async move {
+        symbia_postgres::migrate(&pool).await.unwrap();
+        symbia_postgres::seed(&pool, true).await.unwrap();
+        noisy_output(&pool).await.unwrap();
+    })
+    .await
+}
+
+async fn noisy_output(pool: &PgPool) -> Result<()> {
+    let mut db = pool.begin().await?;
+    let title = "如何减少漏检？";
+    let prompt = "采样间隔会影响检出率吗";
+    let finding = "我们最近将采样间隔改成 60 秒，漏掉了两个短峰。";
+    run!(
+        db,
+        "INSERT INTO items(id,author,title,body,conditions)
+        VALUES('meter','bob',$1,$2,'低功耗模式')",
+        title,
+        format!("{prompt}？{finding}")
+    );
+    run!(
+        db,
+        "INSERT INTO revisions(item,version,actor,title,body,conditions,status)
+        SELECT id,version,author,title,body,conditions,status FROM items"
+    );
+    run!(db, "UPDATE graph_jobs SET run_at=now()");
+    let job = one!(db, include_str!("../sql/claim.sql"), "extract", false);
+    let (payload, next) = extract::fragment(&job)?;
+    assert_eq!(payload["sourceConditions"], "低功耗模式");
+    let description = "本次调整的相邻读数时间差，设为 60 秒。";
+    let claim = "低功耗模式下，采样间隔设为 60 秒后漏检了两个短峰。";
+    let output = json!({"points":[
+        {"kind":"question","excerpt":prompt,"body":prompt,"concepts":["采样间隔"]},
+        {"kind":"plan","excerpt":finding,"body":"准备再次测量。","concepts":[]},
+        {"kind":"report","excerpt":finding,"body":claim,"conditions":"低功耗模式","concepts":[
+            {"label":"采样间隔","description":description},
+            {"label":"频谱分析","description":"原文没有这个词。"}
+        ]}
+    ]});
+    extract::publish(&mut db, &job, &payload, &output, next).await?;
+    assert_eq!(run!(db, "SELECT * FROM live_claims"), 1);
+    assert_eq!(run!(db, "SELECT * FROM concepts"), 1);
+    assert_eq!(run!(db, "SELECT * FROM graph_jobs WHERE stage='first'"), 1);
+    assert_eq!(
+        run!(
+            db,
+            "SELECT * FROM fragment_features WHERE channel='concept'"
+        ),
+        1
+    );
+    let saved = one!(
+        db,
+        "SELECT c.body,f.position,f.features->'concepts' AS concepts,k.name,k.description
+        FROM live_claims c JOIN search_fragments f ON c.id=f.claim
+        JOIN mentions m ON c.id=m.claim JOIN concepts k ON k.id=m.concept"
+    );
+    assert_eq!(
+        saved,
+        json!({"body":claim,"position":format!("{title}\n{prompt}？").len(),
+        "concepts":[{"label":"采样间隔","description":description}],"name":"采样间隔","description":description})
+    );
+    let progress = one!(db, "SELECT summary,question FROM progress_revisions");
+    assert_eq!(progress, json!({"summary":claim,"question":""}));
+    db.rollback().await?;
+    glossary_without_claims(pool).await?;
+    Ok(())
+}
+
+async fn glossary_without_claims(pool: &PgPool) -> Result<()> {
+    let mut db = pool.begin().await?;
+    let text = "我试着用直筒杯观察面团，担心小面团升温更快。";
+    run!(
+        db,
+        "INSERT INTO items(id,author,title,body) VALUES('proof','bob','发酵',$1)",
+        text
+    );
+    run!(
+        db,
+        "INSERT INTO revisions(item,version,actor,title,body,status)
+        SELECT id,version,author,title,body,status FROM items"
+    );
+    run!(db, "UPDATE graph_jobs SET strategy=2");
+    let job = one!(
+        db,
+        "SELECT j.*,r.kind,r.item,r.version,r.source_id,r.body FROM graph_jobs j
+           JOIN source_refs r ON j.source_ref=r.id WHERE r.source_id='proof' AND j.stage='extract'"
+    );
+    let (payload, next) = extract::fragment(&job)?;
+    let output = json!({
+        "summary":"用小块面团观察发酵时，升温速度是否相同还有待测量。",
+        "terms":[{"label":"直筒杯","description":"上下粗细一致，便于从高度变化估计体积的杯子。"}],
+        "points":[{"kind":"method","body":"小面团升温更快。","excerpt":text,
+            "verdict":"insufficient","proposition":"小面团升温更快。","resultQuote":"小面团升温更快"}]
+    });
+    extract::publish(&mut db, &job, &payload, &output, next).await?;
+    assert_eq!(run!(db, "SELECT * FROM live_claims"), 0);
+    assert_eq!(run!(db, "SELECT * FROM graph_jobs WHERE stage='first'"), 0);
+    let row = one!(
+        db,
+        "SELECT sources->0->'terms'->0 AS term FROM progress_revisions"
+    );
+    assert_eq!(row["term"]["label"], "直筒杯");
+    assert_eq!(row["term"]["excerpt"], text);
+    db.rollback().await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -161,7 +272,7 @@ async fn graph_test(pool: &PgPool) -> Result<()> {
     assert!(next_pending_seconds(pool).await?.is_none());
     run!(db,"INSERT INTO items(id,title,body,author,status) VALUES
         ('q','烧制记录','只能试验十二次。','alice','published'),
-        ('m','adaptive sequential design','Use the last optical measurement for the next run.','bob','published'),
+        ('m','adaptive sequential design',E'Use the last optical measurement for the next run.\nChange the mirror angle between trials.','bob','published'),
         ('gone','Withdrawn record','Do not learn this','bob','withdrawn')");
     run!(
         db,
@@ -193,8 +304,15 @@ async fn graph_test(pool: &PgPool) -> Result<()> {
     let question = json!({"questionId":"one","version":1,"supplementId":"note","confirmed":true});
     let mut tx = pool.begin().await?;
     // The thread rule also applies before any claims have been extracted.
+    run!(
+        tx,
+        "INSERT INTO comments(id,item,author,body) VALUES('followup','q','alice','该如何复现？')"
+    );
     let raw = context(&mut tx, &question).await?;
-    assert!(!raw.iter().any(|r| r["source_id"] == "reply"));
+    assert!(
+        !raw.iter()
+            .any(|r| matches!(s(r, "source_id"), "reply" | "followup"))
+    );
     let raw = context(&mut tx, &json!({"questionId":"two","version":1})).await?;
     assert!(raw.iter().any(|r| r["source_id"] == "reply"));
     run!(
@@ -218,9 +336,10 @@ async fn graph_test(pool: &PgPool) -> Result<()> {
     }
     let stats = rows!(db, "SELECT stage,status,result,attempts FROM graph_jobs");
     assert!(
-        stats
-            .iter()
-            .all(|j| matches!(s(j, "status"), "checked" | "done" | "no_candidate")),
+        stats.iter().all(|j| matches!(
+            s(j, "status"),
+            "checked" | "done" | "no_candidate" | "obsolete"
+        )),
         "{stats:?}"
     );
     assert!(run!(db, "SELECT * FROM live_claims") >= 5);
@@ -230,7 +349,16 @@ async fn graph_test(pool: &PgPool) -> Result<()> {
         run!(
             db,
             "SELECT c.* FROM live_claims c JOIN source_refs s ON s.id=c.source_ref
-        WHERE s.kind='question' AND c.kind='question'"
+        WHERE s.kind='question' OR c.kind='question'"
+        ),
+        0
+    );
+    assert_eq!(
+        run!(
+            db,
+            "SELECT j.id FROM graph_jobs j JOIN source_refs s ON s.id=j.source_ref
+            WHERE s.kind='question' AND s.active AND j.status='obsolete'
+            AND j.attempts=0 AND j.debit IS NULL"
         ),
         2
     );
@@ -335,7 +463,7 @@ async fn graph_test(pool: &PgPool) -> Result<()> {
         run!(
             db,
             "SELECT * FROM graph_jobs j JOIN source_refs r ON r.id=j.source_ref
-        WHERE j.stage='extra' AND r.kind='question' AND r.source_id='two'"
+        WHERE j.stage='extra' AND r.kind='question'"
         ),
         0
     );

@@ -4,13 +4,14 @@
 mod agents;
 mod connect;
 mod graph;
+mod knowledge_auto;
 mod mixed;
 mod oauth;
 mod proposals;
 mod startup;
 mod support;
 
-use reqwest::Method;
+use reqwest::{Method, header};
 use serde_json::{Value, json};
 use support::{Server, isolated};
 
@@ -32,41 +33,71 @@ async fn production_settings() {
             .env("PUBLIC_BUDGET_TOKENS", "0")
             .env("SYMBIA_ENV", "production")
             .env("SYMBIA_NATIVE_AUTH", "on");
-        if let Some(dir) = std::env::var_os("SYMBIA_GPUI_DIR") {
-            cmd.env("SYMBIA_GPUI_DIR", dir);
-        }
         drop(listener);
         let mut server = support::launch(&mut cmd, port).await;
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .unwrap();
-        for (path, marker) in [
-            ("/healthz", r#""ok":true"#),
-            ("/", "暂无公开内容"),
-            ("/explore", "暂无公开知识点"),
-            ("/connect", "symbia-mcp --prepare-plugin"),
-            ("/new", "data-workspace"),
+        let guest = support::Api::guest(port);
+        assert!(guest.html("/healthz", 200).await.contains(r#""ok":true"#));
+        assert_eq!(guest.get("/state").await["items"], json!([]));
+        assert_eq!(guest.get("/graph").await["claims"], json!([]));
+        for (path, target) in [
+            ("/new", "/#/new"),
+            ("/connect", "/#/connect"),
+            ("/u/alice", "/#/u/alice"),
+            ("/explore", "/#/browse/knowledge"),
+            ("/questions", "/#/browse/questions"),
+            ("/practices", "/#/browse/practices"),
+            ("/saved", "/#/me/saved"),
+            ("/experiences", "/#/me/experiences"),
         ] {
-            let text = client
-                .get(format!("{origin}{path}"))
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .text()
-                .await
+            guest.redirect(path, target).await;
+        }
+        for (path, marker, ancestors) in [
+            ("/", r#"id="nsh-app""#, "'none'"),
+            ("/index.html", r#"id="nsh-app""#, "'none'"),
+            ("/editor/index.html", r#"src="./editor.js""#, "'self'"),
+        ] {
+            let response = guest.site_request(Method::GET, path).send().await.unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
                 .unwrap();
-            assert!(text.contains(marker), "{path}: missing {marker}");
-            if path == "/new" && std::env::var_os("SYMBIA_GPUI_DIR").is_some() {
-                assert!(text.contains("/reader.js"));
+            assert!(policy.contains(&format!("frame-ancestors {ancestors}")));
+            assert!(policy.contains("script-src 'self'"));
+            assert_eq!(
+                policy.contains("'wasm-unsafe-eval'"),
+                path != "/editor/index.html"
+            );
+            let html = response.text().await.unwrap();
+            assert!(html.contains(marker), "{path}");
+            if path != "/editor/index.html" {
+                assert!(html.contains(r#"<script defer src="/bridge.js"></script></head>"#));
             }
         }
+        for (path, mime) in [
+            ("/bridge.js", "text/javascript"),
+            ("/editor/editor.js", "text/javascript"),
+            ("/editor/editor.css", "text/css"),
+            ("/mark.svg", "image/svg+xml"),
+        ] {
+            let response = guest.site_request(Method::GET, path).send().await.unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            let kind = response.headers()[header::CONTENT_TYPE].to_str().unwrap();
+            assert!(kind.starts_with(mime), "{path}");
+            assert!(!response.bytes().await.unwrap().is_empty());
+        }
+        for path in [
+            "/home/app.js",
+            "/home/compose.js",
+            "/home/site.css",
+            "/reader.js",
+            "/editor/unknown.html",
+            "/editor/%2e%2e%2fApp.tsx",
+        ] {
+            guest.html(path, 404).await;
+        }
         for path in ["/api/v1/auth/demo", "/desktop/request"] {
-            let response = client
-                .post(format!("{origin}{path}"))
+            let response = guest
+                .site_request(Method::POST, path)
                 .json(&json!({"userId":"alice"}))
                 .send()
                 .await
@@ -131,6 +162,316 @@ async fn agent_connection_wizard() {
 #[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
 async fn independent_questions_and_claims() {
     isolated(mixed::run).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
+async fn questions_stay_out_of_graph() {
+    isolated(mixed::questions_only).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
+async fn author_edits_replace_content_and_attachments_atomically() {
+    isolated(|server| async move {
+        let admin = server.guest.login("alice").await;
+        let bob = server.guest.login("bob").await;
+        let original = bob
+            .post("/items", json!({"title":"First","body":"Text","conditions":"Daytime","questions":["When?"]}))
+            .await;
+        let other = admin.post("/items", json!({"title":"Other","body":"Other"})).await;
+        let id = original["item"]["id"].as_str().unwrap();
+        let path = format!("/items/{id}");
+        let edit = format!("{path}/edit");
+        sqlx::query(
+            "INSERT INTO item_images(id,item,position,caption,data) VALUES
+              ('a',$1,0,'A','a'),('b',$1,1,'B','b'),('c',$1,2,'C','c'),('foreign',$2,0,'X','x')",
+        )
+        .bind(id)
+        .bind(other["item"]["id"].as_str().unwrap())
+        .execute(&server.db)
+        .await
+        .unwrap();
+        let before = server.guest.get(&path).await;
+        let changes = json!({"expectedVersion":1,"title":"Second","body":"Edited",
+            "images":[{"id":"b","caption":"Cover"},{"id":"a","caption":"A"},{"id":"b","caption":"Inline"}]});
+        admin.submit(&edit, &changes, None, 403).await;
+        let mut stolen = changes.clone();
+        stolen["images"][2]["id"] = json!("foreign");
+        bob.submit(&edit, &stolen, None, 409).await;
+        assert_eq!(server.guest.get(&path).await["item"], before["item"]);
+
+        let result = bob.submit(&edit, &changes, Some("edit-once"), 200).await;
+        let after = server.guest.get(&path).await;
+        let item = &after["item"];
+        assert_eq!(&result["item"], item);
+        assert_eq!(item["id"], id);
+        assert_eq!(item["version"], 2);
+        assert_eq!(item["title"], "Second");
+        assert_eq!(item["body"], "Edited");
+        assert_eq!(item["conditions"], "Daytime");
+        assert_eq!(item["questions"], before["item"]["questions"]);
+        assert_eq!(item["images"][0], changes["images"][0]);
+        assert_eq!(item["images"][1], changes["images"][1]);
+        assert_ne!(item["images"][2]["id"], "b");
+        let bytes: Vec<Vec<u8>> = sqlx::query_scalar("SELECT data FROM item_images WHERE item=$1 ORDER BY position")
+            .bind(id).fetch_all(&server.db).await.unwrap();
+        assert_eq!(bytes, [b"b", b"a", b"b"]);
+        let sources: Vec<(i32, bool)> = sqlx::query_as("SELECT version,active FROM source_refs WHERE item=$1 AND kind='item' ORDER BY version")
+            .bind(id).fetch_all(&server.db).await.unwrap();
+        assert_eq!(sources, [(1,false),(2,true)]);
+        bob.submit(&edit, &changes, None, 409).await;
+        assert_eq!(bob.submit(&edit, &changes, Some("edit-once"), 200).await, result);
+        let clear = json!({"title":"Second","body":"Edited","expectedVersion":2,"images":[]});
+        assert_eq!(bob.post(&edit, clear).await["item"]["images"], json!([]));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
+async fn author_edits_sync_inline_references_and_backlinks() {
+    isolated(|server| async move {
+        let reader = &server.guest;
+        let alice = reader.login("alice").await;
+        let bob = reader.login("bob").await;
+        let first = alice
+            .post("/items", json!({"title":"A","body":"page 1"}))
+            .await;
+        let second = alice
+            .post("/items", json!({"title":"B","body":"page 2"}))
+            .await;
+        let a = first["item"]["id"].as_str().unwrap();
+        let b = second["item"]["id"].as_str().unwrap();
+        let first_link = json!({"target":a,"version":1,"purpose":"reading","note":"p.1"});
+        let second_link = json!({"target":b,"version":1,"purpose":"reading"});
+        let created = bob
+            .post(
+                "/items",
+                json!({
+                    "title":"Sources","body":format!("[A](/i/{a})"),"links":[first_link]
+                }),
+            )
+            .await;
+        let id = created["item"]["id"].as_str().unwrap();
+        let path = format!("/items/{id}");
+        let edit = format!("{path}/edit");
+        let source = format!("/items/{a}");
+        let other = format!("/items/{b}");
+        assert_eq!(reader.get(&source).await["backlinks"][0]["target"], id);
+        alice
+            .post(
+                &format!("{source}/edit"),
+                json!({
+                    "expectedVersion":1,"title":"A","body":"new page 1","images":[]
+                }),
+            )
+            .await;
+        let mut update = json!({
+            "expectedVersion":1,"title":"Sources","body":format!("[A](/i/{a}) [B](/i/{b})"),
+            "links":[first_link,second_link],"images":[]
+        });
+        let mut changed = update.clone();
+        changed["links"][0]["note"] = json!("p.2");
+        bob.submit(&edit, &changed, None, 409).await;
+        assert_eq!(reader.get(&path).await["item"]["version"], 1);
+        assert_eq!(reader.get(&other).await["backlinks"], json!([]));
+        bob.post(&edit, update.clone()).await;
+        let outgoing = reader.get(&path).await;
+        let stale = outgoing["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["target"] == a)
+            .unwrap();
+        assert_eq!(stale["version"], 1);
+        assert_eq!(stale["status"], "changed");
+        assert_eq!(stale["note"], "p.1");
+        assert_eq!(reader.get(&other).await["backlinks"][0]["target"], id);
+        update["expectedVersion"] = json!(2);
+        update["body"] = json!(format!("[B](/i/{b})"));
+        update["links"] = json!([second_link]);
+        bob.post(&edit, update.clone()).await;
+        assert_eq!(reader.get(&source).await["backlinks"], json!([]));
+        update["expectedVersion"] = json!(3);
+        update["body"] = json!("No links");
+        update["links"] = json!([]);
+        bob.post(&edit, update).await;
+        assert_eq!(reader.get(&other).await["backlinks"], json!([]));
+        assert_eq!(reader.get(&path).await["links"], json!([]));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
+async fn home_recommendations() {
+    async fn related(client: &support::Api) -> Value {
+        let response = client
+            .site_request(Method::GET, "/home/recommendations")
+            .header("sec-fetch-site", "same-origin")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(
+            response.headers()["cache-control"]
+                .to_str()
+                .unwrap()
+                .contains("no-store")
+        );
+        response.json().await.unwrap()
+    }
+
+    isolated(|server| async move {
+        let guest = &server.guest;
+        let alice = guest.login("alice").await;
+        let bob = guest.login("bob").await;
+        let carol = guest.login("carol").await;
+        let post = carol
+            .post(
+                "/items",
+                json!({"title":"Headphone calibration","body":"Measure microphone sensitivity."}),
+            )
+            .await;
+        let botany = carol
+            .post("/items", json!({"title":"Botany","body":"Identify oak leaves."}))
+            .await;
+        let note = json!({
+            "title":"Headphone calibration",
+            "summary":"Microphone sensitivity measured in Room Amber.",
+            "outcome":"partial"
+        });
+        let mut elsewhere = note.clone();
+        elsewhere["space"] = json!("work");
+        alice.post("/experiences", elsewhere).await;
+        assert_eq!(related(&alice).await, json!([]));
+
+        let saved = alice.post("/experiences", note).await;
+        bob.post(
+            "/experiences",
+            json!({"title":"Baking sourdough","summary":"Weigh flour before mixing.","outcome":"partial"}),
+        )
+        .await;
+        assert_eq!(related(&alice).await, json!([post["item"]["id"]]));
+        assert_eq!(related(guest).await, json!([]));
+        assert_eq!(related(&bob).await, json!([]));
+        // A currently supported proposition takes precedence over a raw
+        // note. Neither the author's own text nor the bookmark is a new read.
+        alice.post("/items",json!({"title":"Botany","body":"Notes on leaves."})).await;
+        let source = bob.post("/items",json!({"title":"Botany fieldwork","body":"Identify oak leaves."})).await;
+        let id = &source["item"]["id"];
+        alice.post("/marks",json!({"kind":"bookmark","target":id,"enabled":true})).await;
+        let original = json!({"source":"item","id":id,"item":id,"title":"Botany fieldwork",
+            "revision":1,"text":"Identify oak leaves.","conditions":"","truncated":false});
+        let fingerprint = symbia_domain::digest(&json!(["alice",original]));
+        let group = json!({"statement":"Botany identifies oak leaves.","conditions":"Private herbarium",
+            "evidence":[{"source":"item","id":id,"item":id,"excerpt":"Identify oak leaves.",
+                         "stance":"support","fingerprint":fingerprint}]});
+        sqlx::query("INSERT INTO personal_knowledge(owner,key,payload) VALUES('alice','sample',$1)")
+            .bind(&group).execute(&server.db).await.unwrap();
+        assert_eq!(related(&alice).await,json!([botany["item"]["id"]]));
+        assert_eq!(related(&bob).await,json!([]));
+        let html = alice.html("/", 200).await;
+        assert_eq!(html, guest.html("/", 200).await);
+        assert!(!html.contains("Room Amber") && !html.contains(saved["id"].as_str().unwrap()));
+        assert!(!html.contains("Private herbarium") && !html.contains(&fingerprint));
+
+        sqlx::query("UPDATE personal_knowledge SET payload=jsonb_set(payload,
+            '{evidence,0,fingerprint}',to_jsonb('stale'::text)) WHERE owner='alice'")
+            .execute(&server.db).await.unwrap();
+        assert_eq!(related(&alice).await,json!([post["item"]["id"]]));
+        sqlx::query("UPDATE personal_knowledge SET payload=$1 WHERE owner='alice'")
+            .bind(&group).execute(&server.db).await.unwrap();
+        assert_eq!(related(&alice).await,json!([botany["item"]["id"]]));
+
+        alice.post("/experiences/mode", json!({"mode":"off"})).await;
+        assert_eq!(related(&alice).await, json!([]));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
+async fn home_search_answer() {
+    async fn counts(db: &sqlx::PgPool) -> (i64, i64, i64, i64) {
+        sqlx::query_as(
+            "SELECT (SELECT count(*) FROM items), (SELECT count(*) FROM questions),
+                    (SELECT count(*) FROM public_answers), (SELECT count(*) FROM auth_sessions)",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap()
+    }
+
+    isolated(|server| async move {
+        let guest = &server.guest;
+        let author = guest.login("carol").await;
+        let title = "Crestwoodbench microphone calibration";
+        let post = author
+            .post(
+                "/items",
+                json!({"title":title,"body":"At Crestwoodbench, a foam screen reduced wind noise during three outdoor recording sessions."}),
+            )
+            .await;
+        let before = counts(&server.db).await;
+        let request = || guest.site_request(Method::POST, "/home/answer");
+        let origin = request().build().unwrap().url().origin().ascii_serialization();
+        let ask = |payload: Value| {
+            request()
+                .header("origin", &origin)
+                .header("sec-fetch-site", "same-origin")
+                .json(&payload)
+        };
+        let query = json!({"q":"Crestwoodbench"});
+        let response = ask(query.clone()).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(response.headers()["cache-control"].to_str().unwrap().contains("no-store"));
+        assert!(!response.headers().contains_key("set-cookie"));
+        let result: Value = response.json().await.unwrap();
+        assert_eq!(result["status"], "demo", "{result}");
+        let items = result["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], post["item"]["id"]);
+        assert_eq!(items[0]["title"], title);
+        assert!(items[0]["excerpt"].as_str().unwrap().contains("foam screen"));
+        let blocks = result["blocks"].as_array().unwrap();
+        assert!(!blocks.is_empty());
+        for block in blocks {
+            assert!(!block["body"].as_str().unwrap().trim().is_empty());
+            assert_eq!(block["citations"], json!([1]));
+        }
+
+        let response = ask(json!({"q":"Unmatchedquartzneedle"})).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        let empty: Value = response.json().await.unwrap();
+        assert_eq!(empty["status"], "empty");
+        assert_eq!(empty["items"], json!([]));
+        assert_eq!(empty["blocks"], json!([]));
+        for invalid in [
+            json!({"q":"  "}),
+            json!({"q":"Crestwoodbench","items":[{"id":"forged","excerpt":"fake evidence"}]}),
+        ] {
+            assert_eq!(ask(invalid).send().await.unwrap().status(), 400);
+        }
+        let cross_site = request()
+            .header("origin", "https://elsewhere.invalid")
+            .header("sec-fetch-site", "cross-site")
+            .json(&query)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cross_site.status(), 403);
+        assert_eq!(counts(&server.db).await, before);
+        let unfinished: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM usage_ledger WHERE status='reserved' OR run_status='running'",
+        )
+        .fetch_one(&server.db)
+        .await
+        .unwrap();
+        assert_eq!(unfinished, 0);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -260,7 +601,7 @@ async fn permissions(server: Server) {
         }
     }
     println!("OpenAPI operations={total}, restricted={restricted}, cross-site writes={cross_site}");
-    assert_eq!((total, restricted, cross_site), (73, 58, 53));
+    assert_eq!((total, restricted, cross_site), (75, 60, 54));
 
     // An admin cookie cannot rescue a revoked bearer token, even on a public read.
     let state = admin.get("/state").await;

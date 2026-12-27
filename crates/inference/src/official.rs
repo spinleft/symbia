@@ -132,11 +132,12 @@ pub async fn answer(
     // A paid expansion must originate in an explicit, non-reused public question.
     run!(
         db,
-        "INSERT INTO graph_jobs(source_ref,generation,stage,claim)
-        SELECT c.source_ref,c.generation,'extra',c.id FROM live_claims c JOIN source_refs r ON r.id=c.source_ref
-        WHERE c.source_ref=$1 OR (r.kind='question' AND r.source_id=$2)
-        ORDER BY (r.kind='question') DESC,c.id LIMIT 10 ON CONFLICT DO NOTHING",
-        s(&inputs[0], "id"),q
+        "INSERT INTO graph_jobs(source_ref,generation,stage,claim,strategy)
+        SELECT c.source_ref,c.generation,'extra',c.id,coalesce(f.strategy,1) FROM live_claims c
+        LEFT JOIN search_fragments f ON f.claim=c.id
+        WHERE c.source_ref=$1 AND c.kind NOT IN ('question','plan')
+        ORDER BY c.id LIMIT 10 ON CONFLICT DO NOTHING",
+        s(&inputs[0], "id")
     );
     db.commit().await?;
     let call = budget
@@ -256,8 +257,17 @@ fn demo_reply(inputs: &[V]) -> V {
     json!({"blocks":[{"body":body,"conditions":conditions,"uncertainty":uncertainty,"citations":citations}]})
 }
 
-// Invalid citations suppress only the corresponding independent conclusion.
 fn validate_blocks(output: &V, inputs: &[V]) -> Result<Vec<(String, BTreeSet<usize>)>> {
+    // The parent article is part of every published answer's provenance.
+    cited_blocks(output, inputs, true)
+}
+
+// Invalid citations suppress only the corresponding independent conclusion.
+pub(super) fn cited_blocks(
+    output: &V,
+    inputs: &[V],
+    include_parent: bool,
+) -> Result<Vec<(String, BTreeSet<usize>)>> {
     static INLINE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\[s?\d+\]|https?://").unwrap());
     let mut blocks = vec![];
@@ -280,7 +290,9 @@ fn validate_blocks(output: &V, inputs: &[V]) -> Result<Vec<(String, BTreeSet<usi
         if refs.is_empty() {
             continue;
         }
-        refs.insert(0);
+        if include_parent {
+            refs.insert(0);
+        }
         let disputed: BTreeSet<_> = inputs
             .iter()
             .enumerate()

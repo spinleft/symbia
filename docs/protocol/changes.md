@@ -61,11 +61,12 @@
 
 ## 验证
 
-在仓库根目录运行客户端与授权测试。第二条命令需将 `TEST_DATABASE_URL` 指向专用 PostgreSQL 17 测试库，库名以 `_test` 结尾。
+在仓库根目录运行客户端与授权测试。后两条命令需将 `TEST_DATABASE_URL` 指向专用 PostgreSQL 17 测试库，库名以 `_test` 结尾。原生授权测试使用有建库权限的账号创建临时数据库。
 
 ```sh
-cargo test --locked -p symbia-client -p symbia-mcp
+cargo test --locked -p symbia-mcp
 cargo test --locked -p symbia-identity -- --include-ignored
+cargo test --locked -p symbia-server --test native_session -- --ignored
 ```
 
-手动复验时，先保存一次 v1 尝试。让该客户端离线，管理员将方法连续修订到 v3。重新连接后检查是否只出现一条复验提醒，标记已读后再刷新。另一个账号登录时不应看到这条提醒。参见[客户端状态](../../crates/client/src/state.rs)和[个人记录](../../crates/app/src/personal.rs)。
+手动复验时，先保存一次 v1 尝试。让该客户端离线，管理员将方法连续修订到 v3。重新连接后检查是否只出现一条复验提醒，标记已读后再刷新。另一个账号登录时不应看到这条提醒。参见[个人记录](../../crates/app/src/personal.rs)。

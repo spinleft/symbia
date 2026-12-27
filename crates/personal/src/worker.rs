@@ -182,8 +182,8 @@ async fn deliver(
 
 /// Sweep expired leases and run at most one waiting job. The owner's lock and
 /// the reservation are released together before invoking the provider.
-pub async fn step(pool: &PgPool, auth: &Auth, demo: bool) -> Result<bool> {
-    let enabled = matches!(mode(demo).as_str(), "wake" | "resident");
+pub async fn step(pool: &PgPool, auth: &Auth, _demo: bool) -> Result<bool> {
+    let enabled = matches!(mode().as_str(), "wake" | "resident");
     sweep(pool, enabled).await?;
     if !enabled {
         return Ok(false);
@@ -249,7 +249,7 @@ pub async fn step(pool: &PgPool, auth: &Auth, demo: bool) -> Result<bool> {
     };
     tx.commit().await?;
     if let Ok(data) = run
-        .invoke(pool, &input, Some(s(&job, "action")), false)
+        .invoke(pool, &input, model::Task::Draft(s(&job, "action")))
         .await
     {
         match deliver(pool, auth, &run, &job, &revision, &data).await {
@@ -290,7 +290,7 @@ pub(super) async fn exercise_revocation(pool: &PgPool, auth: &Auth, rule: &str) 
     );
     tx.commit().await?;
     let data = run
-        .invoke(pool, &input, Some(s(&job, "action")), false)
+        .invoke(pool, &input, model::Task::Draft(s(&job, "action")))
         .await?;
     let rejected = deliver(pool, auth, &run, &job, &revision, &data)
         .await

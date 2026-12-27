@@ -31,14 +31,14 @@ Member-owned notes, attempted versions and draft projects stay in the personal w
 
 | Area | Responsibility |
 | --- | --- |
-| [Client](../../crates/client) and [UI](../../crates/ui) | Shared routes, view state, source inspection and member actions |
-| [Web](../../crates/web) and [desktop](../../crates/desktop) | WASM startup, platform integration and native launch |
+| [NSH app](../../apps/symbia) | Shared Web, Windows and Android routes, UI, session state and API access |
+| [Editor](../../apps/symbia/editor) | Rich text, image and draft editing in a WebView |
 | [Server](../../crates/server) and [worker](../../crates/worker) | Axum HTTP, HTML, assets and scheduling |
 | [Identity](../../crates/identity) and [MCP](../../crates/mcp) | Session, OAuth, scoped access and local stdio tools |
 | [Contracts](../../crates/contracts), [domain](../../crates/domain) and [application](../../crates/app) | OpenAPI, validation and transactional business rules |
 | [PostgreSQL](../../crates/postgres) and [images](../../crates/images) | Schema history, projections and controlled image conversion |
 | [Inference](../../crates/inference) and [personal](../../crates/personal) | Official inference, personal connections, reservations, settlement and drafts |
-| [xtask](../../crates/xtask) | Web bundle and local Wiki validation |
+| [xtask](../../crates/xtask) | Local Wiki validation |
 
 ## 中文导读
 
@@ -46,4 +46,4 @@ Member-owned notes, attempted versions and draft projects stay in the personal w
 
 先读[第一篇文章与知识图谱](../protocol/knowledge-graph.md)，再看[社区 AI 与证据维护](llm-agents.md)。公开文章、实际试验和 AI 的解释有不同的身份。系统沿明确依据处理失效，保留其他作者的文字和独立证据。个人经验库和私密尝试不进入公共处理队列。
 
-[界面架构](rust-gpui.md) · [性能验证](rust-benchmarks.md) · [图形测量](rust-graph.md) · [自托管](../deployment/README.md) · [API](../protocol/README.md)
+[NSH 界面架构](nsh.md) · [性能验证](rust-benchmarks.md) · [历史图形测量](rust-graph.md) · [自托管](../deployment/README.md) · [API](../protocol/README.md)

@@ -1,0 +1,84 @@
+/* Material surfaces, app bar and overlays. */
+:root {
+  color-scheme: light;
+  --primary: #5c48c6;
+  --on-primary: #fff;
+  --lavender: #e7e1ff;
+  --on-lavender: #342467;
+  --surface: #f8f8fe;
+  --card: #fff;
+  --well: #ebebf5;
+  --ink: #1c1b25;
+  --dim: #606071;
+  --outline: #cdcbd9;
+  --hover: #28204f0d;
+  --ease: cubic-bezier(.2,0,0,1);
+  --shadow: 0 3px 7px #29234614, 0 12px 32px #23155312;
+  --top: 88px;
+  --gutter: max(clamp(22px, 2.45vw, 54px), (100vw - 1740px)/2);
+  font: 15px/1.55 "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  color: var(--ink);
+  background: var(--surface);
+  -webkit-font-smoothing: antialiased;
+}
+* { box-sizing: border-box }
+[hidden] { display:none !important }
+body, h1, h2, h3, p { margin: 0 }
+a { color: inherit; text-decoration: none }
+button, summary, a { -webkit-tap-highlight-color: transparent; touch-action: manipulation; cursor: pointer }
+button, input, textarea { border: 0; color: inherit; background: none; font: inherit; padding: 0 }
+:focus-visible { outline: 3px solid #846afa; outline-offset: 3px }
+.brand { display: inline-flex; align-items: center; gap: 10px; width: fit-content; font: 640 25px/1.2 "Segoe UI",sans-serif; letter-spacing: -.9px }
+.brand img { height: 40px; width: 40px; transition: transform .5s var(--ease) }
+.brand:hover img { transform: rotate(45deg) }
+.consent-page { width: min(640px,calc(100% - 26px)); margin: 0 auto; padding: 16px 0 40px }
+.consent-page header, .consent-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px }
+.consent-page header { margin: 0 4px 18px }
+.consent-page header a:last-child, .consent-page #login a { color: var(--primary); font-weight: 560; font-size: 14px }
+.consent-page header a:last-child:hover { text-decoration: underline }
+.consent-box {
+  border-radius: 26px; padding: clamp(20px,3vw,32px); background: var(--card);
+  box-shadow: 0 1px 4px #261a5310,0 0 0 1px #21143809; overflow-wrap: anywhere;
+}
+.consent-box h1 { font-size: 21px; margin-bottom: 6px }
+.consent-box p { color: var(--dim); font-size: 14px; line-height: 1.7 }
+.consent-box .consent-notice { color: var(--on-lavender); font-size: 13px }
+.consent-box .consent-form { margin-top: 20px }
+.consent-box h2 { font-size: 18px; margin-bottom: 5px }
+.consent-account { unicode-bidi: isolate }
+.consent-facts {
+  display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 8px 16px;
+  margin: 14px 0; padding: 14px 16px; border-radius: 16px; background: var(--surface); font-size: 14px;
+}
+.consent-facts span:nth-child(odd) { color: var(--dim) }
+.consent-facts code { font: 14px/1.6 Consolas,monospace; user-select: all }
+.consent-box fieldset { border: 0; padding: 0; margin: 18px 0 0; min-width: 0 }
+.consent-box legend { font-size: 15px; font-weight: 620; margin-bottom: 7px; padding: 0 }
+.consent-box fieldset label {
+  display: flex; align-items: start; gap: 14px; margin-inline: -8px; padding: 11px 12px;
+  font-size: 15px; font-weight: 550; border-radius: 14px; cursor: pointer;
+}
+.consent-box fieldset label:hover { background: var(--surface) }
+.consent-box fieldset label:has(:checked) { background: #f1eeff; color: var(--on-lavender) }
+.consent-box input[type=checkbox] { flex: none; width: 18px; height: 18px; margin: 3px 0 0; accent-color: var(--primary); cursor: pointer }
+.consent-box small { display: block; color: var(--dim); font-size: 13px; font-weight: 400; margin-top: 3px }
+.consent-space { display: block; margin-top: 12px; font-size: 14px; font-weight: 560 }
+.consent-space input {
+  display: block; width: 100%; padding: 11px 14px; margin: 6px 0; border-radius: 14px;
+  font-weight: 400; background: var(--surface); border: 1px solid var(--well);
+}
+.consent-actions { margin-top: 16px; padding-top: 18px; border-top: 1px solid var(--well) }
+.consent-actions small { margin-right: auto }
+.consent-actions button, .consent-page #retry { min-height: 42px; padding: 0 20px; color: var(--primary); border-radius: 23px; font-weight: 570; font-size: 14px }
+.consent-actions button:hover, .consent-page #retry:hover { background: var(--lavender) }
+.consent-actions button[type=submit] { background: var(--primary); color: white }
+.consent-actions button[type=submit]:hover { background: #523fbe }
+.consent-actions button[type=submit]:disabled { color: var(--dim); background: var(--well) }
+.consent-page #login { margin-top: 18px }
+.consent-page #login a { display: inline-block; margin-right: 12px }
+@media(max-width: 500px) {
+  .consent-box { border-radius: 20px }
+  .consent-actions { gap: 6px }
+  .consent-actions button { padding-inline: 14px }
+  .consent-facts { gap: 5px 10px }
+}

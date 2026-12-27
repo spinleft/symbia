@@ -1,8 +1,44 @@
 use super::*;
+use axum::body::{Body, HttpBody};
 use symbia_app::{Action, Actor};
 use symbia_contracts::route;
 use symbia_domain::parse;
 use symbia_postgres as pg;
+
+const SMALL_BODY: usize = 128 * 1024;
+// Bound memory before buffering potentially large image requests. The image
+// codec's own semaphore starts only once parsing and validation have finished.
+static IMAGE_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+async fn read_image_post(route: &str, body: Body) -> Result<Value> {
+    let bytes = tokio::time::timeout(
+        Duration::from_secs(120),
+        axum::body::to_bytes(body, symbia_images::ITEM_REQUEST_LIMIT),
+    )
+    .await
+    .map_err(|_| Problem::new(408, "Image upload timed out"))?
+    .map_err(|_| Problem::new(413, "Invalid request"))?;
+    let route = route.to_owned();
+    tokio::task::spawn_blocking(move || {
+        // The extra bytes are for base64, which contains none of these
+        // delimiters. Bound the number of JSON nodes before allocating a
+        // Value for each one. Even counting delimiters in strings, all
+        // permitted non-image fields combined fit well below this bound.
+        if bytes
+            .iter()
+            .filter(|&&b| matches!(b, b',' | b'[' | b'{'))
+            .nth(SMALL_BODY)
+            .is_some()
+        {
+            return Err(Problem::new(413, "Invalid request"));
+        }
+        let raw = serde_json::from_slice(&bytes).map_err(|_| Problem::invalid())?;
+        drop(bytes);
+        parse(&route, &raw)
+    })
+    .await
+    .map_err(|_| Problem::unavailable())?
+}
 
 fn scope(route: &str, method: &str) -> &'static str {
     match (route, method) {
@@ -141,13 +177,48 @@ pub async fn handle(State(site): State<Site>, request: Request) -> Result<Respon
             .as_ref()
             .is_none_or(|s| s.iter().any(|v| v == "experience:read")),
     });
-    let mut data = if verb == "post" {
-        let max = if route == "/items" {
-            9 * 1024 * 1024
-        } else {
-            128 * 1024
-        };
-        let bytes = axum::body::to_bytes(body, max)
+    if route == "/draft-images/{id}" {
+        let owner = &m
+            .ok_or_else(|| Problem::new(401, "Please sign in"))?
+            .user
+            .id;
+        let image = symbia_app::pending::image(&site.pool, owner, &target).await?;
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "image/webp"),
+                (header::CACHE_CONTROL, "private, no-store"),
+                (
+                    header::HeaderName::from_static("cross-origin-resource-policy"),
+                    "same-origin",
+                ),
+            ],
+            image,
+        )
+            .into_response());
+    }
+    let image_post = verb == "post"
+        && matches!(
+            route,
+            "/items" | "/items/{id}/edit" | "/drafts/{id}/review" | "/proposals/{id}/review"
+        );
+    let large_item = image_post
+        && body
+            .size_hint()
+            .upper()
+            .is_none_or(|n| n > SMALL_BODY as u64);
+    let _upload_slot = if large_item {
+        Some(
+            IMAGE_REQUESTS
+                .try_acquire()
+                .map_err(|_| Problem::new(429, "Image uploads busy"))?,
+        )
+    } else {
+        None
+    };
+    let mut data = if large_item {
+        read_image_post(route, body).await?
+    } else if verb == "post" {
+        let bytes = axum::body::to_bytes(body, SMALL_BODY)
             .await
             .map_err(|_| Problem::new(413, "Invalid request"))?;
         let raw = serde_json::from_slice(&bytes).map_err(|_| Problem::invalid())?;
@@ -162,19 +233,57 @@ pub async fn handle(State(site): State<Site>, request: Request) -> Result<Respon
         Value::Null
     };
     let key = header_value(h, "idempotency-key");
+    if route == "/ask" && site.demo && data["connectionId"] == symbia_identity::LOCAL_INTERACTIVE {
+        check(
+            site.local_search.is_some()
+                && local_browser(h)
+                && header_value(h, "x-symbia-account") == Some("alice")
+                && m.is_some_and(|member| member.scopes.is_none() && member.user.id == "alice"),
+            403,
+            "Local interactive session required",
+        )?;
+    }
     check(
         h.get_all("idempotency-key").iter().count() <= 1
             && (!h.contains_key("idempotency-key") || key.is_some()),
         400,
         "Invalid request",
     )?;
-    if route == "/items" && verb == "post" && data["images"] != json!([]) {
+    if image_post
+        && data["images"]
+            .as_array()
+            .is_some_and(|images| !images.is_empty())
+    {
+        check(
+            !matches!(route, "/drafts/{id}/review" | "/proposals/{id}/review")
+                || data["action"] == "edit",
+            400,
+            "Save draft images before approving",
+        )?;
         check(
             actor.as_ref().is_some_and(|a| a.session),
             403,
             "Images require a browser session",
         )?;
         symbia_images::prepare(&mut data).await?;
+    }
+    // The private library supplies a strong revision tag on edits and deletions.
+    // Apply it inside the same transaction as the mutation, never on a prior read.
+    if matches!(route, "/experiences/{id}" | "/experiences/{id}/edit")
+        && h.contains_key(header::IF_MATCH)
+    {
+        let revision = h
+            .get(header::IF_MATCH)
+            .and_then(|tag| tag.to_str().ok())
+            .and_then(|tag| tag.strip_prefix('"')?.strip_suffix('"'))
+            .and_then(|raw| {
+                raw.parse::<i32>()
+                    .ok()
+                    .filter(|n| *n > 0 && raw == n.to_string())
+            })
+            .filter(|_| h.get_all(header::IF_MATCH).iter().count() == 1)
+            .ok_or_else(Problem::invalid)?;
+        data["expectedRevision"] = json!(revision);
     }
     let action = Action {
         route,
@@ -222,7 +331,9 @@ pub async fn handle(State(site): State<Site>, request: Request) -> Result<Respon
             if route == "/changes" && h.contains_key(header::AUTHORIZATION) {
                 check(m.is_some_and(|m| !m.user.banned), 403, "Suspended")?;
             }
-            let result = pg::query(&site.pool, &path, &params).await?;
+            let result =
+                pg::query_with_analysis(&site.pool, &path, &params, site.local_analysis.is_some())
+                    .await?;
             if route == "/search"
                 && params.get("view").is_some_and(|v| v == "agent")
                 && let Some(query) = params.get("q")
@@ -271,7 +382,9 @@ pub async fn handle(State(site): State<Site>, request: Request) -> Result<Respon
             check(admin, 403, "Moderator required")?;
             let mut v = symbia_app::dashboard(&site.pool).await?;
             v.as_object_mut().unwrap().extend(
-                site.budget
+                site.local_search
+                    .as_ref()
+                    .unwrap_or(&site.budget)
                     .info(&site.pool)
                     .await?
                     .as_object()
@@ -324,7 +437,16 @@ async fn state(site: &Site, m: Option<&Identity>, admin: bool) -> Result<Value> 
         symbia_app::account(&mut db, &m.user.id, &mut v).await?;
     }
     db.commit().await?;
+    if site.local_search.is_some() {
+        v["localSearchModel"] = json!(env::var("PUBLIC_LLM_MODEL").unwrap_or_default());
+        v["localPostAnalysis"] = json!(site.local_analysis.is_some());
+    }
     if let Some(u) = owner {
+        if site.local_search.is_some()
+            && let Some(connection) = site.auth.interactive_connection(u)
+        {
+            v["interactiveConnection"] = connection;
+        }
         v["tokens"] = site.auth.tokens(u).await?;
         v["connections"] = site.auth.connections(u).await?;
         v["personalReady"] = json!(
@@ -333,6 +455,7 @@ async fn state(site: &Site, m: Option<&Identity>, admin: bool) -> Result<Value> 
                 .is_some_and(|cs| cs.iter().any(|c| c["ready"] == true))
         );
         v["modelProviders"] = site.auth.providers();
+        v["customModelsEnabled"] = json!(site.auth.custom_models_enabled());
     }
     if !site.readonly
         && let Some(resource) = site.auth.mcp_resource()
@@ -352,4 +475,45 @@ async fn state(site: &Site, m: Option<&Identity>, admin: bool) -> Result<Value> 
     v["githubReady"] =
         json!(!site.readonly && env_set("GITHUB_CLIENT_ID") && env_set("GITHUB_CLIENT_SECRET"));
     Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn image_posts_reserve_extra_space_for_base64_only() {
+        // Two files whose combined request is larger than the old 9 MiB cap.
+        let data = "A".repeat(5 * 1024 * 1024);
+        let body =
+            format!(r#"{{"title":"post","images":[{{"data":"{data}"}},{{"data":"{data}"}}]}}"#);
+        let item = read_image_post("/items", Body::from(body)).await.unwrap();
+        assert_eq!(item["images"][1]["data"], data);
+        let edit = json!({"expectedVersion":2,"title":"edit","body":"text",
+            "images":[{"id":"existing"},{"data":"A".repeat(SMALL_BODY)}]});
+        let edited = read_image_post("/items/{id}/edit", Body::from(edit.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(edited["expectedVersion"], 2);
+        assert_eq!(edited["images"][0]["id"], "existing");
+        let text = json!({"title":"Candidate","body":"Reviewed body"});
+        let proposal =
+            json!({"action":"edit","revision":1,"images":edit["images"],"publicPayload":text});
+        let draft = json!({"action":"edit","revision":1,"images":edit["images"],
+            "title":text["title"],"body":text["body"]});
+        for (route, change) in [
+            ("/proposals/{id}/review", proposal),
+            ("/drafts/{id}/review", draft),
+        ] {
+            let saved = read_image_post(route, Body::from(change.to_string()))
+                .await
+                .unwrap();
+            assert_eq!(saved["images"], edited["images"]);
+        }
+        let many_entries = format!("[{}0]", "0,".repeat(SMALL_BODY));
+        let error = read_image_post("/items", Body::from(many_entries))
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, 413);
+    }
 }

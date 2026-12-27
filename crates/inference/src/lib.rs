@@ -6,6 +6,8 @@ use symbia_contracts::{Problem, Result};
 use symbia_domain::{check, digest};
 use uuid::Uuid;
 
+pub const POST_REVIEW_VERSION: i32 = 5;
+
 macro_rules! run {
     ($db:expr,$sql:expr $(,$arg:expr)* $(,)?)=>{sqlx::query($sql)$(.bind($arg))*.execute(&mut *$db).await?.rows_affected()};
 }
@@ -48,7 +50,9 @@ mod meter;
 mod relation;
 pub use meter::*;
 mod official;
-pub use graph::{cleanup, next_pending_seconds, step};
+mod search;
+pub use graph::{cleanup, next_pending_seconds, step, step_with_posts};
 pub use official::answer;
+pub use search::search_answer;
 #[cfg(test)]
 mod tests;

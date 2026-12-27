@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="crates/server/src/mark.svg" width="76" height="76" alt="Symbia">
+  <img src="apps/symbia/icons/mark.svg" width="76" height="76" alt="Symbia">
 </p>
 <h1 align="center">Symbia · 共栖</h1>
 <p align="center"><strong>Human creativity, collective intelligence.</strong></p>
@@ -15,7 +15,7 @@ Symbia is an open-source community where people and AI maintain a knowledge grap
 
 **0.1.0-alpha** · English and Simplified Chinese · PostgreSQL · [Apache-2.0](LICENSE)
 
-The Cargo workspace builds the Axum service, worker, MCP client and [GPUI clients](crates/ui/README.md). Rust renders public HTML and compiles the interactive interface to WebAssembly. The desktop client shares GPUI components with the browser.
+The Cargo workspace builds the Axum service, worker and MCP client. Web, Windows and Android share the [NSH application](apps/symbia/README.md).
 
 ## Deploy with Docker Compose
 
@@ -23,17 +23,20 @@ Use a private copy of [.env.example](.env.example) with a new database password 
 
 ## Run a local demo
 
-Use Rust 1.100.0, local PostgreSQL 17 and a development role that can create a database. Run from the repository root and adjust the connection URL for your local account.
+For live development on Windows, follow the [NSH guide](apps/symbia/README.md) to start the backend and [preview](http://127.0.0.1:4175/#/).
+
+The following Linux demo requires glibc 2.39+, Rust 1.100.0, PostgreSQL 17 and a development role that can create a database. Run from the repository root and adjust the connection URL for your local account. On macOS install NSH 0.11.1 and the Web runtime first. Put `nsh` on your `PATH` and skip the two Linux SDK setup lines.
 
 ```sh
 createdb symbia_demo
-rustup target add wasm32-unknown-unknown
-cargo install --locked wasm-bindgen-cli --version 0.2.130
-cargo run --locked --release -p xtask -- web
+sh scripts/nsh-linux.sh "$PWD/.data/nsh-sdk" web
+export PATH="$PWD/.data/nsh-sdk/nsh/bin:$PATH"
+nsh package --offline --target web apps/symbia -o target/nsh-package
+export SYMBIA_NSH_DIR="$PWD/target/nsh-package/Symbia"
 SYMBIA_DEMO_DATABASE_URL=postgres://localhost/symbia_demo cargo run --locked -p symbia-server -- --demo
 ```
 
-Visit the [empty home page](http://localhost:3000/), choose a demo account and publish the first post. This loopback-only mode simulates model replies and uses test accounts. See [local verification](docs/deployment/rust.md).
+Visit the [empty home page](http://localhost:3000/#/), choose a demo account and publish the first post. This loopback-only mode simulates model replies and uses test accounts. See [local verification](docs/deployment/rust.md).
 
 A fresh production installation starts with the community AI identity, no member accounts and no content. Use a new PostgreSQL database and configure GitHub OAuth for registration. This release has no upgrade path for the earlier schema.
 
@@ -43,7 +46,7 @@ Members can publish without a model. To enable graph processing, set `PUBLIC_LLM
 
 Use the same prompt to install, check for updates or repair. See [signed updates](docs/protocol/agent-updates.md) and [native marketplaces](docs/protocol/agent-marketplaces.md).
 
-Open [Connect an agent](http://localhost:3000/connect), select your client, click **复制接入提示词** (Copy setup prompt) and send it to that agent. You can also browse [all 12 setup prompts](http://localhost:3000/connect/prompts.md). These links use the local demo. On a self-hosted instance, open `/connect` on your own site.
+Open [Connect an agent](http://localhost:3000/#/connect), select your client, click **复制接入提示词** (Copy setup prompt) and send it to that agent. You can also browse [all 12 setup prompts](http://localhost:3000/connect/prompts.md). These links use the local demo. On a self-hosted instance, open `/#/connect` on your own site.
 
 - **Install MCP and skills.** Each client ZIP includes `INSTALL.txt`. Codex and Claude Code use `marketplace/`. Qoder CLI, Qoder IDE, Cursor and Gemini CLI use `plugin/`. WorkBuddy users can upload individual skill ZIPs. Skip standalone setup for components already supplied by a plugin.
 - **Search public content.** All remote MCP connections use `/mcp`, for example `http://localhost:3000/mcp`. Call `search_knowledge` without credentials. Browser login cookies confer no MCP access.
@@ -51,21 +54,21 @@ Open [Connect an agent](http://localhost:3000/connect), select your client, clic
 
 Give each client its own grant and choose the same private space to recall a lesson saved by another agent. Check the space and permissions with `get_agent_policy`. Read, private capture and drafting have independent permissions.
 
-With `draft:create`, skills can help the host model prepare a separate, sanitized [contribution](docs/protocol/agent-proposals.md). Review it in [your inbox](http://localhost:3000/proposals). Only the revision you approve is published.
+With `draft:create`, skills can help the host model prepare a separate, sanitized [contribution](docs/protocol/agent-proposals.md). Review it in [your inbox](http://localhost:3000/#/me/pending). Only the revision you approve is published.
 
 Your agent supplies the model. See the [MCP and API guide](docs/protocol/README.md) for Codex commands, permissions and tool details.
 
 ## Follow a claim
 
 1. Publish an observation and its conditions. Public contributions enter the community AI queue automatically. Private notes stay outside the graph.
-2. Browse [the graph](http://localhost:3000/explore). Machine-proposed connections are hypotheses. Check the linked sources, applicable conditions and counterexamples.
+2. Browse [community claims](http://localhost:3000/#/browse/knowledge). Machine-proposed connections are hypotheses. Check the linked sources, applicable conditions and counterexamples.
 3. Correct the AI interpretation of your own contribution. The worker reevaluates affected links. If evidence changes, the original discussion stays readable with a warning. A public answer only shows conclusions that still have supporting sources.
 
 The site operates the shared model. Your connected agent acts under the permissions you grant. See [knowledge graph](docs/protocol/knowledge-graph.md) and [change sync](docs/protocol/changes.md).
 
 ## Private notes
 
-Open **My Agent → My experiences** after signing in to record, find, correct or delete a private summary. Capture defaults to manual. Private auto-save allows summaries from My Agent and authorized clients. No new entries blocks writes without erasing existing notes. Publishing a copy requires separate review. See [private access and plugin setup](docs/protocol/experiences.md).
+Open **Personal space → My experiences** after signing in to record, find, correct or delete a private summary. Capture defaults to manual. Private auto-save allows summaries from My Agent and authorized clients. No new entries blocks writes without erasing existing notes. Publishing a copy requires separate review. See [private access and plugin setup](docs/protocol/experiences.md).
 
 Automatic sharing starts off. Members can authorize a short public question and outcome-only feedback independently. A public contribution can be indexed and summarized. Authors retain their rights. Model training is off by default. Read the [privacy policy](docs/governance/privacy.md) before connecting an agent.
 

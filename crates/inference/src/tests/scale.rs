@@ -109,6 +109,7 @@ async fn measure(pool: &PgPool, rows: i32) -> Result<()> {
         assert!(plan[0]["Plan"]["Actual Rows"].as_u64().unwrap() <= 10);
         let plan: V = sqlx::query_scalar(&claim)
             .bind("first")
+            .bind(false)
             .fetch_one(&mut *tx)
             .await?;
         report(&format!("first queue #{i}"), &plan);

@@ -121,7 +121,8 @@ async fn evaluate(pool: &PgPool) -> Result<()> {
             &key
         );
         let (input, next) = extract::fragment(&job)?;
-        let point = json!({"body":text,"excerpt":text,"concepts":[label],"method":method,
+        let point = json!({"body":text,"excerpt":text,
+            "concepts":[{"label":label,"description":format!("{method} ({goal})")}],"method":method,
             "goal":goal,"constraint":constraint,"conditions":"","outcome":"","kind":"observation"});
         extract::publish(&mut tx, &job, &input, &json!({"points":[point]}), next).await?;
         let sample = one!(
@@ -161,6 +162,8 @@ async fn evaluate(pool: &PgPool) -> Result<()> {
     assert_eq!(top3, 8);
     assert!(top1 >= 7);
 
+    check_proposition_publication(&mut tx, &samples[4..=5]).await?;
+
     // Exercise the actual publication guard, with an intentionally overconfident
     // model response for homonyms. Only the explicit bilingual gloss is merged.
     let budget = Budget::load(true)?;
@@ -188,6 +191,110 @@ async fn evaluate(pool: &PgPool) -> Result<()> {
             .iter()
             .any(|x| x["source_id"] == "case01")
     );
+    check_facet_ranking(&mut tx, &samples[8..12]).await?;
     tx.rollback().await?;
+    Ok(())
+}
+
+async fn check_facet_ranking(db: &mut Db, samples: &[V]) -> Result<()> {
+    // Isolate the semantic signal. Two equal overlaps should favor the
+    // shorter vector. A single coincidental dimension must not qualify.
+    let q = &samples[2];
+    run!(
+        db,
+        "DELETE FROM fragment_features WHERE claim=$1",
+        s(q, "claim")
+    );
+    for (sample, features) in samples.iter().zip([
+        "retrieval,notes",
+        "retrieval,notes,books,transcripts,index",
+        "notes,retrieval",
+        "notes,music",
+    ]) {
+        run!(
+            db,
+            "INSERT INTO fragment_features(claim,channel,feature)
+             SELECT $1,'semantic',unnest(string_to_array($2,','))",
+            s(sample, "claim"),
+            features
+        );
+    }
+    let ranked = candidates(db, s(q, "id"), s(q, "claim"), &[], None).await?;
+    assert_eq!(ranked.len(), 2);
+    assert_eq!(ranked[0]["claim"], samples[0]["claim"]);
+    assert_eq!(ranked[1]["claim"], samples[1]["claim"]);
+    Ok(())
+}
+
+async fn check_proposition_publication(db: &mut Db, samples: &[V]) -> Result<()> {
+    let mut pair = samples.to_vec();
+    pair[0]["point_kind"] = json!("method");
+    pair[0]["proposition"] = json!("A moving average can smooth sensor readings.");
+    pair[1]["point_kind"] = json!("observation");
+    pair[1]["proposition"] = json!("移动平均可以减弱传感器读数的波动。");
+    let mut model = relation::demo(&relation::payload(&pair));
+    model["kind"] = json!("supports");
+    model["sameProposition"] = json!(true);
+    model["leftLabel"] = json!("moving average");
+    model["rightLabel"] = json!("移动平均");
+
+    // None means that no relationship at all should be recorded.
+    let mut cases = vec![(pair.clone(), model.clone(), Some(true))];
+    for kind in ["conflicts", "equivalent", "related", "transfer"] {
+        let mut output = model.clone();
+        output["kind"] = json!(kind);
+        cases.push((pair.clone(), output, Some(false)));
+    }
+    for flag in [json!(false), json!("true"), json!(1), V::Null] {
+        let mut output = model.clone();
+        output["sameProposition"] = flag;
+        cases.push((pair.clone(), output, Some(false)));
+    }
+    for side in 0..2 {
+        for (field, value) in [
+            ("proposition", V::Null),
+            ("proposition", json!("   ")),
+            ("proposition", json!("字".repeat(241))),
+            ("point_kind", json!("hypothesis")),
+            ("correction", json!("Use the revised wording.")),
+        ] {
+            let mut sources = pair.clone();
+            sources[side][field] = value;
+            cases.push((sources, model.clone(), Some(false)));
+        }
+        for (field, value) in [
+            ("point_kind", "plan"),
+            ("point_kind", "question"),
+            ("kind", "question"),
+        ] {
+            let mut sources = pair.clone();
+            sources[side][field] = json!(value);
+            cases.push((sources, model.clone(), None));
+        }
+    }
+
+    let budget = Budget::load(true)?;
+    // Isolate writes so ON CONFLICT cannot hide a previous case's decision.
+    for (sources, output, expected) in cases {
+        run!(db, "SAVEPOINT proposition_case");
+        let debit = budget.claim(db, &id(), "first", "alice").await?.unwrap();
+        let kind = relation::publish(db, &sources, &output, &id(), &debit).await?;
+        if let Some(same) = expected {
+            assert_eq!(kind, s(&output, "kind"));
+            let row = one!(
+                db,
+                "SELECT same_proposition FROM relations WHERE left_claim=$1 AND right_claim=$2 AND kind=$3",
+                s(&sources[0], "claim"),
+                s(&sources[1], "claim"),
+                kind
+            );
+            assert_eq!(row["same_proposition"], same, "{sources:?} {output}");
+        } else {
+            assert_eq!(kind, "none", "{sources:?} {output}");
+            assert_eq!(run!(db, "SELECT * FROM relations"), 0);
+        }
+        run!(db, "ROLLBACK TO SAVEPOINT proposition_case");
+        run!(db, "RELEASE SAVEPOINT proposition_case");
+    }
     Ok(())
 }

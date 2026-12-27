@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 150" fill="none">
+  <defs>
+    <linearGradient id="wash" gradientTransform="rotate(14 .5 .5)">
+      <stop stop-color="#e4e3ff"/><stop offset=".52" stop-color="#f3efff"/><stop offset="1" stop-color="#e8deff"/>
+    </linearGradient>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="8" cy="8" r="1" fill="#9786ff" opacity=".25"/></pattern>
+    <path id="star" d="M0-10Q1-1 10 0 1 1 0 10-1 1-10 0-1-1 0-10Z"/>
+    <g id="trace" stroke-linecap="round">
+      <path d="M-5 10h80c34 0 35 37 69 37h38c27 0 23 28 48 28h66M-4 135h55c30 0 40-46 72-46h27c31 0 37 36 71 36h26M-5 66h75c29 0 27-28 56-28h35" stroke="#b4a9fe" opacity=".66" stroke-width="1.5"/>
+      <path d="M-20 96h94q16 0 34 26t37 26h16M112-3l16 18q8 8 22 8h35q14 0 28 14l18 18q8 8 20 8h33" stroke="white" stroke-width="2"/>
+      <g fill="#baa9fd"><circle cx="151" cy="89" r="4"/><circle cx="75" cy="10" r="3"/><circle cx="247" cy="125" r="3"/></g>
+      <circle cx="87" cy="62" r="4" fill="#edeafd" stroke="#aea1ec" stroke-width="2"/>
+    </g>
+  </defs>
+  <path fill="url(#wash)" d="M0 0h800v150H0z"/>
+  <path fill="url(#dots)" d="M0 0h800v150H0z"/>
+  <use href="#trace"/><use href="#trace" transform="rotate(180 400 75)"/>
+  <g fill="#9675fa"><use href="#star" transform="translate(216 101) scale(.78)"/><use href="#star" transform="translate(575 43) scale(.9)"/><use href="#star" transform="translate(191 32) scale(.4)"/><use href="#star" transform="translate(448 122) scale(.53)"/></g>
+  <g fill="white"><use href="#star" transform="translate(338 24) scale(.85)"/><use href="#star" transform="translate(605 85) scale(.66)"/><use href="#star" transform="translate(257 112) scale(.52)"/></g>
+</svg>

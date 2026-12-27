@@ -8,7 +8,7 @@
 
 ### Docker Compose
 
-Use a Linux x86-64 or ARM64 host with Docker Compose. Run from a clean checkout. The build compiles the Rust binaries and GPUI Web bundle. It verifies a pinned native libvips archive with SHA-512 and copies the shared library and notices into the runtime image. A PostgreSQL 17 service keeps its own volume. Only the web port is published, on host loopback.
+Use a Linux x86-64 or ARM64 host with Docker Compose. Run from a clean checkout. The build compiles the Rust binaries and NSH Web bundle. The frontend build verifies the pinned NSH CLI and Web runtime archives with SHA-256. It verifies a pinned native libvips archive with SHA-512 and copies the shared library and notices into the runtime image. A PostgreSQL 17 service keeps its own volume. Only the web port is published, on host loopback.
 
 1. Copy [the template](../../.env.example) into a new private file outside the checkout, e.g. `/etc/symbia/instance.env`. Restrict read access to the operator. Generate a URL-safe `POSTGRES_PASSWORD` with `openssl rand -hex 24`. Set a stable `ENCRYPTION_KEY` and the public HTTPS `SITE_URL`. For a loopback check, use `http://127.0.0.1:3000`.
 2. Supply GitHub credentials for sign-in. Leave model keys and budgets empty or at zero until inference is approved. To allow new image uploads, set `SYMBIA_VIPS_LIBRARY=/opt/symbia/codec/lib/libvips-cpp.so.8.18.8`. The server can read existing images with uploads disabled.
@@ -22,13 +22,15 @@ curl -fsS http://127.0.0.1:3000/api/v1/state
 curl -fsS http://127.0.0.1:3000/api/v1/graph
 ```
 
-Check `/new`, `/connect` and the interactive reader before routing traffic. Terminate TLS on a trusted proxy. Set `TRUST_PROXY=on` only when it overwrites incoming forwarded addresses and the server cannot be reached directly. Keep the PostgreSQL volume and private environment file across restarts. Use the same `--env-file` for every command.
+Check `/`, `/#/new`, `/#/connect` and a public post before routing traffic. Serve `/bridge.js`, `/editor/`, the NSH resources and the API at the same origin. Terminate TLS on a trusted proxy. Set `TRUST_PROXY=on` only when it overwrites incoming forwarded addresses and the server cannot be reached directly. Keep the PostgreSQL volume and private environment file across restarts. Use the same `--env-file` for every command.
+
+For [posts with images](../protocol/README.md#post-images), allow request bodies up to 41 MiB on `POST /api/v1/items` through each reverse proxy or gateway. Five 6 MiB files occupy 40 MiB after base64 encoding. The server allows 120 seconds to read a large request body and handles two such requests at a time per process. A further concurrent upload receives HTTP 429.
 
 ### What runs in the container
 
 The image starts `symbia-server` as a non-root user. The built-in public worker runs in wake mode by default. Set `PUBLIC_WORKER=resident` for an always-on queue on a single server. If using a separate worker, set the web service to `PUBLIC_WORKER=off` and run `symbia-worker` with the same image, network and settings. Compose injects the application database URL from the container's PostgreSQL credentials.
 
-The image sets `SYMBIA_ENV=production`, which disables demo accounts and experimental desktop grants. It includes the GPUI bundle and compressed files under `/app/target/gpui-web`. Use the web interface or a separately built desktop client. No host Rust toolchain is required.
+The image sets `SYMBIA_ENV=production`, which disables demo accounts and experimental native grants. It includes the NSH Web bundle with compressed resources under `/app/target/nsh-web` and the editor under `/app/apps/symbia/editor`. The runtime needs no host Rust or NSH toolchain. See [native packaging](rust.md#打包-windows-和-android) for Windows and Android builds.
 
 ```sh
 docker compose -p symbia-graph --env-file /etc/symbia/instance.env ps
@@ -38,7 +40,7 @@ docker compose -p symbia-graph --env-file /etc/symbia/instance.env logs --tail 1
 To stop the stack without deleting its database, use `docker compose -p symbia-graph --env-file /etc/symbia/instance.env down`. Keep the project name stable. Rebuilding an image does not create a new database for an existing named volume.
 ### Empty database contract
 
-Choose a new database and schema. The first writable process installs [001 baseline, 002 graph, 003 inference and 004 agent](../../crates/postgres/migrations/manifest.rs) under a transaction-scoped schema lock. All writers must run the same build. The server checks version order, names and normalized SQL checksums. An incompatible history stops startup. This release has no upgrade path from an earlier installation. A read-only service only verifies a fully initialized schema.
+The first writable process installs [the migrations through 012 admin_reports](../../crates/postgres/migrations/manifest.rs) under a transaction-scoped schema lock. All writers must run the same build. The server checks version order, names and normalized SQL checksums. A matching prefix can apply the remaining migrations on startup. An incompatible history stops startup. A read-only service only verifies a fully initialized schema. For an existing production instance, follow the [manual upgrade procedure](tencent.md) before changing the running image.
 
 Normal startup creates a system identity and four AI roles. The initial public feed, graph and task list are empty. Demo mode additionally creates three local login identities. Startup never publishes samples. Preserve the new database volume during restarts. A new database has its own `instanceId` for client cache separation.
 
@@ -66,6 +68,7 @@ Use the private Compose environment file or your container platform’s secret s
 | `PERSONAL_DEEPSEEK_GITHUB_ID`, `PERSONAL_DEEPSEEK_BASE_URL`, `PERSONAL_DEEPSEEK_MODEL`, `PERSONAL_DEEPSEEK_API_KEY` | One numeric GitHub owner, trusted HTTPS gateway base, model ID and server secret for a managed personal connection. Set all four explicitly. |
 | `PERSONAL_DEEPSEEK_BUDGET_TOKENS` | Personal UTC monthly ceiling. Omitted or zero disables the connection. Enabling it requires at least 36,864 tokens. |
 | `MODEL_PROVIDERS_JSON` | Optional array of operator-approved endpoints for personal connections. Defaults to `[]`. Personal API keys belong in the signed-in member's settings. |
+| `ALLOW_CUSTOM_MODEL_ENDPOINTS` | Set `false` to restrict members to configured destinations, or `true` to also accept personal HTTPS endpoints. Leaving it blank enables personal URLs only when there are no extra operator presets. Requires `ENCRYPTION_KEY`. |
 | `POSTGRES_PASSWORD` | Password for the database in the Compose example. Use an independent random value. |
 
 Generate a fresh encryption key locally and store it separately from the database.
@@ -119,7 +122,7 @@ Default stage caps have a floor of one reservation. All caps are checked togethe
 
 Use the five `PERSONAL_DEEPSEEK_*` variables in [the environment example](../../.env.example). Verify the owner's **numeric** GitHub ID, then set the ceiling last and restart. An invalid positive configuration stops startup. The managed connection is unavailable in demo mode. No key needs to be pasted into the browser. A member's role grants no access to another member's connection.
 
-For example, with `PERSONAL_DEEPSEEK_BUDGET_TOKENS=250000`, the owner can reduce the limit, pause the connection or restore it in Settings. Each dispatch reserves 36,864 tokens. Actual reported usage replaces the reservation. Unknown usage holds it. Chat and personal jobs share that single monthly allowance. A rule also has a smaller or equal limit, such as 100,000 tokens. Pausing the connection pauses its rules. Resume them individually after re-enabling. A change of gateway, model or key requires fresh rules. Set `PERSONAL_AUTOMATION=wake` to enable jobs on a sleeping host.
+For example, with `PERSONAL_DEEPSEEK_BUDGET_TOKENS=250000`, the owner can reduce the limit, pause the connection or restore it in Settings. Each dispatch reserves 36,864 tokens. Actual reported usage replaces the reservation. Unknown usage holds it. Chat and personal jobs share that single monthly allowance. A project rule also has a smaller or equal limit, such as 100,000 tokens. Pausing the connection pauses its project rules. Resume them individually after re-enabling. A change of gateway, model or key requires fresh rules. Review and reauthorize knowledge organization in **Settings → Models & Assistants** after changing the managed connection settings.
 
 The service never falls back to a public credential. Explicitly setting the same gateway key in both configurations keeps Symbia ledgers separate but shares any upstream quota. Use distinct keys with provider-side limits for gateway-level separation. Keep both secrets out of Git, browser configuration and logs.
 
@@ -133,6 +136,8 @@ Members can authorize their own OpenRouter connection. With `ENCRYPTION_KEY` con
 
 Configure only trusted HTTPS endpoints that accept structured chat completions with strict JSON schemas and enforce the indicated per-request USD ceiling. Use provider-side spending controls too. A missing `usage.cost` leaves the full reservation counted. The application rejects redirects. Changing a connection's destination can require the member to reconnect. Do not send private documents to a provider without checking its data policy.
 
+The personal space offers [OpenAI](https://developers.openai.com/api/docs/models/gpt-4.1-mini) and [DeepSeek](https://api-docs.deepseek.com/) shortcuts alongside the custom option when member-defined endpoints are enabled. These connections use OpenAI-compatible Chat Completions with JSON object output. Members can edit the model ID. Use a public DNS name on HTTPS port 443 without embedded credentials, a query or a fragment. The service checks and pins public addresses on each request and does not follow redirects or use environment proxies for these connections. Set `ALLOW_CUSTOM_MODEL_ENDPOINTS=false` on installations that require an outbound proxy or only allow approved providers. This also disables existing member-defined destinations. Saving credentials does not grant automation access.
+
 ### Community worker
 
 | Mode | Effect |
@@ -145,15 +150,21 @@ The worker consumes pending graph jobs for active public sources. If a provider 
 
 ### Personal automation
 
-Choose `PERSONAL_AUTOMATION` before starting the server. Compose defaults to `off`. Use the same value across replicas.
+The web server and Compose default to `PERSONAL_AUTOMATION=wake`. Use the same value across replicas. This setting controls the worker. Each account starts with automatic knowledge organization disabled and must separately authorize a personal model.
 
 | Value | Behaviour |
 | --- | --- |
-| `off` | Production default. Disables new automation setup and inference. Owners can inspect, pause and delete existing records and review saved drafts. |
-| `wake` | Local demo default. The server checks for due work on startup, visits and relevant writes. A sleeping instance waits for a later wake. |
+| `off` | Disables new automation setup and stops the personal worker. Existing grants remain in the database. Owners can still revoke them and review saved results. Queued work can resume when the worker is enabled again. |
+| `wake` | Default for production and demo. The server checks for due work on startup, visits and relevant writes. A sleeping instance waits for a later wake. |
 | `resident` | For an always-on web service. Also checks periodically while the process is running. No second service or cron job is needed. |
 
-Start with a synthetic project, an approved personal connection and a small per-rule limit in the connection’s unit. A member must preview the sources and recipient and confirm each rule in the browser. Weekly reviews use Monday at 09:00 in the selected time zone. The server coalesces missed weeks and handles up to ten jobs per pass. A process restart can delay work. The three-minute lease prevents stale delivery. Unknown charges retain the reservation and require reconciliation with the provider. Check usage in the owner's model history. Only a personal connection can authorize a private job.
+**My Knowledge.** In **Settings → Models & Assistants**, the signed-in owner chooses a ready personal model with enough monthly allowance for one reservation and explicitly authorizes automatic organization. Experience saving must be set to manual or private. Before confirmation the page shows the scope and estimated count. First authorization queues every published post by the owner, every currently bookmarked published post and every experience in the owner's `personal` space. A bookmarked post by the owner counts once. Rules created before migration `007` keep their original scope until the owner revokes them and explicitly opts into this initial import.
+
+The server queues the initial import once per account. It then processes only new publications and revisions by the owner, new bookmarks and new or updated `personal` experiences. The web worker processes one job at a time per owner and charges the selected connection. The standalone public worker does not run private jobs. If a connection exhausts its allowance, pending jobs that have incurred no charges can resume when the allowance renews next month (UTC), provided the rule remains valid. Charged calls and calls with uncertain billing are never automatically retried.
+
+The server sends at most 24 passages per call. For posts it uses existing public propositions and their excerpts when available, otherwise up to the first 4,000 characters of the body. Experience inputs can include the summary, actions with observations, observed results and limitations. Titles, conditions and earlier propositions with supporting or opposing quotations, including private excerpts, can also be sent. See the [privacy notice](../governance/privacy.md#automatic-organization-in-my-knowledge). Revoking the rule in **Settings → Models & Assistants** cancels outstanding work, including unfinished imports, while preserving completed results, billing history and the record of the initial import. Re-enabling after that import was authorized will not repeat it or include changes made while the rule was disabled.
+
+**Project rules.** Start with a synthetic project, an approved personal connection and a small per-rule limit in the connection’s unit. A member must preview the sources and recipient and confirm each project rule in the browser. Weekly reviews use Monday at 09:00 in the selected time zone. The server coalesces missed weeks. A process restart can delay work. The three-minute lease prevents stale delivery. Unknown charges retain the reservation and require reconciliation with the provider. Check usage in the owner's model history. Only a personal connection can authorize a private job.
 
 ## 3. Acceptance checklist
 
@@ -169,6 +180,8 @@ Protect application secrets separately from encrypted database backups. Include 
 
 ## 中文操作要点
 
-- 在全新 PostgreSQL 17 空库上使用同一版本的 Web 服务和后台进程。启动建立 `001 baseline`、`002 graph`、`003 inference`、`004 agent`，正常模式只创建系统身份和官方角色。重新启动不会生成示例内容。已有旧结构与本版不兼容。
+- 新部署可使用 PostgreSQL 17 空库，Web 服务和后台进程应使用同一版本。启动时依次执行迁移，直到 `012 admin_reports`。已有库的迁移记录必须与本版对应前缀一致。升级生产实例前应先在隔离副本上验证恢复与升级。迁移记录不兼容时会停止启动。正常模式只创建系统身份和官方角色。重新启动不会生成示例内容。
+- Web 服务与 Compose 默认使用 `PERSONAL_AUTOMATION=wake`。个人知识自动整理按账号默认关闭，需在「设置 → 模型与助手」单独授权。站点设为 `off` 会停止后台处理并禁止新授权，已有授权和排队任务会保留。恢复运行前请核对已有规则和额度。
+- 首次授权前显示资料范围与预计数量。首次整理包括本人已发布的帖子、当前收藏的公开帖子和已有的 `personal` 经验，自己的帖子被收藏时只计一次。旧版授权不会自动扩大范围，用户需先停用，再明确授权首次整理。首次整理只入队一次，之后仅处理本人发布或修改的帖子、新增收藏和新增或更新的个人经验。用户停用会取消未完成的任务，重开后不会补扫停用期间的资料。额度不足时，尚未计费的待处理任务可在下个 UTC 月额度恢复且授权仍有效时继续。已计费或计费状态不明的请求不会自动重试。
 - 配置站点域名、GitHub OAuth 回调、管理员数字 ID 和独立密钥。普通成员完成 GitHub 登录即可自行发帖。公开资料可由社区模型整理，个人连接和公共预算分开。
 - 先核对总额度、问答额度和各处理阶段的可用余额。模型离线或额度不足时，发帖与直接引用仍可使用。队列恢复后再检查来源版本和账本。开发机流程见[运行与验收](rust.md)。

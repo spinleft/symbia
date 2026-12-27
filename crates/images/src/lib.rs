@@ -9,7 +9,13 @@ use tokio::sync::Semaphore;
 
 mod vips;
 static PROCESSING: Semaphore = Semaphore::const_new(2);
-const MAX_BYTES: usize = 1_572_864;
+// The editor accepts 8K source files and encodes large ones before upload.
+// Keep the JSON payload bounded independently of the source file size.
+const MAX_IMAGES: usize = 5;
+const MAX_BYTES: usize = 6 * 1024 * 1024;
+const MAX_BASE64: usize = MAX_BYTES.div_ceil(3) * 4;
+pub const ITEM_REQUEST_LIMIT: usize = MAX_IMAGES * MAX_BASE64 + 1024 * 1024;
+
 fn invalid() -> Problem {
     Problem::new(422, "Choose a valid still JPEG, PNG or WebP image")
 }
@@ -49,7 +55,7 @@ fn format(data: &[u8]) -> Result<Format> {
 }
 
 fn convert(text: &str) -> Result<String> {
-    if text.len() > 2_100_000 {
+    if text.len() > MAX_BASE64 {
         return Err(Problem::new(413, "Image too large"));
     }
     let bytes = STANDARD.decode(text).map_err(|_| invalid())?;
@@ -65,14 +71,18 @@ fn convert(text: &str) -> Result<String> {
 /// the request or opening a transaction. Run image processing off Tokio.
 pub async fn prepare(data: &mut Value) -> Result<()> {
     let images = data["images"].as_array_mut().ok_or_else(Problem::invalid)?;
-    if images.len() > 4 {
+    if images.len() > MAX_IMAGES {
         return Err(Problem::invalid());
     }
     for image in images {
-        let text = image["data"]
-            .as_str()
-            .ok_or_else(Problem::invalid)?
-            .to_owned();
+        // Only the edit schema accepts attachment references. Their ownership
+        // is checked while holding the post lock, inside attach.
+        if image["id"].is_string() && image.get("data").is_none() {
+            continue;
+        }
+        let Some(Value::String(text)) = image.get_mut("data").map(Value::take) else {
+            return Err(Problem::invalid());
+        };
         let permit = PROCESSING
             .acquire()
             .await
@@ -88,27 +98,134 @@ pub async fn prepare(data: &mut Value) -> Result<()> {
     Ok(())
 }
 
-/// Only accepts the output of prepare. Insert in the caller's transaction
+/// The caller holds the owner-checked parent row lock. Never resolve an
+/// attachment by its ID alone, even when the same owner has several drafts.
+#[derive(Clone, Copy)]
+pub enum Destination<'a> {
+    Item(&'a str),
+    Automation(&'a str),
+    Proposal(&'a str),
+}
+
+impl<'a> Destination<'a> {
+    fn location(self) -> (&'static str, &'static str, &'a str) {
+        match self {
+            Self::Item(id) => ("item_images", "item", id),
+            Self::Automation(id) => ("pending_images", "draft_id", id),
+            Self::Proposal(id) => ("pending_images", "proposal_id", id),
+        }
+    }
+
+    /// Give published images fresh IDs. The private ones are removed by the
+    /// parent status change in the same transaction.
+    pub async fn publish(self, db: &mut PgConnection, item: &str) -> Result<()> {
+        let ("pending_images", column, key) = self.location() else {
+            return Err(Problem::invalid());
+        };
+        sqlx::query(&format!(
+            "INSERT INTO item_images(id,item,position,caption,data)
+             SELECT gen_random_uuid()::text,$2,position,caption,data FROM pending_images WHERE {column}=$1"
+        ))
+        .bind(key)
+        .bind(item)
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+}
+
+/// Keep the first placement's ID stable. A legacy cover can also be placed
+/// inline, so additional placements copy the same post's bytes in PostgreSQL.
+async fn retain(
+    db: &mut PgConnection,
+    destination: Destination<'_>,
+    id: &str,
+    position: i32,
+    caption: &str,
+) -> Result<String> {
+    let (table, parent, target) = destination.location();
+    let moved = sqlx::query(&format!(
+        "UPDATE {table} SET position=$3,caption=$4 WHERE {parent}=$1 AND id=$2 AND position<0"
+    ))
+    .bind(target)
+    .bind(id)
+    .bind(position)
+    .bind(caption)
+    .execute(&mut *db)
+    .await?;
+    if moved.rows_affected() == 1 {
+        return Ok(id.to_owned());
+    }
+    let copy = uuid::Uuid::new_v4().to_string();
+    let inserted = sqlx::query(&format!(
+        "INSERT INTO {table}(id,{parent},position,caption,data)
+         SELECT $5,{parent},$3,$4,data FROM {table} WHERE {parent}=$1 AND id=$2 AND position>=0"
+    ))
+    .bind(target)
+    .bind(id)
+    .bind(position)
+    .bind(caption)
+    .bind(&copy)
+    .execute(&mut *db)
+    .await?;
+    if inserted.rows_affected() != 1 {
+        return Err(Problem::new(409, "Attachment unavailable on this post"));
+    }
+    Ok(copy)
+}
+
+/// Only accepts the output of prepare. Replace in the caller's transaction
 /// so the item, image list and idempotency record commit together.
 pub async fn attach(db: &mut PgConnection, item: &mut Value, images: &Value) -> Result<()> {
+    let target = item["id"].as_str().ok_or_else(Problem::invalid)?;
+    item["images"] = replace(db, Destination::Item(target), &item["images"], images).await?;
+    Ok(())
+}
+
+/// Pending reviews use the same prepared bytes, ordering and retention rules
+/// as published posts. Table and column names come only from Destination.
+pub async fn replace(
+    db: &mut PgConnection,
+    destination: Destination<'_>,
+    current: &Value,
+    images: &Value,
+) -> Result<Value> {
     let records = images.as_array().ok_or_else(Problem::invalid)?;
-    if records.len() > 4 {
+    if records.len() > MAX_IMAGES {
         return Err(Problem::invalid());
     }
-    let target = item["id"].as_str().ok_or_else(Problem::invalid)?;
+    if current == images {
+        return Ok(current.clone());
+    }
+    let (table, parent, target) = destination.location();
+    let replacing = current.as_array().is_some_and(|a| !a.is_empty());
+    if replacing {
+        // Free all nonnegative slots before reordering UNIQUE(parent, position).
+        sqlx::query(&format!(
+            "UPDATE {table} SET position=-position-1 WHERE {parent}=$1"
+        ))
+        .bind(target)
+        .execute(&mut *db)
+        .await?;
+    }
     let mut attachments = vec![];
     for (i, record) in records.iter().enumerate() {
+        let caption = record["caption"].as_str().ok_or_else(Problem::invalid)?;
+        if let Some(id) = record["id"].as_str() {
+            let id = retain(db, destination, id, i as i32, caption).await?;
+            attachments.push(json!({"id":id,"caption":caption}));
+            continue;
+        }
         let bytes = STANDARD
             .decode(record["data"].as_str().ok_or_else(invalid)?)
             .map_err(|_| invalid())?;
         if format(&bytes)? != Format::Webp {
             return Err(invalid());
         }
-        let caption = record["caption"].as_str().ok_or_else(Problem::invalid)?;
         let id = uuid::Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO item_images(id,item,position,caption,data) VALUES($1,$2,$3,$4,$5)",
-        )
+        sqlx::query(&format!(
+            "INSERT INTO {table}(id,{parent},position,caption,data) VALUES($1,$2,$3,$4,$5)"
+        ))
         .bind(&id)
         .bind(target)
         .bind(i as i32)
@@ -118,13 +235,34 @@ pub async fn attach(db: &mut PgConnection, item: &mut Value, images: &Value) -> 
         .await?;
         attachments.push(json!({"id":id,"caption":caption}));
     }
-    item["images"] = Value::Array(attachments);
-    Ok(())
+    if replacing {
+        sqlx::query(&format!(
+            "DELETE FROM {table} WHERE {parent}=$1 AND position<0"
+        ))
+        .bind(target)
+        .execute(&mut *db)
+        .await?;
+    }
+    Ok(Value::Array(attachments))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn item_schema_fits_all_encoded_images() {
+        let images = &symbia_contracts::SPEC["paths"]["/items"]["post"]["requestBody"]["content"]["application/json"]
+            ["schema"]["properties"]["images"];
+        assert_eq!(images["maxItems"], MAX_IMAGES);
+        assert_eq!(
+            images["items"]["properties"]["data"]["maxLength"],
+            MAX_BASE64
+        );
+        let largest = STANDARD.encode(vec![0; MAX_BYTES]);
+        assert_eq!(largest.len(), MAX_BASE64);
+        assert_eq!(convert(&largest).unwrap_err().status, 422);
+    }
+
     #[test]
     fn rejects_bad_uploads_before_decoder() {
         for bytes in [

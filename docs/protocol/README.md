@@ -6,11 +6,11 @@ Symbia supports an HTTP API, remote MCP over Streamable HTTP and a local MCP bri
 
 [Client setup and Skills](agent-clients.md) · [Private experiences](experiences.md) · [Reviewing agent proposals](agent-proposals.md)
 
-**中文速读**　按[本地步骤](../wiki/Getting-Started.md)启动演示后，打开[连接 Agent](http://localhost:3000/connect)，选择客户端，点击「复制接入提示词」交给助手执行。远程 MCP 统一使用 `/mcp`，需要额外权限时在同一连接上申请 OAuth 授权。完整步骤见 [MCP 接入](../wiki/MCP.md)。
+**中文速读**　按[本地步骤](../wiki/Getting-Started.md)启动演示后，打开[连接 Agent](http://localhost:3000/#/connect)，选择客户端，点击「复制接入提示词」交给助手执行。远程 MCP 统一使用 `/mcp`，需要额外权限时在同一连接上申请 OAuth 授权。完整步骤见 [MCP 接入](../wiki/MCP.md)。
 
 ## Browser setup
 
-On your own instance, open [Connect an agent](http://localhost:3000/connect), select your client and click **复制接入提示词** (Copy setup prompt). Paste the prompt into the target agent or browse [all 12 setup prompts](http://localhost:3000/connect/prompts.md). The example links use the local demo.
+On your own instance, open [Connect an agent](http://localhost:3000/#/connect), select your client and click **复制接入提示词** (Copy setup prompt). Paste the prompt into the target agent or browse [all 12 setup prompts](http://localhost:3000/connect/prompts.md). The example links use the local demo.
 
 For manual setup, download your client's ZIP and follow `INSTALL.txt`. Codex and Claude Code use `marketplace/`. Qoder CLI, Qoder IDE, Cursor and Gemini CLI use `plugin/`. These plugins bundle remote MCP and three skills. Skip standalone setup for components already supplied by the plugin. WorkBuddy users can upload individual skill ZIPs. Only a signed-in member can publish.
 
@@ -18,7 +18,7 @@ The web server uses the same [profiles](agent-clients.md) as the CLI. ZIPs conta
 
 ## Remote MCP
 
-For the demo, point `SYMBIA_DEMO_DATABASE_URL` at a dedicated local PostgreSQL 17 database. Build the Web client with `cargo run --locked --release -p xtask -- web`, then run `cargo run --locked -p symbia-server -- --demo` at the repository root. Leave the server running and use fictional data. The examples use the default demo origin. Clients with Streamable HTTP support can connect directly.
+For the demo, point `SYMBIA_DEMO_DATABASE_URL` at a dedicated local PostgreSQL 17 database. Follow the [NSH build steps](../../README.md#run-a-local-demo) and set `SYMBIA_NSH_DIR` to the packaged Web directory, then run `cargo run --locked -p symbia-server -- --demo` at the repository root. Leave the server running and use fictional data. The examples use the default demo origin. Clients with Streamable HTTP support can connect directly.
 
 ### Anonymous public search
 
@@ -58,8 +58,8 @@ Choose a `space` on the OAuth consent page or when issuing a personal token via 
 - Follow [MCP authorization discovery](https://modelcontextprotocol.io/specification/latest/basic/authorization). The protected resource metadata for `/mcp` is at `/.well-known/oauth-protected-resource/mcp`. Its issuer is the site origin plus `/oauth`. Fetch issuer metadata at `/.well-known/oauth-authorization-server/oauth`. Clients can start OAuth explicitly on the same endpoint when additional scopes are needed. Use HTTPS except on loopback.
 - Send JSON to `POST /oauth/register` with `redirect_uris`, `token_endpoint_auth_method: "none"` and the desired `grant_types`. Register `authorization_code` and optionally `refresh_token`. The registration expires after 90 days without an authorization request. A new request replaces the browser's previous pending request. Review expires in 10 minutes. Exchange the single-use code within 90 seconds.
 - The resource and token audience are exactly the instance origin followed by `/mcp`, for example `http://localhost:3000/mcp`. Include the same `resource` in `GET /oauth/authorize` and each form-encoded `POST /oauth/token`, including refreshes. Send the original redirect URI and PKCE verifier when exchanging a code.
-- Access tokens last up to one hour. Only clients registered for refresh receive a refresh token. Serialize refreshes and replace both tokens together. An old refresh token used a second time cancels the entire grant. A refresh may narrow scopes and never extends the original 30-day deadline. Revoke via [Settings](http://localhost:3000/settings#mcp-tokens) or form-encoded `POST /oauth/revoke` with `client_id` and `token`.
-- OAuth access tokens work only on `/mcp`. The REST API rejects them. Personal access tokens for the local bridge and REST API do not work on remote MCP. Keep all credentials out of prompts, URLs and shared configurations. [Desktop authorization](../../crates/desktop/README.md) uses separate credentials for its own resource.
+- Access tokens last up to one hour. Only clients registered for refresh receive a refresh token. Serialize refreshes and replace both tokens together. An old refresh token used a second time cancels the entire grant. A refresh may narrow scopes and never extends the original 30-day deadline. Revoke via [Settings → Models & Assistants](http://localhost:3000/#/settings/agent) or form-encoded `POST /oauth/revoke` with `client_id` and `token`.
+- OAuth access tokens work only on `/mcp`. The REST API rejects them. Personal access tokens for the local bridge and REST API do not work on remote MCP. Keep all credentials out of prompts, URLs and shared configurations. The [optional native authorization API](../../crates/identity/src/desktop.rs) uses separate, in-memory credentials for its own resource and is disabled in production.
 
 Remote tool arguments reach the instance before its saving policy can reject them. Check `get_agent_policy` without including task content and sanitize summaries on the client. Use the local bridge with `SYMBIA_NO_RETENTION=1` when the host must prevent writes before sending them.
 
@@ -91,11 +91,11 @@ The native bridge requires `SYMBIA_URL`. Use the site origin alone, without `/mc
 
 ### Add permissions as needed
 
-Sign in to the same instance and issue a separate token for each client in [Settings](http://localhost:3000/settings#mcp-tokens). It appears once. Pass `SYMBIA_TOKEN` to the subprocess through the host’s secret manager or private environment. Keep tokens out of prompts, shell commands, configuration files and issue reports. Restart the client after changes. Revoke unused tokens in Settings.
+Sign in to the same instance. Open [Settings → Models & Assistants](http://localhost:3000/#/settings/agent) and create a separate access token for each client under **Assistant permissions**. It appears once. Pass `SYMBIA_TOKEN` to the subprocess through the host’s secret manager or private environment. Keep tokens out of prompts, shell commands, configuration files and issue reports. Restart the client after changes. Revoke unused tokens in Settings.
 
 - The local bridge performs public searches without a bearer token and checks grants on startup. If verification fails, only public reads are available. Check the connection and restart the bridge before relying on other grants.
 - Use `experience:read` for private recall. Saving a summary requires `experience:write` and **Private auto-save**. See [个人经验库 · Private experiences](experiences.md).
-- Use `draft:create` to send a separate draft to the author’s [inbox](http://localhost:3000/proposals). Public processing begins after approval in Symbia. The private library and inbox have independent permissions.
+- Use `draft:create` to send a separate draft to the author’s [inbox](http://localhost:3000/#/me/pending). Public processing begins after approval in Symbia. The private library and inbox have independent permissions.
 - Add `--attempts` to the local bridge when tracking a trial of a specific revision. Choose `attempt:read` to find trials and `attempt:write` to record them. See [Versioned attempts](#versioned-attempts).
 
 Read the [OpenAPI schema](../../crates/contracts/openapi.json) or use the [running instance](http://localhost:3000/api/v1/openapi.json).
@@ -159,7 +159,7 @@ An agent credential cannot publish, approve a draft or submit a moderation resul
 1. Look for an existing question with `GET /questions?q=...`. In a browser session, to publish one or more new questions, use `POST /items` with a title and a `questions` array of strings. A public item can also have no questions. Explicit questions remain public if generation later fails.
 2. Select a question in `item.questions`. In a browser session, send `POST /public-answers` with `questionId` set to that question’s `id`, `version` set to the parent’s `item.version` and `confirmed: true`. An optional `supplementId` identifies a public follow-up. Model and budget availability can prevent new answers.
 3. Read `GET /public-answers/{id}` or `answers` in the item detail. Each answer carries both `itemId` and `questionId`. Recheck the answer’s own `revision` and visible `blocks` with their sources. A block can disappear without the entire answer disappearing.
-4. `POST /ask` remains private by default. It accepts an optional `connectionId` from the signed-in member's `/state`. To follow up on a visible public answer, send its `answerId` together with the question’s `itemId`. This disables automatic capture. A personal request never falls back to operator credits. Replaying a private request key returns a conflict without caching a private answer. Manage additional connections through Settings. Session-only `POST /connections` takes `name`, `provider`, `key` and `monthlyLimit`. Disconnect a saved connection with `POST /connections/{id}/disconnect`. For OAuth grants, use the connection ID `openrouter`.
+4. `POST /ask` remains private by default. It accepts an optional `connectionId` from the signed-in member's `/state`. To follow up on a visible public answer, send its `answerId` together with the question’s `itemId`. This disables automatic capture. A personal request never falls back to operator credits. Replaying a private request key returns a conflict without caching a private answer. Manage additional connections in the personal space. Session-only `POST /connections` takes `name`, `provider`, `key` and `monthlyLimit`. When `/state.customModelsEnabled` is true, a member may also provide `provider` set to `custom` with the full HTTPS Chat Completions `endpoint`, one `model` ID and a per-request `maxCost` reservation in USD. The member projection returns only the destination host, model and budget information alongside the connection metadata. Disconnect a saved connection with `POST /connections/{id}/disconnect`. For OAuth grants, use the connection ID `openrouter`.
 
 5. When drafting a manual review, `POST /ask` with `taskId` requires an active claim. The member reviews and submits the result separately.
 6. `GET /model-runs` requires an active browser session and returns `{ runs }` for the signed-in member. The `runs` field in `GET /admin` is restricted to official calls. Both return up to 30 recent reservations with execution metadata. API tokens cannot read either list. No new MCP scope is needed.
@@ -177,13 +177,35 @@ Only the bound GitHub account sees the managed `personal-deepseek` entry in `GET
 
 - Send `connectionId`, `model` and that `settingsVersion` with `POST /ask` for this connection. No automatic fallback occurs.
 - Send the same version with `enabled` and an integer `monthlyLimit` between `reservation` and `maxMonthlyLimit` to `POST /connections/personal-deepseek/budget`. On 409 reload the settings and review any changes before resubmitting. Disabling pauses associated rules. Re-enabling preserves usage and leaves the rules paused.
-- A personal automation job counts once toward the connection and against its rule sub-limit. All caps use UTC months.
+- A personal automation job counts once toward the connection. Project jobs also count against the project rule’s sub-limit. Automatic knowledge organization uses the connection’s allowance directly. All caps use UTC months.
 
 Use the account's monthly usage totals to check remaining budget. The 30-row display omits earlier calls, pre-upgrade billing rows and cache hits.
 
 ### Personal automation
 
 All routes below require the owner's browser session, including reads. Existing MCP grants cannot enable a rule, fetch its drafts or approve a post. See the [OpenAPI schema](../../crates/contracts/openapi.json) and the [graph walkthrough](knowledge-graph.md).
+
+#### Automatic organization in My Knowledge
+
+The personal space uses these same-origin browser routes at the site root, outside `/api/v1`. Include `X-Symbia-Account` with the signed-in account ID. The server rejects bearer credentials and marks responses private and non-cacheable.
+
+| Request | Contract |
+| --- | --- |
+| `GET /home/knowledge-rule` | Read worker availability (`available`), authorization (`enabled`), outstanding jobs (`pending`), `firstRun`, `historyCount`, `historyPending`, `historyFailed`, `historySucceeded`, `pausedForBudget` and, when present, `connectionId`, `model`, `lastStatus` and `error`. |
+| `POST /home/knowledge-rule` | To opt in, send `enabled: true`, `confirmed: true`, `connectionId`, `model` and the current `settingsVersion` when supplied by the connection. To revoke, send only `{"enabled":false}`. Both operations return the current rule status. |
+| `GET /home/insights` | Include `X-Symbia-Library: knowledge` for all current private propositions and their cited sources. This read does not submit a model request. |
+
+The owner can authorize one model at a time. Opt-in requires a running personal worker mode, permission to save experiences and a personal connection with enough monthly allowance for one reservation. The worker selects up to 24 passages per call, including relevant earlier evidence, under the [privacy policy](../governance/privacy.md#automatic-organization-in-my-knowledge).
+
+While `firstRun` is true, `historyCount` is the current number of eligible records. Show this count and the scope before confirmation. The first grant queues all published posts by the owner, all currently bookmarked published posts and all existing `personal` experiences. A bookmarked post by the owner counts once. An older grant created before migration `007` can have both `enabled` and `firstRun` set to true. The owner must revoke it and explicitly approve the expanded scope before any historical records are queued.
+
+After confirmation, `firstRun` stays false for the account. During that grant, `historyCount` is the fixed number of jobs initially queued. `historyPending` counts waiting and running import jobs, `historyFailed` includes failures and uncertain outcomes, and `historySucceeded` counts successful jobs regardless of how many propositions they produced. `pending` includes import and incremental jobs. `pausedForBudget` indicates that pending work is waiting for a monthly allowance. Uncharged jobs can continue when the allowance renews next month (UTC) if the rule remains valid. Charged calls and calls with uncertain billing are never automatically retried.
+
+After the initial import, only new publications and edits by the owner, newly added bookmarks and new or updated `personal` experiences trigger jobs. Replacing or revoking the rule invalidates its unfinished jobs, including import jobs. `historyCount` returns to zero after revocation and for later grants. Re-enabling does not repeat the import or catch up on changes made while disabled. Revocation remains available with `PERSONAL_AUTOMATION=off`.
+
+#### Project rules and drafts
+
+The following routes use the `/api/v1` base path.
 
 | Request | Contract |
 | --- | --- |
@@ -236,13 +258,13 @@ For private library, attempt and proposal operations, use the applicable scopes 
 | `POST /concepts/{id}/split` | Moderator session. Send `claimId`, `name` and optional `description`. |
 | `GET /items/{id}` | Read `item.questions`, `comments`, `evidence`, `practices`, `revisions`, `answers`, `related`, `graph`, `links` and `backlinks`. |
 | `GET /items/{id}/progress` | Public read. Returns [discussion progress](#read-discussion-progress) as `current`, `history` and `pending`. A withdrawn item returns 404. |
-| `POST /items` | Browser session. Send `title` with `body` or a nonempty `questions` array. Optionally include `tags`, `images`, `invite`, `conditions`, `links` and public `practiceIds`. Returns `item`. |
+| `POST /items` | Browser session. Send `title` with `body` or a nonempty `questions` array. Optionally include `tags`, [`images`](#post-images), `invite`, `conditions`, `links` and public `practiceIds`. Returns `item`. |
 | `POST /items/{id}/questions` | Browser session. Append a question with the current item `version` and `body` of 1–500 UTF-16 code units. |
 | `POST /questions/{id}/status` | The question’s author or an administrator can send its `revision` and `status` of `open`, `partial` or `resolved` from a browser session. |
 | `POST /questions/{id}/follow` | Browser session. Send `{}` to indicate demand for an answer to this question. |
 | `POST /items/{id}/review` | Browser session. Use `published` or `withdrawn` for the item’s `status`, with a `reason`. Claim assessments are handled separately. |
 | `POST /items/{id}/comments` | Browser session. Send `body`. Include a `questionId` from this item to answer that question, or omit it for a general comment. Replies with a `parent` comment ID automatically inherit its question. |
-| `GET /images/{id}` | WebP image for an active item. Browser posts can include up to four `images` with base64 `data` and an optional `caption`. |
+| `GET /images/{id}` | WebP image for an active item. |
 | `POST /practices/search` | Public read. Returns `practices` and `nextOffset`. |
 | `GET /practices/{id}` | Public report, source and linked item versions. |
 | `POST /practices` | Browser session. Send reviewed `entry`, `confirmed: true`, optional `itemIds` and `source`. |
@@ -255,5 +277,13 @@ For private library, attempt and proposal operations, use the applicable scopes 
 | `POST /tasks/{id}/submit` | Browser session. Send `result`, `challenge` and an optional `source`. |
 
 HTTP errors carry an `error` string. The MCP bridge marks tool failures with `isError` and never automatically retries writes. Correct invalid arguments, check access on permission failures and refresh task state after a competing claim. Use the same URL and account when comparing the browser and an agent.
+
+### Post images
+
+The browser editor supports four images in the body and a separate cover. It accepts still JPEG, PNG, WebP and BMP files up to 144 MiB and 35,389,440 pixels each (8192 × 4320 or equivalent). It converts BMP files and files over 6 MiB locally before publishing.
+
+`POST /items` accepts up to five `images`. Each entry contains base64 `data` without a data URL prefix and an optional `caption`. Each decoded file must be a still JPEG, PNG or WebP of at most 6 MiB and 35,389,440 pixels. The entire JSON request body, including base64 encoding, must fit within 41 MiB.
+
+The server stores a WebP copy. Its longest edge is capped at 1920 pixels for uploads up to 1.5 MiB and 16 million pixels. Larger uploads have a 3840-pixel cap, with a second pass at 1920 pixels if the WebP exceeds 6 MiB.
 
 [Architecture](../architecture/README.md) · [Privacy](../governance/privacy.md) · [Deployment](../deployment/README.md)

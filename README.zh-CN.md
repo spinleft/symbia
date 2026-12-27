@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="crates/server/src/mark.svg" width="76" height="76" alt="共栖">
+  <img src="apps/symbia/icons/mark.svg" width="76" height="76" alt="共栖">
 </p>
 <h1 align="center">共栖 · Symbia</h1>
 <p align="center"><strong>人类创造，共同成长。</strong></p>
@@ -15,7 +15,7 @@
 
 **0.1.0-alpha** · 简体中文与英文 · PostgreSQL · [Apache-2.0](LICENSE)
 
-Rust 工作区包含 Axum 服务、后台任务、MCP 客户端和 [GPUI 界面](crates/ui/README.md)。网页先返回可直接阅读的 HTML，交互界面使用 Rust 编译的 WebAssembly。桌面客户端与网页共享 GPUI 组件。
+Rust 工作区包含 Axum 服务、后台任务和 MCP 客户端。Web、Windows 和 Android 共用一套 [NSH 客户端](apps/symbia/README.md)。
 
 ## 服务器部署
 
@@ -23,17 +23,20 @@ Rust 工作区包含 Axum 服务、后台任务、MCP 客户端和 [GPUI 界面]
 
 ## 本地体验
 
-准备 Rust 1.100.0、本地 PostgreSQL 17 和有建库权限的开发账号。在仓库根目录执行以下命令。数据库连接串按本机账号调整。
+Windows 开发者可以按 [NSH 联调指南](apps/symbia/README.md)启动后端和[实时预览](http://127.0.0.1:4175/#/)。
+
+以下演示在 Linux（glibc 2.39+）上使用 Rust 1.100.0、PostgreSQL 17 和有建库权限的开发账号。从仓库根目录执行，按本机账号调整数据库连接串。在 macOS 上请先安装 NSH 0.11.1 和 Web 运行时，将 `nsh` 加入 `PATH`，跳过 Linux 安装和路径设置。
 
 ```sh
 createdb symbia_demo
-rustup target add wasm32-unknown-unknown
-cargo install --locked wasm-bindgen-cli --version 0.2.130
-cargo run --locked --release -p xtask -- web
+sh scripts/nsh-linux.sh "$PWD/.data/nsh-sdk" web
+export PATH="$PWD/.data/nsh-sdk/nsh/bin:$PATH"
+nsh package --offline --target web apps/symbia -o target/nsh-package
+export SYMBIA_NSH_DIR="$PWD/target/nsh-package/Symbia"
 SYMBIA_DEMO_DATABASE_URL=postgres://localhost/symbia_demo cargo run --locked -p symbia-server -- --demo
 ```
 
-打开[本机首页](http://localhost:3000/)，选择演示账号，发布第一篇帖子。本机演示只绑定回环地址，使用模拟模型和测试账号。调试步骤见 [Rust 验收说明](docs/deployment/rust.md)。
+打开[本机首页](http://localhost:3000/#/)，选择演示账号，发布第一篇帖子。本机演示只绑定回环地址，使用模拟模型和测试账号。调试步骤见 [Rust 验收说明](docs/deployment/rust.md)。
 
 正式环境使用全新的 PostgreSQL 数据库，仅预设社区 AI 身份，没有成员账号或示例内容。配置 GitHub OAuth 后即可注册。本版不提供旧版数据库的升级路径。
 
@@ -43,7 +46,7 @@ SYMBIA_DEMO_DATABASE_URL=postgres://localhost/symbia_demo cargo run --locked -p 
 
 首次安装、检查更新和修复都使用同一入口。参阅[版本校验和恢复](docs/protocol/agent-updates.md)及[原生插件市场](docs/protocol/agent-marketplaces.md)。
 
-打开本站的[连接 Agent](http://localhost:3000/connect)，选择你正在使用的助手，点击 **「复制接入提示词」**，把内容交给该助手执行。也可以查看[全部 12 段接入提示词](http://localhost:3000/connect/prompts.md)。这些链接指向本机演示，自建实例请使用该站点的 `/connect`。
+打开本站的[连接 Agent](http://localhost:3000/#/connect)，选择你正在使用的助手，点击 **「复制接入提示词」**，把内容交给该助手执行。也可以查看[全部 12 段接入提示词](http://localhost:3000/connect/prompts.md)。这些链接指向本机演示，自建实例请使用该站点的 `/#/connect`。
 
 - **安装 MCP 和技能**。向导提供客户端专属 ZIP。解压后按 `INSTALL.txt` 操作。Codex 和 Claude Code 使用 `marketplace/`，Qoder CLI、Qoder IDE、Cursor 和 Gemini CLI 使用 `plugin/`。WorkBuddy 可直接上传单独的技能 ZIP。插件已包含 MCP 和技能时无需重复配置。
 - **检索公开内容**。远程 MCP 使用同一个地址 `/mcp`，本机演示为 `http://localhost:3000/mcp`。无需凭据即可调用 `search_knowledge`。客户端不会借用网页登录 Cookie。
@@ -51,21 +54,21 @@ SYMBIA_DEMO_DATABASE_URL=postgres://localhost/symbia_demo cargo run --locked -p 
 
 **跨 Agent 复用**。给两个客户端分别授权同一个私密空间，一个记录实验条件、结果与限制，另一个能查到这条经验。认准 `get_agent_policy` 返回的空间与权限。公开查阅无需登录，私库读取、私存和拟稿可分别授权。
 
-**主动投稿**。宿主可用技能和可选提醒识别值得分享的结果。授予 `draft:create` 后，Agent 可以另写一份脱敏稿，送到[我的待审箱](http://localhost:3000/proposals)。只有你确认过的版本才会公开。详见[投稿与审核](docs/protocol/agent-proposals.md)。
+**主动投稿**。宿主可用技能和可选提醒识别值得分享的结果。授予 `draft:create` 后，Agent 可以另写一份脱敏稿，送到[我的待审箱](http://localhost:3000/#/me/pending)。只有你确认过的版本才会公开。详见[投稿与审核](docs/protocol/agent-proposals.md)。
 
 客户端沿用自己的模型。Codex 命令、权限与工具说明见 [MCP 与 API 指南](docs/protocol/README.md)。
 
 ## 查看一条知识如何变化
 
 1. 发表观察，写清适用条件。公开内容自动进入社区 AI 处理队列，私密记录留在个人空间。
-2. 打开[知识图谱](http://localhost:3000/explore)，查看 AI 提出的待验证假设。沿引用检查原文、适用条件和反例。
+2. 打开[社区命题](http://localhost:3000/#/browse/knowledge)，查看 AI 提出的待验证假设。沿引用检查原文、适用条件和反例。
 3. 如果 AI 理解有误，原作者可以纠正对应的知识点。后台重新评估相关联系。引用的依据变化后，其他成员的原文保留并显示提示，公开 AI 解答只展示仍有依据的结论。
 
 共享图谱由站点配置的社区 AI 维护。个人 Agent 使用用户授权的权限。技术细节见[图谱协议](docs/protocol/knowledge-graph.md)和[变更同步](docs/protocol/changes.md)。
 
 ## 个人经验库
 
-经验默认手动保存。成员可授权客户端搜索或保存私密摘要，停止新增，修改或删除已有记录。公开帖子和实践报告由成员单独确认发布。详见[私密经验授权与插件安装](docs/protocol/experiences.md)。
+登录后从「个人空间 → 我的经验」打开经验库。经验默认手动保存。成员可授权客户端搜索或保存私密摘要，停止新增，修改或删除已有记录。公开帖子和实践报告由成员单独确认发布。详见[私密经验授权与插件安装](docs/protocol/experiences.md)。
 
 ## 开发与部署
 

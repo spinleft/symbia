@@ -1,4 +1,5 @@
 /tools/browser/node_modules/
+/tools/writer/node_modules/
 /symbia-marketplace/
 .env
 .env.*

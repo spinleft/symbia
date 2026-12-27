@@ -1,0 +1,13 @@
+{
+  "name": "Symbia",
+  "id": "org.symbia.community",
+  "version": "0.1.0",
+  "build": 1,
+  "capabilities": {
+    "network": { "hosts": ["127.0.0.1","avatars.githubusercontent.com"] },
+    "webview": { "hosts": ["127.0.0.1"] },
+    "clipboard": true,
+    "picker": true,
+    "openUrl": { "schemes": ["https","http","cursor","vscode","qoder"] }
+  }
+}

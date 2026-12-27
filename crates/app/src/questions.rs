@@ -63,7 +63,11 @@ pub(super) async fn act(db: &mut Db, a: &Actor<'_>, r: &Action<'_>) -> Result<V>
     check(!q.is_null(), 404, "Question unavailable")?;
     if r.route == "/questions/{id}/follow" {
         follow(db, u, t).await?;
-        return Ok(ok());
+        let demands: i64 = sqlx::query_scalar("SELECT count(*) FROM demands WHERE question=$1")
+            .bind(t)
+            .fetch_one(&mut *db)
+            .await?;
+        return Ok(json!({"ok":true,"demands":demands}));
     }
     check(q["author"] == u || a.admin, 403, "Question author required")?;
     check(

@@ -2,7 +2,7 @@ use anyhow::{Context, bail};
 use axum::{
     Json, Router,
     extract::{ConnectInfo, Request, State},
-    http::{HeaderMap, Method, StatusCode, header},
+    http::{HeaderMap, Method, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -23,8 +23,21 @@ use symbia_identity::{Auth, Identity};
 mod api;
 mod assets;
 mod connect_probe;
-mod html;
+mod consent;
+mod content;
+mod home_admin;
+mod home_answer;
+mod home_author;
+mod home_claims;
+mod home_collection;
+mod home_composer;
+mod home_insights;
+mod home_knowledge;
+mod home_profile;
+mod home_social;
+mod home_tasks;
 mod jobs;
+mod recommendations;
 
 type RateBuckets = Arc<Mutex<HashMap<(IpAddr, &'static str), (Instant, u32)>>>;
 
@@ -35,9 +48,11 @@ struct Site {
     origin: String,
     demo: bool,
     readonly: bool,
-    gpui: bool,
-    bundle: Option<String>,
+    personal: jobs::Mode,
     budget: symbia_inference::Budget,
+    // Distinct loopback-only permissions for interactive and post workloads.
+    local_search: Option<symbia_inference::Budget>,
+    local_analysis: Option<symbia_inference::Budget>,
     wake: jobs::Wake,
     rates: RateBuckets,
     probes: Arc<Mutex<connect_probe::Probes>>,
@@ -53,6 +68,32 @@ fn env_set(name: &str) -> bool {
 }
 fn header_value<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
     headers.get(key).and_then(|v| v.to_str().ok())
+}
+
+fn local_browser(h: &HeaderMap) -> bool {
+    let Some(host @ ("127.0.0.1:4174" | "localhost:4174")) = header_value(h, "host") else {
+        return false;
+    };
+    h.get_all("host").iter().count() == 1
+        && h.get_all("origin").iter().count() == 1
+        && header_value(h, "origin").is_some_and(|o| o.strip_prefix("http://") == Some(host))
+        && !h.contains_key(header::AUTHORIZATION)
+        && header_value(h, "sec-fetch-site").is_none_or(|v| v == "same-origin")
+}
+
+fn local_test_instance(demo: bool, worker: bool, readonly: bool, port: u16, db: &str) -> bool {
+    demo && !worker
+        && !readonly
+        && port == 4174
+        && url::Url::parse(db).is_ok_and(|url| {
+            matches!(url.scheme(), "postgres" | "postgresql")
+                && url.host_str() == Some("127.0.0.1")
+                && url.port() == Some(55437)
+                && url.path() == "/symbia_local_dev"
+                && url.username() == "symbia_dev"
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
 }
 
 fn permit(site: &Site, request: &Request) -> Result<()> {
@@ -123,8 +164,12 @@ fn permit(site: &Site, request: &Request) -> Result<()> {
         "/oauth/register" => ("registration", 12),
         "/oauth/authorize" => ("authorize", 24),
         "/oauth/token" | "/oauth/revoke" => ("oauth", 60),
+        "/home/answer" | "/api/v1/ask" if write && site.local_search.is_some() => {
+            ("manual-inference", 10)
+        }
         _ if write && site.demo => ("writes", 500),
-        "/api/v1/ask" | "/api/v1/public-answers" if write => ("answers", 10),
+        "/api/v1/ask" | "/api/v1/public-answers" | "/home/answer" if write => ("answers", 10),
+        "/home/composer" if write => ("autosave", 120),
         _ if write => ("writes", 30),
         _ => ("public", if site.demo { 1200 } else { 180 }),
     };
@@ -145,6 +190,8 @@ fn permit(site: &Site, request: &Request) -> Result<()> {
     check(entry.1 <= max, 429, "Too many requests")
 }
 async fn guard(State(site): State<Site>, request: Request, next: Next) -> Response {
+    let editor = request.uri().path() == "/editor/index.html";
+    let app = matches!(request.uri().path(), "/" | "/index.html");
     let mut res = match permit(&site, &request) {
         Ok(()) => next.run(request).await,
         Err(p) => p.into_response(),
@@ -154,7 +201,13 @@ async fn guard(State(site): State<Site>, request: Request, next: Next) -> Respon
     h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     h.entry(header::CACHE_CONTROL)
         .or_insert("no-store".parse().unwrap());
-    h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'".parse().unwrap());
+    // Only our own editor document may be framed by the same origin.
+    let ancestors = if editor { "'self'" } else { "'none'" };
+    let wasm = if app { " 'wasm-unsafe-eval'" } else { "" };
+    let policy = format!(
+        "default-src 'self'; script-src 'self'{wasm}; img-src 'self' blob: data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors {ancestors}; form-action 'self'"
+    );
+    h.insert(header::CONTENT_SECURITY_POLICY, policy.parse().unwrap());
     res
 }
 fn router(site: Site) -> Router {
@@ -162,6 +215,34 @@ fn router(site: Site) -> Router {
         .route("/api/v1/{*tail}", axum::routing::any(api::handle))
         .with_state(site.clone());
     let base = Router::new()
+        .route("/home/answer", axum::routing::post(home_answer::handle))
+        .route("/home/author", get(home_author::handle))
+        .route("/home/admin", get(home_admin::handle))
+        .route(
+            "/home/composer",
+            get(home_composer::handle).post(home_composer::handle),
+        )
+        .route(
+            "/home/inbox",
+            get(home_social::inbox).post(home_social::inbox),
+        )
+        .route("/home/people", get(home_social::people))
+        .route("/home/claims", get(home_claims::handle))
+        .route("/home/collection", get(home_collection::handle))
+        .route("/home/tasks", get(home_tasks::handle))
+        .route(
+            "/home/review-later",
+            axum::routing::post(home_composer::defer),
+        )
+        .route(
+            "/home/profile",
+            get(home_profile::handle).post(home_profile::handle),
+        )
+        .route("/home/avatar/{id}", get(home_profile::avatar))
+        .route(
+            "/home/knowledge-rule",
+            get(home_knowledge::rule).post(home_knowledge::rule),
+        )
         .route(
             "/healthz",
             get(|| async { Json(json!({"ok":true,"version":"0.1.0-alpha"})) }),
@@ -190,14 +271,7 @@ pub async fn start(worker: bool) -> anyhow::Result<()> {
     }
     let budget = symbia_inference::Budget::load(demo)?;
     let public = jobs::Mode::read("PUBLIC_WORKER", jobs::Mode::Wake)?;
-    let personal = jobs::Mode::read(
-        "PERSONAL_AUTOMATION",
-        if demo {
-            jobs::Mode::Wake
-        } else {
-            jobs::Mode::Off
-        },
-    )?;
+    let personal = jobs::Mode::read("PERSONAL_AUTOMATION", jobs::Mode::Wake)?;
     let port = env::var("PORT")
         .unwrap_or_else(|_| "3000".into())
         .parse::<u16>()?;
@@ -247,6 +321,26 @@ pub async fn start(worker: bool) -> anyhow::Result<()> {
     {
         bail!("Demo database must be local")
     }
+    let local_search = if enabled("SYMBIA_LOCAL_INFERENCE") {
+        if !local_test_instance(demo, worker, readonly, port, &db) {
+            bail!("Local inference requires the dedicated loopback development site and database")
+        }
+        let search = symbia_inference::Budget::load_local_search()?;
+        if !search.ready() {
+            bail!("Local inference requires a configured public model and a sufficient budget")
+        }
+        Some(search)
+    } else {
+        None
+    };
+    let local_analysis = if enabled("SYMBIA_LOCAL_POST_ANALYSIS") {
+        let search = local_search
+            .as_ref()
+            .context("Post analysis requires the local model gateway")?;
+        Some(search.local_post_analysis()?)
+    } else {
+        None
+    };
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .acquire_timeout(Duration::from_secs(15))
@@ -276,21 +370,18 @@ pub async fn start(worker: bool) -> anyhow::Result<()> {
         symbia_postgres::migrate(&pool).await?;
         symbia_postgres::seed(&pool, demo).await?;
     }
-    // Pick up a built client by default. Public HTML and the API also work
-    // from a standalone server binary without a web bundle.
-    let gpui = !worker && env::var("SYMBIA_GPUI").as_deref() != Ok("off");
-    let bundle = if gpui { assets::current().await } else { None };
     let site = Site {
         release,
         budget,
+        local_search,
+        local_analysis,
         wake: Default::default(),
         pool: pool.clone(),
         auth,
         origin,
         demo,
         readonly,
-        gpui,
-        bundle,
+        personal,
         rates: Default::default(),
         probes: Default::default(),
         trusted_proxy: !demo && !readonly && enabled("TRUST_PROXY"),
@@ -343,4 +434,51 @@ async fn shutdown() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod local_inference_tests {
+    use super::*;
+
+    #[test]
+    fn only_writable_loopback_test_site_can_enable_manual_inference() {
+        let db = "postgres://symbia_dev@127.0.0.1:55437/symbia_local_dev";
+        assert!(local_test_instance(true, false, false, 4174, db));
+        for (demo, worker, readonly, port) in [
+            (false, false, false, 4174),
+            (true, true, false, 4174),
+            (true, false, true, 4174),
+            (true, false, false, 4173),
+        ] {
+            assert!(!local_test_instance(demo, worker, readonly, port, db));
+        }
+        for other in [
+            db.replace("127.0.0.1", "example.org"),
+            db.replace("55437", "5432"),
+            db.replace("local_dev", "local_test"),
+            format!("{db}?host=example.org"),
+        ] {
+            assert!(!local_test_instance(true, false, false, 4174, &other));
+        }
+    }
+
+    #[test]
+    fn manual_requests_require_matching_local_origin_and_no_token() {
+        let mut h = HeaderMap::new();
+        h.insert("host", "127.0.0.1:4174".parse().unwrap());
+        assert!(!local_browser(&h));
+        h.insert("origin", "http://localhost:4174".parse().unwrap());
+        assert!(!local_browser(&h));
+        h.insert("origin", "http://127.0.0.1:4174".parse().unwrap());
+        assert!(local_browser(&h));
+        h.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(!local_browser(&h));
+        h.insert("sec-fetch-site", "same-origin".parse().unwrap());
+        assert!(local_browser(&h));
+        h.insert("authorization", "Bearer test".parse().unwrap());
+        assert!(!local_browser(&h));
+        h.remove("authorization");
+        h.append("origin", "http://127.0.0.1:4174".parse().unwrap());
+        assert!(!local_browser(&h));
+    }
 }

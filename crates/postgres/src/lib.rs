@@ -6,6 +6,6 @@ pub use migration::{migrate, verify};
 mod public;
 mod search;
 mod seed;
-pub use public::{image, items, query, state, tasks};
+pub use public::{image, items, query, query_with_analysis, state, tasks};
 pub use search::{expanded, search_practices, terms};
 pub use seed::seed;

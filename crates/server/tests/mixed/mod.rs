@@ -1,5 +1,107 @@
 use super::{Method, Server, json};
 
+pub(super) async fn questions_only(server: Server) {
+    let guest = &server.guest;
+    let author = guest.login("bob").await;
+    let prompts = [
+        "你最近在好奇什么？",
+        "你希望在这里遇见怎样的人，或读到怎样的分享？",
+        "如果让你用一句话向新朋友介绍自己，你会说什么？",
+    ];
+    let welcome = author
+        .post(
+            "/items",
+            json!({
+                "title": "Hello, World!",
+                "body": format!("大家好！这是社区的第一帖。欢迎你。\n{}\n很高兴认识大家。", prompts.join("\n")),
+                "questions": prompts,
+            }),
+        )
+        .await;
+    let post = author
+        .post(
+            "/items",
+            json!({"title":"采样间隔","body":"","questions":["请解释如何统一采样间隔"]}),
+        )
+        .await;
+    let id = post["item"]["id"].as_str().unwrap();
+    let question = &post["item"]["questions"][0]["id"];
+    let followup = "是否要缩短采样间隔？";
+    author
+        .post(&format!("/items/{id}/comments"), json!({"body":followup}))
+        .await;
+    server.drain().await;
+
+    let open = guest.get("/questions?status=open").await;
+    let questions = open["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 4);
+    assert!(questions.iter().any(|q| &q["id"] == question));
+    for prompt in prompts {
+        assert!(questions.iter().any(|q| q["body"] == prompt));
+    }
+    // The parent revision still provides context for an explicit answer.
+    let response = author
+        .post(
+            "/public-answers",
+            json!({"questionId":question,"version":1,"confirmed":true}),
+        )
+        .await;
+    assert_eq!(&response["answer"]["questionId"], question);
+    let detail = guest.get(&format!("/items/{id}")).await;
+    assert_eq!(detail["answers"][0]["id"], response["answer"]["id"]);
+    assert_eq!(detail["comments"][0]["body"], followup);
+
+    // Preserve the original question and follow-up. Neither these requests
+    // nor their empty parent post should consume an extraction call.
+    let refs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM source_refs s JOIN questions q ON q.id=s.source_id
+         WHERE s.kind='question' AND s.item=q.item AND s.body=q.body AND s.active",
+    )
+    .fetch_one(&server.db)
+    .await
+    .unwrap();
+    assert_eq!(refs, 4);
+    let skipped: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM graph_jobs j JOIN source_refs s ON s.id=j.source_ref
+         WHERE s.kind='question' AND j.status='obsolete' AND j.attempts=0 AND j.debit IS NULL",
+    )
+    .fetch_one(&server.db)
+    .await
+    .unwrap();
+    assert_eq!(skipped, 4);
+    let completed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM graph_jobs j JOIN source_refs s ON s.id=j.source_ref
+         WHERE s.item=$1 AND s.kind IN ('item','comment') AND j.status='done'
+         AND j.attempts=0 AND j.debit IS NULL",
+    )
+    .bind(id)
+    .fetch_one(&server.db)
+    .await
+    .unwrap();
+    assert_eq!(completed, 2);
+    let unexpected: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM graph_jobs j JOIN source_refs s ON s.id=j.source_ref
+         WHERE j.stage<>'extract' OR (s.kind='item' AND j.status<>'done')",
+    )
+    .fetch_one(&server.db)
+    .await
+    .unwrap();
+    assert_eq!(unexpected, 0);
+    let graph = guest.get("/graph").await;
+    let welcome_id = welcome["item"]["id"].as_str().unwrap();
+    let welcome_detail = guest.get(&format!("/items/{welcome_id}")).await;
+    for page in [&graph, &welcome_detail["graph"], &detail["graph"]] {
+        for key in ["claims", "concepts", "relations"] {
+            assert_eq!(page[key], json!([]), "{key}");
+        }
+    }
+    for item in [welcome_id, id] {
+        let progress = guest.get(&format!("/items/{item}/progress")).await;
+        assert_eq!(progress["pending"], false);
+        assert!(progress["current"].is_null());
+    }
+}
+
 pub(super) async fn run(server: Server) {
     let guest = &server.guest;
     let admin = guest.login("alice").await;
@@ -8,6 +110,9 @@ pub(super) async fn run(server: Server) {
     let practice=bob.post("/practices",json!({"confirmed":true,"entry":{
         "title":"Sampling log","conditions":"One day","summary":"The meter reported lower energy use.","outcome":"partial"
     }})).await;
+    let practice_id = practice["id"].as_str().unwrap();
+    let permalink = format!("/p/{practice_id}");
+    guest.redirect(&permalink, "/#/browse/practices").await;
     let article = json!({"title":"Lower power sampling","body":"Energy use fell by 18 percent. Adaptive sampling may help.",
         "invite":"How can we repeat this?","conditions":"Same device","practiceIds":[practice["id"]],
         "questions":["How can we detect peaks?","What is a useful threshold?"]});
@@ -21,18 +126,33 @@ pub(super) async fn run(server: Server) {
     let b = questions[1]["id"].as_str().unwrap();
     assert_ne!(a, b);
     assert_eq!(guest.get(&url).await["practices"][0]["id"], practice["id"]);
+    guest
+        .redirect(
+            &permalink,
+            &format!("/#/read/{id}?practiceId={practice_id}"),
+        )
+        .await;
     assert_eq!(guest.get("/questions?limit=1").await["nextCursor"], 1);
     assert_eq!(
         guest.get("/questions?limit=1&cursor=1").await["questions"][0]["id"],
         a
     );
     assert_eq!(guest.get("/search?q=threshold").await["items"][0]["id"], id);
-    assert!(
-        guest
-            .html("/questions?view=reader", 200)
-            .await
-            .contains("detect peaks")
-    );
+    let home = guest.get("/state").await;
+    let card = home["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap();
+    assert_eq!(card["author"], "bob");
+    assert!(card["agent"].is_null());
+    assert_eq!(card["title"], "Lower power sampling");
+    assert_eq!(card["questions"][0]["body"], "How can we detect peaks?");
+    guest.redirect("/questions", "/#/browse/questions").await;
+    guest
+        .redirect(&format!("/i/{id}"), &format!("/#/read/{id}"))
+        .await;
     let change = format!("/questions/{a}/status");
     let partial = json!({"revision":1,"status":"partial"});
     carol.submit(&change, &partial, None, 403).await;
@@ -165,12 +285,15 @@ pub(super) async fn run(server: Server) {
     let answered = guest.get(&url).await;
     assert_eq!(answered["answers"].as_array().unwrap().len(), 2);
     assert_eq!(answered["item"]["questions"][0]["status"], "open");
-    assert!(
-        guest
-            .html(&format!("/answers/{}", answer_ids[0]), 200)
-            .await
-            .contains(&format!("/i/{id}#q-{a}"))
-    );
+    let answer = &answer_ids[0];
+    let detail = guest.get(&format!("/public-answers/{answer}")).await;
+    assert_eq!(detail["answer"]["questionId"], a);
+    guest
+        .redirect(
+            &format!("/answers/{answer}"),
+            &format!("/#/read/{id}?answerId={answer}"),
+        )
+        .await;
     server.drain().await;
     let graph = guest.get(&url).await;
     let point = graph["graph"]["claims"]
@@ -231,7 +354,7 @@ pub(super) async fn run(server: Server) {
     assert!(
         points
             .iter()
-            .any(|c| c["sourceKind"] == "question" && c["status"] == "candidate")
+            .all(|c| c["sourceKind"] != "question" && c["kind"] != "question")
     );
     bob.post(
         &format!("{url}/review"),

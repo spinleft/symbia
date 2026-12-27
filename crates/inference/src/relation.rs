@@ -8,6 +8,7 @@ pub(super) fn payload(sources: &[V]) -> V {
             json!({
                 "index":i+1,"excerpt":v["excerpt"],"point":v["point"],"conditions":v["conditions"],
                 "authorCorrection":v["correction"],"version":v["version"],
+                "proposition":if s(v,"correction").is_empty() { &v["proposition"] } else { &v["point"] },
                 "pointKind":v["point_kind"],"status":v["point_status"]
             })
         })
@@ -19,7 +20,7 @@ pub(super) fn demo(input: &V) -> V {
     let right = s(&input["sources"][1], "excerpt");
     let chinese = zh(left);
     json!({"left":1,"right":2,"leftQuote":left,"rightQuote":right,"kind":"related",
-        "leftLabel":"","rightLabel":"",
+        "leftLabel":"","rightLabel":"","sameProposition":false,
         "reason":if chinese{"两条记录有共同检索线索，可能值得对照。"}else{"A shared search feature suggests a possible comparison."},
         "conditions":if chinese{"需要对照两组记录的条件。"}else{"Compare the conditions in both sources."},
         "uncertainty":if chinese{"尚无独立验证。"}else{"No independent verification."}})
@@ -125,36 +126,48 @@ pub(super) async fn publish(
     )?;
     let left = s(&sources[0], "claim");
     let right = s(&sources[1], "claim");
-    if matches!(kind, "supports" | "conflicts" | "transfer")
-        && sources
-            .iter()
-            .any(|x| x["point_kind"] == "question" || x["kind"] == "question")
+    if sources
+        .iter()
+        .any(|x| x["kind"] == "question" || matches!(s(x, "point_kind"), "question" | "plan"))
     {
-        // Questions are useful retrieval anchors, never trial outcomes.
+        // A legacy request must not even produce a related edge or merge.
         kind = "none";
     }
     if kind != "none" {
-        check(
-            exact(s(output, "leftQuote"), s(&sources[0], "excerpt"))
-                && exact(s(output, "rightQuote"), s(&sources[1], "excerpt"))
-                && valid(s(output, "reason"), 800)
-                && valid(s(output, "uncertainty"), 500)
-                && valid(s(output, "conditions"), 500),
-            502,
-            "Relationship lacks valid evidence",
-        )?;
+        let grounded = exact(s(output, "leftQuote"), s(&sources[0], "excerpt"))
+            && exact(s(output, "rightQuote"), s(&sources[1], "excerpt"))
+            && valid(s(output, "reason"), 800)
+            && valid(s(output, "uncertainty"), 500)
+            && valid(s(output, "conditions"), 500);
+        // Decline unsupported suggestions. Repeatedly asking the same model
+        // until it supplies a positive connection biases the reading guide.
+        if sources[0]["strategy"] == 2 && !grounded {
+            kind = "none";
+        } else {
+            check(grounded, 502, "Relationship lacks valid evidence")?;
+        }
+    }
+    if kind != "none" {
         if kind == "equivalent" && !merge(db, left, right, output).await? {
             kind = "related";
         }
         let items: Vec<_> = sources.iter().filter_map(|x| x["item"].as_str()).collect();
-        run!(db,"INSERT INTO relations(left_claim,right_claim,kind,reason,conditions,uncertainty,disputed)
-           VALUES($1,$2,$3,$4,$5,$6,$3='conflicts' OR EXISTS(
+        // Concept aliases do not imply that two assertions have the same truth conditions.
+        let same = kind == "supports"
+            && output["sameProposition"] == true
+            && sources.iter().all(|v| {
+                s(v, "correction").is_empty()
+                    && valid(s(v, "proposition"), 240)
+                    && matches!(s(v, "point_kind"), "method" | "report" | "observation")
+            });
+        run!(db,"INSERT INTO relations(left_claim,right_claim,kind,reason,conditions,uncertainty,same_proposition,disputed)
+           VALUES($1,$2,$3,$4,$5,$6,$8,$3='conflicts' OR EXISTS(
                SELECT 1 FROM evidence WHERE item=ANY($7::text[]) AND outcome IN ('failure','challenge')
                   AND (claim_id IS NULL OR claim_id IN ($1,$2))) OR EXISTS(
                SELECT 1 FROM practice_links p JOIN practices pr ON pr.id=p.practice
                WHERE p.item=ANY($7::text[]) AND NOT pr.withdrawn AND pr.entry->>'outcome'='failure'
                   AND (p.claim_id IS NULL OR p.claim_id IN ($1,$2))))
-           ON CONFLICT DO NOTHING",left,right,kind,s(output,"reason"),s(output,"conditions"),s(output,"uncertainty"),items);
+           ON CONFLICT DO NOTHING",left,right,kind,s(output,"reason"),s(output,"conditions"),s(output,"uncertainty"),items,same);
     }
     run!(db,"INSERT INTO evaluation_cache(fingerprint,left_claim,right_claim,outcome,expires_at,debit)
         VALUES($1,$2,$3,$4,now()+CASE WHEN $4='none' THEN interval '7 days' ELSE interval '90 days' END,$5)

@@ -1,0 +1,77 @@
+.writer-box {
+  min-width: 0; padding: 21px 20px 18px; background: var(--card); border-radius: 24px;
+  box-shadow: 0 1px 4px #261a5310, 0 0 0 1px #21143809;
+}
+.writer-box > h2, .box-scopes, .box-search, .box-results-head, .box-result, .box-row {
+  display: flex; align-items: center;
+}
+.writer-box > h2 { font-size: 17px; font-weight: 630; margin-bottom: 16px; gap: 9px }
+.writer-box > h2 svg { width: 21px; height: 21px; color: var(--primary) }
+.writer-box small { font-weight: 400; font-size: 13px; color: var(--dim) }
+.writer-box > h2 small { margin-left: auto }
+.box-scopes { padding: 3px; border-radius: 22px; background: var(--surface) }
+.box-scopes button {
+  flex: 1; font-weight: 540; font-size: 14px; color: var(--dim); padding: 6px;
+  border-radius: 20px;
+}
+.box-scopes button[aria-pressed=true] { color: var(--on-lavender); background: var(--lavender) }
+.box-scopes button:hover { color: var(--primary) }
+.box-search {
+  min-width: 0; margin-top: 12px; border: 1px solid var(--outline); border-radius: 22px;
+  height: 42px; gap: 8px; padding-inline: 13px 5px; color: var(--dim);
+}
+.box-search:focus-within { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); color: var(--primary) }
+.box-search input { color: var(--ink); font-size: 14px; min-width: 0; flex: 1; outline: none }
+.box-search input::placeholder { color: #777488 }
+.box-search :is(input[type=search])::-webkit-search-cancel-button { cursor: pointer }
+.box-search svg, .box-pick svg, .box-remove svg { width: 18px; height: 18px }
+.box-search button, .box-pick > span:last-child, .box-remove {
+  display: grid; place-items: center; flex: none; width: 31px; height: 31px;
+  border-radius: 50%; color: var(--primary);
+}
+.box-search button { background: var(--primary); color: white }
+.box-search button:hover { background: var(--on-lavender) }
+.box-results-head { justify-content: space-between; gap: 5px; margin-top: 12px }
+.box-results-head button { padding: 5px; font-size: 13px; color: var(--primary); flex: none; border-radius: 8px }
+.box-results-head button:hover, .box-insert:hover { background: var(--lavender) }
+.box-more { width: 100%; padding: 8px; font-size: 13px; color: var(--primary); border-radius: 10px }
+.box-more:hover { background: var(--surface) }
+.box-limit { margin: 10px 3px 0; font-size: 13px; color: var(--dim); line-height: 1.5 }
+.box-list {
+  max-height: min(260px,32dvh); overflow: auto; scrollbar-width: thin;
+  scrollbar-color: #d7d5e4 transparent; overscroll-behavior: contain;
+}
+.box-result, .box-row { text-align: left; width: 100%; gap: 8px; padding-block: 10px; min-height: 60px }
+.box-result { position: relative; border-radius: 12px; padding-inline: 6px }
+.box-result:has(.box-pick:hover:not(:disabled)) { background: var(--surface) }
+.box-pick::after { content: ''; position: absolute; inset: 0; border-radius: 12px }
+.box-pick { border-radius: 50% }
+.box-text a { position: relative; z-index: 1 }
+.box-text a:hover { color: var(--primary) }
+.box-pick > span:last-child { background: #f1eeff; font-size: 12px }
+.box-pick:disabled { opacity: 1 }
+.box-pick:disabled > span:last-child { color: var(--dim); background: var(--surface) }
+.box-pick[data-added=true] > span:last-child { color: #14735b; background: #e8f6f0 }
+.box-collected:not(:empty) { margin-top: 10px }
+.box-results:not([hidden]) + .box-collected:not(:empty) { border-top: 1px solid var(--well); padding-top: 6px }
+.box-results:not([hidden]) + .box-collected { max-height: min(170px,22dvh) }
+.box-row + .box-row { border-top: 1px solid var(--well) }
+.box-row img { flex: none; width: 42px; height: 42px; object-fit: cover; border-radius: 9px }
+.box-text { flex: 1; min-width: 0 }
+.box-text strong {
+  font-size: 14px; font-weight: 570; line-height: 1.5; display: -webkit-box;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+}
+.box-text small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 3px }
+.box-insert {
+  padding: 7px 9px; background: #f1eeff; color: var(--primary); flex: none;
+  border-radius: 18px; font-size: 13px; font-weight: 560;
+}
+.box-remove { color: var(--dim); margin-left: -5px }
+.box-remove:hover { background: var(--hover); color: var(--ink) }
+.box-empty { color: var(--dim); text-align: center; font-size: 13px; margin: 18px 0 3px }
+@media (max-width: 700px) {
+  .writer-box { border-radius: 20px; padding: 17px }
+  .box-search input { font-size: 16px }
+  .box-search input::placeholder { font-size: 14px }
+}

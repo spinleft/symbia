@@ -21,13 +21,15 @@ anyhow.workspace = true
 url.workspace = true
 chrono.workspace = true
 symbia-contracts = {workspace=true,features=["axum","sqlx"]}
-pulldown-cmark = {version="0.13",default-features=false,features=["html"]}
+pulldown-cmark = { version = "0.13", default-features = false }
 percent-encoding="2"
 symbia-personal.workspace = true
 symbia-inference.workspace = true
 symbia-images.workspace = true
+uuid.workspace = true
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [dev-dependencies]
 zip = {version="4",default-features=false}
-uuid.workspace = true
 reqwest.workspace = true

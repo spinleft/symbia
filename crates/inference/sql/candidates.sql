@@ -7,7 +7,7 @@ WITH seed AS MATERIALIZED (
         INNER JOIN fragment_features f ON f.claim=c.id
         WHERE c.source_ref=$1 AND ($2='' OR c.id=$2)
         UNION ALL SELECT 'word',unnest($3::text[])
-    ) k ORDER BY channel,feature LIMIT 64
+    ) k ORDER BY channel,feature LIMIT 76
 ), postings AS MATERIALIZED (
     SELECT k.channel,k.feature,x.claim FROM keys k
     CROSS JOIN LATERAL (
@@ -36,7 +36,7 @@ WITH seed AS MATERIALIZED (
     SELECT 'direct',x.id,1 FROM direct d
     CROSS JOIN LATERAL (
         SELECT c.id FROM live_claims c WHERE c.source_ref=d.id
-           AND c.status<>'superseded' AND ($2<>'' OR c.kind<>'question')
+           AND c.status<>'superseded' AND c.kind NOT IN ('question','plan')
            ORDER BY (c.status='reviewed') DESC,c.id LIMIT 3
     ) x
     UNION ALL
@@ -61,17 +61,27 @@ WITH seed AS MATERIALIZED (
           AND m.question_id IS NOT NULL AND m.question_id<>$4
     )
 ), ranked AS (
-    SELECT channel,claim,
+    SELECT channel,claim,count(*) AS hits,
        rank() OVER (PARTITION BY channel ORDER BY sum(weight) DESC) AS n,
        row_number() OVER (PARTITION BY channel ORDER BY sum(weight) DESC,claim) AS slot
     FROM eligible GROUP BY channel,claim
+    -- One shared character pair alone is too weak to earn a ranking slot.
+    HAVING channel NOT IN ('zh_pair','semantic') OR count(*)>=2
 ), fused AS (
-    SELECT claim,sum(1.0/(60+n)) AS score FROM ranked WHERE slot<=50 GROUP BY claim
+    -- Score binary semantic facets by cosine similarity. Probe only the 50
+    -- highest-ranked matches, never a cross product of the corpus.
+    SELECT k.claim,sum(CASE WHEN channel='semantic' THEN
+          0.12 * hits / sqrt(greatest(1,
+            (SELECT count(*) FROM keys WHERE channel='semantic')
+            * (SELECT count(*) FROM fragment_features f WHERE f.claim=k.claim AND f.channel='semantic'))::numeric)
+        ELSE (CASE WHEN channel='zh_pair' THEN 2.0 ELSE 1.0 END)/(60+n) END) AS score
+    FROM ranked k WHERE slot<=50 GROUP BY k.claim
 ), dedup AS (
     SELECT c.id claim,c.version AS claim_version,c.body AS point,c.kind point_kind,
         c.status point_status,c.excerpt,c.conditions,
         r.id,r.kind,r.source_id,r.item,r.author,r.version,r.generation,
         coalesce((SELECT features->>'correction' FROM search_fragments WHERE claim=c.id),'') AS correction,
+        (SELECT features->>'proposition' FROM search_fragments WHERE claim=c.id AND generation=c.generation) proposition,
         COALESCE(l.practice,r.practice_id,r.id) AS trial,f.score,
         first_value(r.id) OVER (PARTITION BY COALESCE(l.practice,r.practice_id,r.id)
             ORDER BY f.score DESC,c.id) AS representative,
@@ -84,9 +94,10 @@ WITH seed AS MATERIALIZED (
     -- The parent text is context. Its individual non-question points can
     -- supply precise evidence. Explicit questions never support an answer.
     WHERE ($2='' OR r.id<>$1)
-      AND ($2<>'' OR (r.kind<>'question' AND c.kind<>'question' AND NOT EXISTS (
+      AND r.kind<>'question' AND c.kind NOT IN ('question','plan')
+      AND ($2<>'' OR NOT EXISTS (
           SELECT 1 FROM evidence e WHERE e.id=r.evidence_id AND e.outcome IN ('failure','challenge')
-      )))
+      ))
       AND NOT EXISTS(
         SELECT FROM seed s JOIN practice_links p ON
             (p.practice=s.practice_id AND p.evidence_id=r.evidence_id)

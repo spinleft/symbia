@@ -28,6 +28,12 @@ pub(super) async fn run(server: Server) {
     agent.submit("/proposals", &invalid, None, 422).await;
     invalid["publicPayload"] = json!({"title":"Measurement","body":"A result","outcome":"failure"});
     agent.submit("/proposals", &invalid, None, 400).await;
+    let mut with_image = post.clone();
+    with_image["images"] = json!([{"data":"not-a-photo"}]);
+    agent.submit("/proposals", &with_image, None, 400).await;
+    with_image = post.clone();
+    with_image["publicPayload"]["images"] = json!([{"data":"not-a-photo"}]);
+    agent.submit("/proposals", &with_image, None, 400).await;
     let draft = agent.post("/proposals", post.clone()).await;
     let review = review_path(&draft);
     assert_eq!(draft["status"], "pending");
@@ -47,6 +53,27 @@ pub(super) async fn run(server: Server) {
     assert_eq!(preview["reason"], post["reason"]);
     assert_eq!(preview["publicPayload"], post["publicPayload"]);
     assert_eq!(preview["space"], "personal");
+    let slot = format!("proposal/{}/1", draft["id"].as_str().unwrap());
+    let postpone = |api: &super::support::Api, owner: &str| {
+        api.site_request(Method::POST, "/home/review-later")
+            .header("x-symbia-account", owner)
+            .json(&json!({"slot":slot}))
+    };
+    assert_eq!(
+        postpone(&alice, "alice").send().await.unwrap().status(),
+        409
+    );
+    assert_eq!(postpone(&bob, "bob").send().await.unwrap().status(), 200);
+    let badges = || async {
+        bob.site_request(Method::GET, "/home/inbox")
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(badges().await["later"], json!([slot]));
     assert_eq!(guest.get("/items").await["items"], json!([]));
     assert_eq!(guest.get("/search?q=Discarded").await["items"], json!([]));
     let sources: i64 = sqlx::query_scalar("SELECT count(*) FROM source_refs")
@@ -54,6 +81,66 @@ pub(super) async fn run(server: Server) {
         .await
         .unwrap();
     assert_eq!(sources, 0);
+
+    // The HTTP test process has no native codec. Reject a malformed upload,
+    // then provide already-processed bytes as in an earlier owner edit.
+    bob.submit(
+        &review,
+        &json!({"action":"edit","revision":1,"publicPayload":post["publicPayload"],
+        "images":[{"data":"not-a-photo"}]}),
+        None,
+        422,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO pending_images(id,proposal_id,position,caption,data)
+         VALUES ('private-cover',$1,0,'Cover','webp'),('unused-photo',$1,1,'Second','bytes')",
+    )
+    .bind(draft["id"].as_str().unwrap())
+    .execute(&server.db)
+    .await
+    .unwrap();
+    let photo = "/draft-images/private-cover";
+    guest.check(Method::GET, photo, &[401], false).await;
+    agent.check(Method::GET, photo, &[403], false).await;
+    alice.check(Method::GET, photo, &[404], false).await;
+    guest
+        .check(Method::GET, "/images/private-cover", &[404], false)
+        .await;
+    let response = bob
+        .site_request(Method::GET, &format!("/api/v1{photo}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "image/webp");
+    assert_eq!(
+        response.headers()["cross-origin-resource-policy"],
+        "same-origin"
+    );
+    assert!(
+        response.headers()["cache-control"]
+            .to_str()
+            .unwrap()
+            .contains("no-store")
+    );
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"webp");
+    bob.submit(&review, &approve, None, 400).await;
+    bob.submit(
+        &review,
+        &json!({"action":"edit","revision":1,"publicPayload":post["publicPayload"]}),
+        None,
+        400,
+    )
+    .await;
+    bob.submit(
+        &review,
+        &json!({"action":"edit","revision":1,"publicPayload":post["publicPayload"],
+        "images":[{"id":"not-attached"}]}),
+        None,
+        409,
+    )
+    .await;
 
     // A browser must change the text in an edit, then approve the resulting
     // revision. Retrying the agent operation cannot replace the owner's edits.
@@ -68,13 +155,23 @@ pub(super) async fn run(server: Server) {
         )
         .await;
     }
+    let images = json!([{"id":"private-cover","caption":"User-selected cover"}]);
     let edited = bob
         .post(
             &review,
-            json!({"action":"edit","revision":1,"publicPayload":revised}),
+            json!({"action":"edit","revision":1,"publicPayload":revised,"images":images}),
         )
         .await;
     assert_eq!(edited["revision"], 2);
+    assert_eq!(edited["images"], images);
+    assert!(badges().await["later"].is_null());
+    assert_eq!(postpone(&bob, "bob").send().await.unwrap().status(), 409);
+    assert_eq!(
+        bob.get("/proposals").await["proposals"][0]["images"],
+        images
+    );
+    bob.check(Method::GET, "/draft-images/unused-photo", &[404], false)
+        .await;
     assert_eq!(
         agent.post("/proposals", post.clone()).await["id"],
         draft["id"]
@@ -84,7 +181,15 @@ pub(super) async fn run(server: Server) {
         revised
     );
     bob.submit(&review, &approve, None, 409).await;
-    let publish = json!({"action":"approve","revision":2});
+    let publish = json!({"action":"approve","revision":2,"confirmImages":true});
+    bob.submit(
+        &review,
+        &json!({"action":"approve","revision":2,"confirmImages":true,
+        "images":[]}),
+        None,
+        400,
+    )
+    .await;
     let (first, second) = tokio::join!(
         bob.post(&review, publish.clone()),
         bob.post(&review, publish.clone())
@@ -104,6 +209,18 @@ pub(super) async fn run(server: Server) {
     let article = guest.get(&url).await;
     assert_eq!(article["item"]["body"], revised["body"]);
     assert_eq!(article["item"]["author"], "bob");
+    let cover = &article["item"]["images"][0];
+    assert_eq!(cover["caption"], images[0]["caption"]);
+    assert_ne!(cover["id"], images[0]["id"]);
+    guest
+        .check(
+            Method::GET,
+            &format!("/images/{}", cover["id"].as_str().unwrap()),
+            &[200],
+            false,
+        )
+        .await;
+    bob.check(Method::GET, photo, &[404], false).await;
     assert!(!article.to_string().contains("Internal check"));
     assert!(!article.to_string().contains("Discarded preliminary"));
     let question = &article["item"]["questions"][1]["id"];
@@ -114,6 +231,14 @@ pub(super) async fn run(server: Server) {
     wrong["target"]["questionId"] = json!("another-question");
     agent.submit("/proposals", &wrong, None, 409).await;
     let response = agent.post("/proposals", answer.clone()).await;
+    bob.submit(
+        &review_path(&response),
+        &json!({"action":"edit","revision":1,"images":[],
+        "publicPayload":answer["publicPayload"]}),
+        None,
+        400,
+    )
+    .await;
     let reply = bob.post(&review_path(&response), approve.clone()).await;
     let detail = guest.get(&url).await;
     assert_eq!(&detail["comments"][0]["questionId"], question);
@@ -209,6 +334,14 @@ pub(super) async fn run(server: Server) {
     let mut late = post.clone();
     late["eventId"] = json!("event-expiring");
     let expiring = agent.post("/proposals", late.clone()).await;
+    sqlx::query(
+        "INSERT INTO pending_images(id,proposal_id,position,caption,data)
+         VALUES('expiring-photo',$1,0,'Caption','bytes')",
+    )
+    .bind(expiring["id"].as_str().unwrap())
+    .execute(&server.db)
+    .await
+    .unwrap();
     sqlx::query("UPDATE agent_proposals SET expires_at=now() - interval '1 minute' WHERE id=$1")
         .bind(expiring["id"].as_str().unwrap())
         .execute(&server.db)
@@ -216,7 +349,16 @@ pub(super) async fn run(server: Server) {
         .unwrap();
     bob.submit(&review_path(&expiring), &approve, None, 410)
         .await;
+    bob.check(Method::GET, "/draft-images/expiring-photo", &[404], false)
+        .await;
     assert_eq!(bob.get("/proposals").await["proposals"], json!([]));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pending_images")
+            .fetch_one(&server.db)
+            .await
+            .unwrap(),
+        0
+    );
     assert_eq!(agent.post("/proposals", late).await["status"], "expired");
     let remaining: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM agent_proposals

@@ -2,9 +2,7 @@
 resolver = "3"
 members = [
     "crates/app",
-    "crates/client",
     "crates/contracts",
-    "crates/desktop",
     "crates/domain",
     "crates/identity",
     "crates/images",
@@ -13,12 +11,9 @@ members = [
     "crates/personal",
     "crates/postgres",
     "crates/server",
-    "crates/ui",
-    "crates/web",
     "crates/worker",
     "crates/xtask",
 ]
-default-members = ["crates/server", "crates/worker", "crates/mcp", "crates/domain", "crates/app", "crates/postgres", "crates/inference", "crates/contracts", "crates/identity", "crates/personal", "crates/images", "crates/client", "crates/xtask"]
 
 [workspace.package]
 edition = "2024"
@@ -33,8 +28,6 @@ symbia-identity = { path = "crates/identity" }
 symbia-inference = { path = "crates/inference" }
 symbia-app = { path = "crates/app" }
 symbia-personal = { path = "crates/personal" }
-symbia-client = { path = "crates/client" }
-symbia-ui = { path = "crates/ui" }
 symbia-images = { path = "crates/images" }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio","tls-rustls","postgres","chrono","json","uuid","rust_decimal"] }
 serde = { version = "1", features = ["derive"] }

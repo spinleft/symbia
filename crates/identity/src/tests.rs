@@ -480,10 +480,97 @@ async fn pending(a: &Auth, h: &HeaderMap) -> Result<String> {
     Ok(claim)
 }
 
+async fn exercise_custom_connection(
+    app: &Router,
+    auth: &Auth,
+    cookie: &str,
+    other: &str,
+) -> TestResult {
+    let path = "/api/v1/connections";
+    let input = json!({
+        "provider":"custom","name":"Independent model","key":"fixture-api-key",
+        "endpoint":"https://models.example.org/tenant/v1/chat/completions",
+        "model":"sample/model","maxCost":0.05,"monthlyLimit":1
+    });
+    assert_eq!(call(app, path, "", "", input.clone()).await.status, 403);
+    for (field, bad) in [
+        ("provider", json!("openrouter")),
+        ("model", json!(" ")),
+        ("key", json!("contains spaces")),
+        ("endpoint", json!("http://models.example.org/")),
+        ("endpoint", json!("https://127.0.0.1/")),
+        ("maxCost", json!(2)),
+        ("maxCost", Value::Null),
+    ] {
+        let mut invalid = input.clone();
+        invalid[field] = bad;
+        let res = call(app, path, cookie, "", invalid).await;
+        assert_eq!(res.status, 400);
+        assert!(!res.body.to_string().contains("fixture-api-key"));
+    }
+    let out = call(app, path, cookie, "", input.clone()).await;
+    assert_eq!(out.status, 200);
+    let id = out.body["id"].as_str().unwrap();
+    assert_eq!(out.body, json!({"id":id}));
+    let listed = auth.connections("gh-123").await?;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["provider"], "custom");
+    assert_eq!(listed[0]["host"], "models.example.org");
+    assert_eq!(listed[0]["reservation"], 0.05);
+    assert_eq!(listed[0]["models"], json!(["sample/model"]));
+    assert!(!listed.to_string().contains("fixture-api-key"));
+    assert!(!listed.to_string().contains("/tenant/"));
+    let mut db = auth.pool.acquire().await?;
+    let loaded = auth.load(&mut db, "gh-123", id, true).await?.unwrap();
+    assert!(loaded.provider.is_custom());
+    assert_eq!(loaded.provider.endpoint, input["endpoint"]);
+    assert_eq!(loaded.key.as_deref(), Some("fixture-api-key"));
+    assert!(!loaded.revision.contains("fixture-api-key"));
+    assert!(!loaded.revision.contains("models.example.org"));
+    assert!(auth.load(&mut db, "gh-124", id, false).await?.is_none());
+
+    // A subsequent lockdown also disables existing grants and background loads.
+    let mut restricted = Auth::new(auth.pool.clone(), "https://community.example", true)?;
+    Arc::get_mut(&mut restricted.config).unwrap().master = Some([1; 32]);
+    restricted.demo = false;
+    let locked = router(restricted.clone(), Router::new());
+    assert_eq!(call(&locked, path, cookie, "", input).await.status, 403);
+    assert!(
+        restricted
+            .load(&mut db, "gh-123", id, true)
+            .await?
+            .is_none()
+    );
+    assert_eq!(restricted.connections("gh-123").await?[0]["ready"], false);
+    drop(db);
+
+    sqlx::query(
+        "INSERT INTO knowledge_rules(owner,connection_id,model,grant_version,policy_revision)
+        SELECT id,$1,'sample/model','fixture',model_policy_revision FROM users WHERE id='gh-123'",
+    )
+    .bind(id)
+    .execute(&auth.pool)
+    .await?;
+    let has_rule = || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM knowledge_rules WHERE owner='gh-123')",
+        )
+        .fetch_one(&auth.pool)
+    };
+    let unlink = format!("{path}/{id}/disconnect");
+    assert_eq!(call(app, &unlink, other, "", json!({})).await.status, 404);
+    assert!(has_rule().await?);
+    assert_eq!(call(app, &unlink, cookie, "", json!({})).await.status, 200);
+    assert!(!has_rule().await?);
+    assert_eq!(auth.connections("gh-123").await?, json!([]));
+    Ok(())
+}
+
 async fn exercise_connection_revocation(pool: &PgPool) -> TestResult {
     // Use a generated session and fixture key, without reading any deployed configuration.
     let mut a = Auth::new(pool.clone(), "https://community.example", true)?;
     Arc::get_mut(&mut a.config).unwrap().master = Some([1; 32]);
+    Arc::get_mut(&mut a.config).unwrap().allow_custom = true;
     a.demo = false;
     sqlx::query("INSERT INTO users(id,name) VALUES('gh-123','Synthetic profile'),('gh-124','Other profile')")
         .execute(pool)
@@ -498,6 +585,7 @@ async fn exercise_connection_revocation(pool: &PgPool) -> TestResult {
     let first = fresh_browser(&a, "gh-123").await;
     let second = fresh_browser(&a, "gh-123").await;
     let other = fresh_browser(&a, "gh-124").await;
+    exercise_custom_connection(&app, &a, first[COOKIE].to_str()?, other[COOKIE].to_str()?).await?;
     let mut ambiguous = first.clone();
     ambiguous.append(COOKIE, second[COOKIE].clone());
     assert!(a.resolve(&ambiguous).await?.is_none());

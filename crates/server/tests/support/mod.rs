@@ -18,9 +18,13 @@ pub struct Server {
 }
 
 pub fn process(port: u16) -> Command {
+    // Run HTTP tests without installing a platform SDK or reading a developer's bundle.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_symbia-server"));
     cmd.kill_on_drop(true)
         .env_clear()
+        .env("SYMBIA_NSH_DIR", root.join("tests/fixtures/web"))
+        .env("SYMBIA_EDITOR_DIR", root.join("../../apps/symbia/editor"))
         .env("PORT", port.to_string())
         .env("PUBLIC_WORKER", "off")
         .env("PERSONAL_AUTOMATION", "off")
@@ -186,10 +190,14 @@ impl Api {
     }
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.site_request(method, &format!("/api/v1{path}"))
+            .header(header::CONTENT_TYPE, "application/json")
+    }
+
+    pub fn site_request(&self, method: Method, path: &str) -> RequestBuilder {
         let mut req = self
             .client
-            .request(method, format!("{}/api/v1{path}", self.origin))
-            .header(header::CONTENT_TYPE, "application/json");
+            .request(method, format!("{}{path}", self.origin));
         if let Some(cookie) = &self.cookie {
             req = req.header(header::COOKIE, cookie);
         }
@@ -255,13 +263,15 @@ impl Api {
     }
 
     pub async fn html(&self, path: &str, status: u16) -> String {
-        let response = self
-            .client
-            .get(format!("{}{path}", self.origin))
-            .send()
-            .await
-            .unwrap();
+        let response = self.site_request(Method::GET, path).send().await.unwrap();
         assert_eq!(response.status().as_u16(), status, "{path}");
         response.text().await.unwrap()
+    }
+
+    pub async fn redirect(&self, path: &str, destination: &str) {
+        let response = self
+            .send(self.site_request(Method::GET, path), &[303])
+            .await;
+        assert_eq!(response.headers()[header::LOCATION], destination, "{path}");
     }
 }

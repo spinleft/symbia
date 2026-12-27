@@ -46,6 +46,7 @@ struct Request {
     fingerprint: String,
     role: &'static str,
     debit: String,
+    reviewed: bool,
 }
 
 async fn claim(db: &mut Db, budget: &Budget, job: V) -> Result<Option<Request>> {
@@ -53,6 +54,17 @@ async fn claim(db: &mut Db, budget: &Budget, job: V) -> Result<Option<Request>> 
     let link = matches!(stage, "first" | "extra");
     let role = if link { "connector" } else { "curator" };
     let jid = s(&job, "id");
+    if job["kind"] == "question"
+        || matches!(s(&job["edit"], "kind"), "question" | "plan")
+        || matches!(s(&job, "point_kind"), "question" | "plan")
+    {
+        run!(
+            db,
+            "UPDATE graph_jobs SET status='obsolete' WHERE id=$1",
+            jid
+        );
+        return Ok(None);
+    }
     let mut left = job.clone();
     left["id"] = job["source_ref"].clone();
     let mut inputs = vec![left];
@@ -68,7 +80,14 @@ async fn claim(db: &mut Db, budget: &Budget, job: V) -> Result<Option<Request>> 
         }
         let candidates = candidates(db, s(&job, "source_ref"), s(&job, "claim"), &[], None).await?;
         let mut selected = None;
-        for candidate in candidates.into_iter().take(3) {
+        for candidate in candidates
+            .into_iter()
+            .filter(|c| !budget.local_posts() || (c["kind"] == "item" && c["item"] != job["item"]))
+            .take(3)
+        {
+            if budget.local_posts() && !published_post(db, &candidate, true).await? {
+                continue;
+            }
             let key = digest(&json!([
                 job["claim"],
                 job["claim_version"],
@@ -126,7 +145,21 @@ async fn claim(db: &mut Db, budget: &Budget, job: V) -> Result<Option<Request>> 
             }
         }
     };
-    if !fits(if link { "link" } else { "extract" }, &payload) {
+    // The offline provider can return its empty fixture without dispatch.
+    // All real text goes to the model, even when it resembles a question.
+    if stage == "extract"
+        && next.is_none()
+        && int(&job, "part") == 0
+        && budget.demo()
+        && !job["edit"].is_object()
+        && matches!(s(&job, "kind"), "item" | "comment")
+        && array(&extract::demo(&payload)["points"]).is_empty()
+    {
+        run!(db, "UPDATE graph_jobs SET status='done' WHERE id=$1", jid);
+        return Ok(None);
+    }
+    let kind = if link { "link" } else { "extract" };
+    if !fits(kind, &payload) || (budget.local_posts() && !meter::fits_post(kind, &payload)) {
         run!(
             db,
             "UPDATE graph_jobs SET status='failed',result='input_too_large' WHERE id=$1",
@@ -173,7 +206,75 @@ async fn claim(db: &mut Db, budget: &Budget, job: V) -> Result<Option<Request>> 
         fingerprint,
         role,
         debit,
+        reviewed: false,
     }))
+}
+
+// A draft is never itself a citation or published result. Keep the source
+// intact even for a long post where only a subset of the draft fits.
+fn review_input(payload: &V, draft: &V) -> V {
+    let mut data = payload.clone();
+    // Never promote a draft directly. Keep proposed statements paired
+    // with their proposed evidence so the reviewer can challenge scope.
+    let mut candidates = vec![];
+    for point in array(&draft["points"]).iter().take(4) {
+        candidates.push(json!({
+            "proposition":compact(s(point,"proposition"), 240),
+            "resultQuote":compact(s(point,"resultQuote"), 200)
+        }));
+    }
+    for term in array(&draft["terms"]).iter().take(4) {
+        let label = s(term, "label");
+        if valid(label, 48) && s(payload, "text").contains(label) {
+            candidates.push(json!({"term":label}));
+        }
+    }
+    loop {
+        data["candidates"] = json!(candidates);
+        if meter::fits_post("review", &data) {
+            return data;
+        }
+        if candidates.pop().is_none() {
+            return payload.clone();
+        }
+    }
+}
+
+// Recheck visibility and reserve the second call independently. The graph
+// job points to the final receipt. Both calls are billed to the same event.
+async fn review(
+    pool: &PgPool,
+    budget: &Budget,
+    req: &mut Request,
+    draft: &V,
+) -> Result<Completion> {
+    let input = review_input(&req.payload, draft);
+    let mut db = pool.begin().await?;
+    verify(&mut db, req.role, None, &req.inputs).await?;
+    let jid = s(&req.job, "id");
+    finish(&mut db, &req.debit, "succeeded", None).await?;
+    let debit = budget
+        .claim(&mut db, jid, s(&req.job, "stage"), s(&req.job, "author"))
+        .await?
+        .ok_or_else(|| Problem::new(429, "Review budget exhausted"))?;
+    check(
+        run!(
+            &mut *db,
+            "UPDATE graph_jobs SET debit=$3,lease_until=clock_timestamp()+interval '3 minutes'
+         WHERE id=$1 AND status='running' AND debit=$2 AND lease_until>clock_timestamp()",
+            jid,
+            &req.debit,
+            &debit
+        ) == 1,
+        409,
+        "Job superseded",
+    )?;
+    db.commit().await?;
+    req.debit = debit;
+    req.reviewed = true;
+    let checked = budget.call("review", &input, || V::Null).await;
+    settle(pool, &req.debit, &checked).await?;
+    Ok(checked)
 }
 
 async fn publish(pool: &PgPool, req: &Request, call: &Completion) -> Result<()> {
@@ -206,7 +307,11 @@ async fn publish(pool: &PgPool, req: &Request, call: &Completion) -> Result<()> 
         ("checked", Some(outcome))
     } else {
         extract::publish(&mut db, &req.job, &req.payload, output, req.next).await?;
-        ("done", None)
+        (
+            "done",
+            req.reviewed
+                .then(|| format!("reviewed_v{POST_REVIEW_VERSION}")),
+        )
     };
     run!(
         db,
@@ -221,6 +326,43 @@ async fn publish(pool: &PgPool, req: &Request, call: &Completion) -> Result<()> 
 }
 
 pub async fn step(pool: &PgPool, budget: &Budget) -> Result<bool> {
+    step_with_posts(pool, budget, None).await
+}
+
+// Do not put private notes, comments, or demo claim text in a live prompt.
+// Source generation and visibility are checked again before publishing.
+async fn published_post(db: &mut Db, row: &V, require_point: bool) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(
+        SELECT FROM items i JOIN source_refs r ON r.item=i.id AND r.version=i.version
+         WHERE i.status='published' AND r.kind='item' AND r.active AND r.id=$1
+         AND r.generation=$2 AND ($3::text IS NULL OR EXISTS(
+            SELECT FROM search_fragments f WHERE f.claim=$3 AND f.source_ref=r.id
+            AND f.generation=r.generation AND f.strategy=2)))",
+    )
+    .bind(if row["source_ref"].is_string() {
+        s(row, "source_ref")
+    } else {
+        s(row, "id")
+    })
+    .bind(int(row, "generation"))
+    .bind(require_point.then(|| s(row, "claim")))
+    .fetch_one(db)
+    .await?)
+}
+
+pub async fn step_with_posts(
+    pool: &PgPool,
+    budget: &Budget,
+    posts: Option<&Budget>,
+) -> Result<bool> {
+    if let Some(model) = posts {
+        check(
+            budget.demo() && model.local_posts(),
+            500,
+            "Invalid local post gateway",
+        )?;
+    }
     if !budget.ready() {
         return Ok(false);
     }
@@ -233,9 +375,15 @@ pub async fn step(pool: &PgPool, budget: &Budget) -> Result<bool> {
         LEFT JOIN graph_turns t ON t.target=v.stage AND t.scope='stage'
         WHERE EXISTS (SELECT 1 FROM graph_jobs j WHERE j.status='pending' AND j.stage=v.stage AND j.run_at<=now())
         AND NOT EXISTS (SELECT 1 FROM graph_turns p WHERE p.scope='blocked-stage' AND p.target=v.stage AND p.served>now())
-        ORDER BY priority,t.served NULLS FIRST,v.stage").fetch_all(&mut *db).await?;
+        ORDER BY CASE WHEN $1 AND v.stage='extract' THEN -1 ELSE priority END,t.served NULLS FIRST,v.stage")
+        .bind(posts.is_some()).fetch_all(&mut *db).await?;
     for stage in stages {
-        job = one!(db, include_str!("../sql/claim.sql"), stage);
+        job = one!(
+            db,
+            include_str!("../sql/claim.sql"),
+            stage,
+            posts.is_some() || !budget.demo()
+        );
         if !job.is_null() {
             break;
         }
@@ -243,12 +391,34 @@ pub async fn step(pool: &PgPool, budget: &Budget) -> Result<bool> {
     if job.is_null() {
         return Ok(false);
     }
+    let budget = if let Some(model) = posts.filter(|_| job["kind"] == "item") {
+        if !published_post(&mut db, &job, job["claim"].is_string()).await? {
+            run!(
+                db,
+                "UPDATE graph_jobs SET status='obsolete' WHERE id=$1",
+                s(&job, "id")
+            );
+            db.commit().await?;
+            return Ok(true);
+        }
+        if job["strategy"] != 2 {
+            run!(
+                db,
+                "UPDATE graph_jobs SET strategy=2 WHERE id=$1",
+                s(&job, "id")
+            );
+            job["strategy"] = json!(2);
+        }
+        model
+    } else {
+        budget
+    };
     let request = claim(&mut db, budget, job).await?;
     db.commit().await?;
-    let Some(req) = request else {
+    let Some(mut req) = request else {
         return Ok(true);
     };
-    let call = budget
+    let mut call = budget
         .call(s(&req.job, "stage"), &req.payload, || {
             if req.inputs.len() == 2 {
                 relation::demo(&req.payload)
@@ -258,7 +428,19 @@ pub async fn step(pool: &PgPool, budget: &Budget) -> Result<bool> {
         })
         .await;
     settle(pool, &req.debit, &call).await?;
-    if let Err(e) = publish(pool, &req, &call).await {
+    let result = async {
+        if budget.local_posts()
+            && req.inputs.len() == 1
+            && !req.job["edit"].is_object()
+            && let Some(draft) = &call.result
+        {
+            check(!budget.unknown(&call), 502, "Missing draft usage")?;
+            call = review(pool, budget, &mut req, draft).await?;
+        }
+        publish(pool, &req, &call).await
+    }
+    .await;
+    if let Err(e) = result {
         let mut db = pool.begin().await?;
         let discarded = matches!(e.status, 403 | 409);
         run!(db,"UPDATE graph_jobs SET status=CASE WHEN $3 THEN 'uncertain'
@@ -268,7 +450,11 @@ pub async fn step(pool: &PgPool, budget: &Budget) -> Result<bool> {
             &mut db,
             &req.debit,
             if discarded { "discarded" } else { "failed" },
-            call.failure.or(Some("output_rejected")),
+            call.failure.or(Some(if e.status == 429 {
+                "review_budget"
+            } else {
+                "output_rejected"
+            })),
         )
         .await;
         db.commit().await?;

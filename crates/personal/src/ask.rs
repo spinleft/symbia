@@ -280,8 +280,29 @@ fn review(d: &V, reply: &V) -> bool {
             .any(|h| sensitive(s(h, "content")))
 }
 
+fn check_interactive_context(d: &V, owner: &str) -> Result<()> {
+    check(
+        owner == "alice"
+            && d["temporary"] == true
+            && d["useExperiences"] != true
+            && d.get("history")
+                .is_none_or(|h| h.as_array().is_some_and(Vec::is_empty))
+            && ["taskId", "itemId", "answerId"]
+                .iter()
+                .all(|k| d.get(*k).is_none())
+            && d["settingsVersion"].is_string()
+            && d["model"].is_string(),
+        403,
+        "Local inference accepts only temporary manual requests",
+    )
+}
+
 pub(super) async fn ask(pool: &PgPool, auth: &Auth, u: &str, request: &Action<'_>) -> Result<V> {
     let d = request.data;
+    if auth.is_demo() && d["connectionId"] == symbia_identity::LOCAL_INTERACTIVE {
+        // Check before collecting any context, including private experiences.
+        check_interactive_context(d, u)?;
+    }
     check(
         request.key.is_none_or(|s| (1..=180).contains(&len(s))),
         400,
@@ -295,7 +316,7 @@ pub(super) async fn ask(pool: &PgPool, auth: &Auth, u: &str, request: &Action<'_
             .as_str()
             .unwrap_or(if request.demo { "demo" } else { "openrouter" });
     let grant = auth
-        .load(&mut tx, u, connection, true)
+        .load_interactive(&mut tx, u, connection, true)
         .await?
         .ok_or_else(|| {
             Problem::new(
@@ -343,7 +364,9 @@ pub(super) async fn ask(pool: &PgPool, auth: &Auth, u: &str, request: &Action<'_
         && !list(&context.input["history"])
             .iter()
             .any(|m| sensitive(&s(m, "content").replace(['\n', '\r', '\t'], " ")));
-    let mut reply = run.invoke(pool, &context.input, None, summarize).await?;
+    let mut reply = run
+        .invoke(pool, &context.input, model::Task::Ask { summarize })
+        .await?;
     let result: Result<()> = async {
         let mut tx = pool.begin().await?;
         let active = context.verify(&mut tx, u).await?;
@@ -352,7 +375,7 @@ pub(super) async fn ask(pool: &PgPool, auth: &Auth, u: &str, request: &Action<'_
             409,
             "Privacy settings changed",
         )?;
-        let current = auth.load(&mut tx, u, connection, true).await?;
+        let current = auth.load_interactive(&mut tx, u, connection, true).await?;
         check(
             current.is_some_and(|c| c.revision == run.grant.revision),
             409,
@@ -472,4 +495,31 @@ pub(super) fn demo(input: &V, summarize: bool) -> V {
         result["experience"] = json!({"title":clip(title,100),"summary":clip(summary,300),"conditions":"","outcome":"unverified"});
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interactive_guard_rejects_context_before_collecting_it() {
+        let request = json!({"temporary":true,"history":[],"useExperiences":false,
+            "settingsVersion":"pinned","model":"test-model","message":"用户手动提问"});
+        assert!(check_interactive_context(&request, "alice").is_ok());
+        assert!(check_interactive_context(&request, "bob").is_err());
+        for (field, value) in [
+            ("temporary", json!(false)),
+            ("useExperiences", json!(true)),
+            ("taskId", json!("a")),
+            ("itemId", json!("a")),
+            ("answerId", json!("a")),
+            ("history", json!([{"role":"user","content":"history"}])),
+            ("model", V::Null),
+            ("settingsVersion", V::Null),
+        ] {
+            let mut invalid = request.clone();
+            invalid[field] = value;
+            assert!(check_interactive_context(&invalid, "alice").is_err());
+        }
+    }
 }

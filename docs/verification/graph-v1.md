@@ -1,4 +1,6 @@
-# Symbia 第一版隔离验收
+# 历史记录 · Symbia 第一版隔离验收
+
+> 此记录形成于客户端迁移前。当前客户端的联调与检查见 [NSH 指南](../../apps/symbia/README.md)。
 
 以下是跨 Agent 接入之前的图谱验收记录。新授权、投稿审核和客户端的检查见[跨 Agent 接入验收](agent-integration.md)。
 

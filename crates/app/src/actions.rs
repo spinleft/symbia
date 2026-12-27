@@ -224,6 +224,31 @@ pub async fn apply(db: &mut Db, a: &Actor<'_>, r: &Action<'_>) -> Result<V> {
             }
             result = json!({"item":created});
         }
+        "/items/{id}/edit" => {
+            let current = one!(
+                db,
+                "SELECT author,version FROM items WHERE id=$1 AND status='published' AND agent IS NULL FOR UPDATE",
+                t
+            );
+            check(!current.is_null(), 404, "Content unavailable")?;
+            check(current["author"] == u, 403, "Author required")?;
+            check(
+                current["version"] == d["expectedVersion"],
+                409,
+                "Content changed. Review the current revision.",
+            )?;
+            // The review path snapshots the revision, invalidates old claims,
+            // carries or replaces links and notifies readers. Authors cannot set
+            // moderation fields or change attribution through this endpoint.
+            let revision = json!({
+                "title":d["title"], "body":d["body"], "links":d["links"], "status":"published",
+                "reason":"作者修改 / Edited by author"
+            });
+            revise(db, u, t, &revision).await?;
+            let mut updated = item(db, t).await?;
+            symbia_images::attach(db, &mut updated, &d["images"]).await?;
+            result = json!({"item":updated});
+        }
         "/items/{id}/questions" | "/questions/{id}/status" | "/questions/{id}/follow" => {
             result = super::questions::act(db, a, r).await?;
         }

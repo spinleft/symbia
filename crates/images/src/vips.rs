@@ -2,7 +2,7 @@
 //! ABI references: https://github.com/libvips/libvips/tree/v8.18.8/libvips/include/vips
 //! Only call typed in-memory loaders. Never pass a filename, loader name or
 //! option string from the request to libvips.
-use super::{Format, Problem, Result, invalid};
+use super::{Format, MAX_BYTES, Problem, Result, invalid};
 use libloading::Library;
 use std::{
     ffi::{c_char, c_int, c_void},
@@ -135,7 +135,31 @@ impl Drop for Owned {
     }
 }
 
+// A stored WebP is part of the idempotency signature. Preserve the original
+// output for every previously accepted upload, but give larger inputs a 4K
+// long edge. The pixel cap applies before any reduction at decode time.
+fn output_edge(width: i32, height: i32, bytes: usize) -> Result<i32> {
+    let pixels = i64::from(width) * i64::from(height);
+    if width <= 0 || height <= 0 || pixels > 8192 * 4320 {
+        return Err(invalid());
+    }
+    Ok(if pixels > 16_000_000 || bytes > 1_572_864 {
+        3840
+    } else {
+        1920
+    })
+}
+
 pub(super) fn encode(bytes: &[u8], kind: Format) -> Result<Vec<u8>> {
+    // A detailed 4K WebP can be larger than the incoming file. Retry at
+    // the lower resolution rather than rejecting a valid source image.
+    match encode_at_most(bytes, kind, 3840) {
+        Err(problem) if problem.status == 413 => encode_at_most(bytes, kind, 1920),
+        result => result,
+    }
+}
+
+fn encode_at_most(bytes: &[u8], kind: Format, max_edge: i32) -> Result<Vec<u8>> {
     let v = CODEC
         .as_ref()
         .ok_or_else(|| Problem::new(503, "Image uploads require a verified libvips build"))?;
@@ -167,14 +191,11 @@ pub(super) fn encode(bytes: &[u8], kind: Format) -> Result<Vec<u8>> {
         let mut input = load!();
         let width = (v.width)(input.0);
         let height = (v.height)(input.0);
-        if width <= 0
-            || height <= 0
-            || i64::from(width) * i64::from(height) > 16_000_000
-            || (v.pages)(input.0) > 1
-        {
+        let edge = output_edge(width, height, bytes.len())?.min(max_edge);
+        if (v.pages)(input.0) > 1 {
             return Err(invalid());
         }
-        let shrink = f64::from(width.max(height)) / 1920.0;
+        let shrink = f64::from(width.max(height)) / f64::from(edge);
         if kind == Format::Jpeg && shrink >= 2.0 {
             let mut factor = if shrink >= 8.0 {
                 8
@@ -220,7 +241,7 @@ pub(super) fn encode(bytes: &[u8], kind: Format) -> Result<Vec<u8>> {
         }
         let width = (v.width)(input.0);
         let height = (v.height)(input.0);
-        let scale = f64::from(width.max(height)) / 1920.0;
+        let scale = f64::from(width.max(height)) / f64::from(edge);
         let alpha = scale > 1.0 && (v.alpha)(input.0) != 0;
         let format = (v.format)(input.0);
         if alpha {
@@ -255,7 +276,7 @@ pub(super) fn encode(bytes: &[u8], kind: Format) -> Result<Vec<u8>> {
         if (v.interpretation)(input.0) != SRGB {
             input = image!(v.colourspace, input.0, SRGB);
         }
-        if (v.width)(input.0) > 1920 || (v.height)(input.0) > 1920 {
+        if (v.width)(input.0) > edge || (v.height)(input.0) > edge {
             return Err(invalid());
         }
         let mut bytes = ptr::null_mut();
@@ -278,9 +299,27 @@ pub(super) fn encode(bytes: &[u8], kind: Format) -> Result<Vec<u8>> {
             return Err(invalid());
         }
         let buffer = Owned(bytes, v.free);
-        if size == 0 || size > isize::MAX as usize {
+        if size == 0 {
             return Err(invalid());
         }
+        if size > MAX_BYTES {
+            return Err(Problem::new(413, "Encoded image too large"));
+        }
         Ok(std::slice::from_raw_parts(buffer.0.cast::<u8>(), size).to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn handles_8k_in_either_orientation_before_downsampling() {
+        assert_eq!(output_edge(8192, 4320, 1024).unwrap(), 3840);
+        assert_eq!(output_edge(4320, 8192, 1024).unwrap(), 3840);
+        assert_eq!(output_edge(4000, 4000, MAX_BYTES).unwrap(), 3840);
+        assert_eq!(output_edge(4000, 4000, 1024).unwrap(), 1920);
+        for (w, h) in [(8192, 4321), (0, 256), (1, -1), (i32::MAX, i32::MAX)] {
+            assert_eq!(output_edge(w, h, 1024).unwrap_err().status, 422);
+        }
     }
 }

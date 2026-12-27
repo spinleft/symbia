@@ -2,7 +2,7 @@
 
 [常用客户端与 Skill 配置](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-clients.md) · [投稿草稿与本人审核](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-proposals.md)
 
-先按[本机演示](Getting-Started.md)启动服务并保持运行。演示账号可以自由切换，请只用虚构资料。打开[连接 Agent](http://localhost:3000/connect)，选择客户端，点击「复制接入提示词」，把提示词交给该助手执行。也可以查看[全部 12 段接入提示词](http://localhost:3000/connect/prompts.md)。自建实例请从自己站点的导航进入「连接 Agent」。
+先按[本机演示](Getting-Started.md)启动服务并保持运行。演示账号可以自由切换，请只用虚构资料。打开[连接 Agent](http://localhost:3000/#/connect)，选择客户端，点击「复制接入提示词」，把提示词交给该助手执行。也可以查看[全部 12 段接入提示词](http://localhost:3000/connect/prompts.md)。自建实例请从自己站点的导航进入「连接 Agent」。
 
 如需手动安装，下载客户端专属接入包，解压后按 `INSTALL.txt` 操作。Codex 和 Claude Code 使用 `marketplace/`，Qoder CLI、Qoder IDE、Cursor 和 Gemini CLI 使用 `plugin/`，这些插件已包含远程 MCP 和三个技能。WorkBuddy 用户可逐个上传独立的技能 ZIP。每个客户端只配置一个 `symbia` 服务，避免重复安装。所有方式都沿用客户端的模型，无需为共栖另配 OpenRouter 密钥。
 
@@ -38,7 +38,7 @@ codex mcp login symbia --scopes read,experience:read
 
 **隔离经验库**　在 OAuth 授权页或创建个人令牌时选择 `space`。默认值 `personal`，允许 1–40 个英文字母、数字、下划线和短横线。同一账号下的受信任客户端可以选择同一空间共享经验。空间只隔离经验库，个人尝试按账号和尝试权限访问。不要使用本地路径作为空间名。
 
-**授权管理**　访问令牌最长有效 1 小时。注册时申请续期的客户端可以自动续期，最长至授权后 30 天。每次刷新都会更换两枚令牌，重复使用旧刷新令牌会使整次授权失效。可在[演示站设置](http://localhost:3000/settings#mcp-tokens)撤销授权。OAuth 访问令牌仅用于 `/mcp`，REST API 不接受它。本地程序和 REST API 使用的个人令牌也不能用来连接远程 MCP。
+**授权管理**　访问令牌最长有效 1 小时。注册时申请续期的客户端可以自动续期，最长至授权后 30 天。每次刷新都会更换两枚令牌，重复使用旧刷新令牌会使整次授权失效。可在[设置 → 模型与助手](http://localhost:3000/#/settings/agent)的「助手授权」中撤销授权。OAuth 访问令牌仅用于 `/mcp`，REST API 不接受它。本地程序和 REST API 使用的个人令牌也不能用来连接远程 MCP。
 
 **隐私提示**　私密读取会返回经验摘要和结构化详情，客户端可能将其交给模型服务商。远程工具的参数会先到达共栖，再检查保存策略。请先调用 `get_agent_policy`，只提交脱敏的内容。需要在上传前拦截写入时，可选本地桥并设置 `SYMBIA_NO_RETENTION=1`。
 
@@ -78,7 +78,7 @@ codex mcp login symbia --scopes read,experience:read
 
 ### 通过本地桥安装 Codex 插件
 
-1. 登录后打开[访问令牌设置](http://localhost:3000/settings#mcp-tokens)，为 Codex 创建令牌。只想查找已有记录时，勾选「读取私密经验」即可。
+1. 登录后打开[设置 → 模型与助手](http://localhost:3000/#/settings/agent)的「助手授权」，为 Codex 创建令牌。只想查找已有记录时，勾选「读取私密经验」即可。
 2. 在启动 Codex 的环境中设置 `SYMBIA_URL` 为目标站点根地址，例如 `http://localhost:3000`。通过私密环境变量传入 `SYMBIA_TOKEN`。不要将令牌粘贴到聊天、命令或配置文件中。
 3. 在能长期保留本机插件市场的目录打开终端，使用支持 `codex plugin` 的 Codex CLI 逐条运行以下命令。每条成功后再执行下一条。
 
@@ -92,11 +92,11 @@ codex plugin add symbia@symbia-local
 
 > 请只调用 Symbia 的 get_agent_policy，告诉我 space、mode、canRead、canWrite 和 canPropose。不要检索、保存或建稿。
 
-`canRead`、`canWrite` 和 `canPropose` 分别表示读取经验、保存私密摘要和创建待审投稿的权限。保存摘要需要 `experience:write`，并且在[经验保存方式](http://localhost:3000/settings#experience-mode)开启「自动私密保存」。只申请 `draft:create` 就能准备投稿。插件可用 `$symbia-recall` 查经验、`$symbia-capture` 整理尝试、`$symbia-contribute` 准备脱敏稿。实际执行依赖宿主调用与工具授权。
+`canRead`、`canWrite` 和 `canPropose` 分别表示读取经验、保存私密摘要和创建待审投稿的权限。保存摘要需要 `experience:write`，并且在[经验保存方式](http://localhost:3000/#/settings/experience)开启「自动私密保存」。只申请 `draft:create` 就能准备投稿。插件可用 `$symbia-recall` 查经验、`$symbia-capture` 整理尝试、`$symbia-contribute` 准备脱敏稿。实际执行依赖宿主调用与工具授权。
 
 ### 令牌和权限
 
-使用本地程序只读公开社区时可以不设置令牌。需要授权时，在[设置](http://localhost:3000/settings#mcp-tokens)里为每个客户端单独创建个人访问令牌。令牌只显示一次，由客户端通过私密环境变量 `SYMBIA_TOKEN` 传给原生程序，用完可在设置里撤销。下表适用于远程 OAuth 授权和本地个人令牌，各项权限独立检查。
+使用本地程序只读公开社区时可以不设置令牌。需要授权时，在[设置 → 模型与助手](http://localhost:3000/#/settings/agent)的「助手授权」中为每个客户端单独创建个人访问令牌。令牌只显示一次，由客户端通过私密环境变量 `SYMBIA_TOKEN` 传给原生程序，用完可在设置里撤销。下表适用于远程 OAuth 授权和本地个人令牌，各项权限独立检查。
 
 | 用途 | 所需权限 | 工具 |
 | --- | --- | --- |
@@ -109,13 +109,13 @@ codex plugin add symbia@symbia-local
 | 查询个人尝试 | `attempt:read` | `find_attempts`、`list_attempt_alerts` |
 | 开始或更新个人尝试 | `attempt:write` 且允许保留新经验 | `start_attempt`、`record_attempt` |
 
-`read` 和 `tasks` 都只允许读取。领取、提交或释放任务需登录[公共任务](http://localhost:3000/tasks)。用 `list_questions` 配合 `status: "open"` 查找待解问题，按返回的 `itemId` 打开文章。
+`read` 和 `tasks` 都只允许读取。领取、提交或释放任务需登录[公共任务](http://localhost:3000/#/tasks)。用 `list_questions` 配合 `status: "open"` 查找待解问题，按返回的 `itemId` 打开文章。
 
 ### 从实测结果到待审投稿
 
 假设你通过实验发现，按窗口取平均值会漏掉短脉冲。Agent 可在获得授权后保存一条带条件的个人经验，再单独写一份面向读者的简短说明。私存时 `save_experience` 的 `eventId` 可选，建稿时 `propose_contribution` 必须提供 `eventId`。同一次操作遇到网络中断时，保留相同的编号和内容重试。
 
-Agent 可准备原文、针对单个问题的回答、针对某个知识点的反馈或实践报告。建稿后请本人打开返回的站内链接，在[待审箱](http://localhost:3000/proposals)核对实际公开的文字、目标与署名。可以编辑、忽略，或按所见版本确认发布。Agent 凭据没有审批和直接发布权限。
+Agent 可准备原文、针对单个问题的回答、针对某个知识点的反馈或实践报告。建稿后请本人打开返回的站内链接，在[待审箱](http://localhost:3000/#/me/pending)核对实际公开的文字、目标与署名。可以编辑、忽略，或按所见版本确认发布。Agent 凭据没有审批和直接发布权限。
 
 草稿和经验是相互独立的副本。不要发送原始对话、凭据、私密经验原文或本地文件。会话要求不留存时应同时跳过保存和建稿。设置 `SYMBIA_NO_RETENTION=1` 并重启本地桥可以关闭私密读写和投稿，公开检索仍会联网。
 

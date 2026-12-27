@@ -44,7 +44,8 @@ async fn browser_exchange() {
                 "/user",
                 get(|h: HeaderMap| async move {
                     assert_eq!(h[AUTHORIZATION], "Bearer fixture");
-                    Json(json!({"login":"member_fixture","id":7721}))
+                    Json(json!({"login":"member_fixture","id":7721,
+                        "avatar_url":"https://avatars.githubusercontent.com/u/7721"}))
                 }),
             )
             .route(
@@ -75,7 +76,7 @@ async fn exercise(pool: PgPool) {
         api.clone().oneshot(request)
     };
     let mut session = String::new();
-    for provider in ["github", "openrouter"] {
+    for provider in ["github", "github", "openrouter"] {
         let path = format!("/api/v1/auth/{provider}");
         let begin = call(path.clone(), session.clone()).await.unwrap();
         assert_eq!(begin.status(), StatusCode::FOUND);
@@ -101,7 +102,11 @@ async fn exercise(pool: PgPool) {
         let replay = call(target, old).await.unwrap();
         assert_eq!(replay.headers()[LOCATION], "/?authError=invalid_state");
         if provider == "github" {
-            assert_eq!(ok.headers()[LOCATION], "/");
+            let first_login = session.is_empty();
+            assert_eq!(
+                ok.headers()[LOCATION],
+                if first_login { "/#/onboarding" } else { "/" }
+            );
             session = ok.headers()[SET_COOKIE]
                 .to_str()
                 .unwrap()
@@ -110,7 +115,22 @@ async fn exercise(pool: PgPool) {
                 .unwrap()
                 .to_owned();
             let headers = HeaderMap::from_iter([(COOKIE, session.parse().unwrap())]);
-            assert_eq!(auth.member(&headers).await.unwrap().id, "gh-7721");
+            let user = auth.member(&headers).await.unwrap();
+            assert_eq!(user.id, "gh-7721");
+            if first_login {
+                assert_eq!(user.name, "member_fixture");
+                assert!(user.avatar.is_some());
+                sqlx::query(
+                    "UPDATE users SET name='自定昵称',avatar=NULL,profile_edited=true
+                     WHERE id='gh-7721'",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            } else {
+                assert_eq!(user.name, "自定昵称");
+                assert_eq!(user.avatar, None);
+            }
         } else {
             assert_eq!(ok.headers()[LOCATION], "/settings");
             let saved: String =

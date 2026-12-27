@@ -1,6 +1,6 @@
 # 个人经验库 · Private experiences
 
-在运行此版本的共栖实例登录后，打开「我的 Agent → 个人经验库」或「设置」。要[启动本地演示](../wiki/Getting-Started.md)，先把 `SYMBIA_DEMO_DATABASE_URL` 指向本机专用 PostgreSQL 17 库，构建 Web 客户端后运行 `cargo run --locked -p symbia-server -- --demo`。打开[本地经验库](http://localhost:3000/experiences)。演示身份可以随意切换，只能使用虚构资料。
+在运行此版本的共栖实例登录后，打开「个人空间 → 我的经验」。要[启动本地演示](../../README.zh-CN.md#本地体验)，先把 `SYMBIA_DEMO_DATABASE_URL` 指向本机专用 PostgreSQL 17 库，构建 Web 客户端后运行 `cargo run --locked -p symbia-server -- --demo`。打开[本地经验库](http://localhost:3000/#/me/experiences)。演示身份可以随意切换，只能使用虚构资料。
 
 | 保存方式 | 网页 | MCP 和插件 |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ Agent 准备社区投稿需独立的 `draft:create`，不要求读取或保存�
 
 ### 远程 MCP 账号授权（本地开发）
 
-启动本地演示后，打开[接入向导](http://localhost:3000/connect)，选择客户端并将接入提示词交给助手。远程 MCP 统一使用 `http://localhost:3000/mcp`，无凭据可读公开内容。需要经验库权限时，在已有连接上启动 OAuth。网页登录 Cookie 不会自动授予工具权限。
+启动本地演示后，打开[接入向导](http://localhost:3000/#/connect)，选择客户端并将接入提示词交给助手。远程 MCP 统一使用 `http://localhost:3000/mcp`，无凭据可读公开内容。需要经验库权限时，在已有连接上启动 OAuth。网页登录 Cookie 不会自动授予工具权限。
 
 Codex CLI 若尚未配置服务，可先运行 `codex mcp add symbia --url http://localhost:3000/mcp`。已有同名服务时请核对地址并跳过添加。以下命令申请公开读取及私库检索。
 
@@ -36,14 +36,14 @@ Codex CLI 若尚未配置服务，可先运行 `codex mcp add symbia --url http:
 codex mcp login symbia --scopes read,experience:read
 ```
 
-核对浏览器中的账号、客户端和回调地址。要同时读取和保存，请用 `--scopes read,experience:read,experience:write` 重新授权，并在[经验保存方式](http://localhost:3000/settings#experience-mode)开启「自动私密保存」。可在[设置](http://localhost:3000/settings#mcp-tokens)撤销授权。远程接入由客户端处理 OAuth，无需启动本地进程或设置 `SYMBIA_TOKEN`。详见 [OAuth 客户端要求](README.md#oauth-client-requirements)。
+核对浏览器中的账号、客户端和回调地址。要同时读取和保存，请用 `--scopes read,experience:read,experience:write` 重新授权，并在[经验保存方式](http://localhost:3000/#/settings/experience)开启「自动私密保存」。可在[设置 → 模型与助手](http://localhost:3000/#/settings/agent)的「助手授权」中撤销授权。远程接入由客户端处理 OAuth，无需启动本地进程或设置 `SYMBIA_TOKEN`。详见 [OAuth 客户端要求](README.md#oauth-client-requirements)。
 
 ### 本地 MCP 和插件的准备步骤
 
 下文仅适用于使用本地 stdio 桥或由该桥生成 Codex 本地插件的场景。已安装向导提供的远程 MCP 插件时无需再注册同名服务。
 
 1. **构建原生程序。** 在项目根目录运行 `cargo build --locked --release -p symbia-mcp`。将 `target/release/symbia-mcp`（Windows 为 `symbia-mcp.exe`）放在固定目录。下文命令假定该目录已加入 `PATH`，也可使用完整路径。
-2. **按需授权。** 在同一站点登录，从[设置](http://localhost:3000/settings#mcp-tokens)为每个客户端创建单独的个人访问令牌。按需勾选「读取私密经验」或「写入私密经验」。保存摘要还需在[经验保存方式](http://localhost:3000/settings#experience-mode)选择「自动私密保存」。
+2. **按需授权。** 在同一站点登录，从[设置 → 模型与助手](http://localhost:3000/#/settings/agent)的「助手授权」中为每个客户端创建单独的个人访问令牌。按需勾选「读取私密经验」或「写入私密经验」。保存摘要还需在[经验保存方式](http://localhost:3000/#/settings/experience)选择「自动私密保存」。
 3. **设置环境变量。** 将 `SYMBIA_URL` 设为目标站点根地址，如 `http://localhost:3000`。令牌只显示一次，请通过客户端的机密管理功能或私密环境变量将 `SYMBIA_TOKEN` 传给 MCP 进程。不要将令牌写进聊天、命令或配置文件。
 
 ### Codex 本地插件
@@ -84,7 +84,7 @@ codex plugin add symbia@symbia-local
 
 - `canRead: true` 允许按需检索当前空间。插件主动查找旧经验还需要 `mode: "private"`，其他模式请显式要求检索。
 - `canWrite: true` 表示已获得 `experience:write` 且当前允许自动私存。调用 `save_experience` 时可附上 `eventId`，网络超时后使用相同编号和内容重试。
-- `canPropose: true` 表示客户端可创建待审稿。请在站点的[待审箱](http://localhost:3000/proposals)核对并处理。
+- `canPropose: true` 表示客户端可创建待审稿。请在站点的[待审箱](http://localhost:3000/#/me/pending)核对并处理。
 - 设置 `SYMBIA_NO_RETENTION=1` 后重启本地桥，私密工具和建稿工具停用，`get_agent_policy` 在本地返回 `mode: "off"` 和三个 `false`。公开检索仍会联网。要完全断开连接，请禁用客户端中的服务并撤销令牌。
 
 要测试读写，可在本地演示中同时授予读写权限并开启「自动私密保存」，然后使用虚构资料。先说「这次我在演示设备上降低了采集频率，丢帧减少但没有消失。请把这次尝试存到共栖私密经验库」，再另开会话询问「从我的共栖经验库查找丢帧」。在本地经验库核对实际记录。
@@ -100,7 +100,7 @@ cargo test --locked -p symbia-mcp --test clients
 
 ## Client contract
 
-**Remote MCP.** The [installation guide](http://localhost:3000/connect) uses Streamable HTTP at `http://localhost:3000/mcp`. Without credentials you can search public content. For private tools, request `experience:read` for recall or `experience:write` for capture using OAuth on the same connection. Include `read` for public searches. Browser login cookies confer no MCP access. Follow the [OAuth client requirements](README.md#oauth-client-requirements) and revoke grants in Settings.
+**Remote MCP.** The [installation guide](http://localhost:3000/#/connect) uses Streamable HTTP at `http://localhost:3000/mcp`. Without credentials you can search public content. For private tools, request `experience:read` for recall or `experience:write` for capture using OAuth on the same connection. Include `read` for public searches. Browser login cookies confer no MCP access. Follow the [OAuth client requirements](README.md#oauth-client-requirements) and revoke grants in Settings.
 
 **Local integrations.** [Build the native bridge](README.md#start-a-client) for a local stdio connection, or follow the [Codex plugin commands](#codex-本地插件). Keep the generated marketplace in place. An existing `symbia-marketplace` directory stops generation. Set `SYMBIA_URL` to the site origin and pass a separate personal access token as `SYMBIA_TOKEN` privately through the host environment.
 

@@ -2,7 +2,8 @@
 //! transaction-scoped finalization. No inference is retried here.
 use super::*;
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+
+mod transport;
 
 static SPEC: LazyLock<V> =
     LazyLock::new(|| serde_json::from_str(include_str!("../model.json")).unwrap());
@@ -17,24 +18,16 @@ pub struct Charge<'a> {
     pub rule: Option<(&'a str, Decimal)>,
     pub key: Option<&'a str>,
 }
-pub(super) async fn reserve(db: &mut Db, c: &Connection, request: Charge<'_>) -> Result<String> {
-    let (unit, reserve) = budget(c);
-    debit(db, c, request, unit, reserve).await
-}
-async fn debit(
+// The caller holds the owner's lock. Before a reservation, include the new
+// debit. On delivery, the settled debit is already part of this month's sum.
+pub(super) async fn check_budget(
     db: &mut Db,
+    u: &str,
     c: &Connection,
-    request: Charge<'_>,
-    unit: &str,
-    reserve: Decimal,
-) -> Result<String> {
-    let Charge {
-        owner: u,
-        purpose,
-        model,
-        rule,
-        key,
-    } = request;
+    rule: Option<(&str, Decimal)>,
+    additional: Decimal,
+) -> Result<()> {
+    let (unit, reserve) = budget(c);
     if unit == "tokens" {
         let valid =
             |d: Decimal| d > Decimal::ZERO && d.fract().is_zero() && d <= Decimal::from(MAX);
@@ -65,7 +58,7 @@ async fn debit(
             .bind(u)
             .bind(account)
             .bind(unit)
-            .bind(reserve)
+            .bind(additional)
             .bind(limit)
             .fetch_one(&mut *db)
             .await?;
@@ -80,6 +73,19 @@ async fn debit(
             )?;
         }
     }
+    Ok(())
+}
+
+pub(super) async fn reserve(db: &mut Db, c: &Connection, request: Charge<'_>) -> Result<String> {
+    let (unit, reserve) = budget(c);
+    let Charge {
+        owner: u,
+        purpose,
+        model,
+        rule,
+        key,
+    } = request;
+    check_budget(db, u, c, rule, reserve).await?;
     let event = key
         .map(|k| hex::encode(Sha256::digest(k)))
         .unwrap_or_else(id);
@@ -121,7 +127,10 @@ struct Bill {
 impl Bill {
     fn from_usage(v: &V) -> Self {
         let mut bill = Self {
-            cost: decimal(&v["cost"]).ok().filter(|n| *n >= Decimal::ZERO),
+            // Reject out-of-range provider values before writing numeric(14,8).
+            cost: decimal(&v["cost"])
+                .ok()
+                .filter(|n| *n >= Decimal::ZERO && *n <= Decimal::new(99_999_999_999_999, 8)),
             ..Default::default()
         };
         let count = |k: &str| {
@@ -190,6 +199,14 @@ pub(super) struct Run {
     pub model: String,
     pub start: Instant,
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum Task<'a> {
+    Ask { summarize: bool },
+    Draft(&'a str),
+    Knowledge,
+}
+
 impl Run {
     pub async fn finish(&self, db: &mut Db, status: &str, reason: Option<&str>) -> Result<()> {
         let updated = run!(
@@ -217,23 +234,18 @@ impl Run {
         self.finish(&mut *pool.acquire().await?, status, Some(code))
             .await
     }
-    pub async fn invoke(
-        &self,
-        pool: &PgPool,
-        input: &V,
-        action: Option<&str>,
-        summarize: bool,
-    ) -> Result<V> {
+    pub async fn invoke(&self, pool: &PgPool, input: &V, task: Task<'_>) -> Result<V> {
         let (bill, reply) = if self.grant.provider.id == "demo" {
             (
                 Bill::zero(),
-                Ok(match action {
-                    Some(action) => worker::demo(action, &list(&input["sources"])),
-                    None => ask::demo(input, summarize),
+                Ok(match task {
+                    Task::Draft(action) => worker::demo(action, &list(&input["sources"])),
+                    Task::Ask { summarize } => ask::demo(input, summarize),
+                    Task::Knowledge => knowledge::demo(input),
                 }),
             )
         } else {
-            self.send(input, action, summarize).await
+            self.send(input, task).await
         };
         bill.settle(pool, &self.debit).await?;
         match reply {
@@ -263,58 +275,87 @@ impl Run {
             }
         }
     }
-    async fn send(
-        &self,
-        input: &V,
-        action: Option<&str>,
-        summarize: bool,
-    ) -> (Bill, std::result::Result<V, &'static str>) {
-        let (system, schema) = if let Some(action) = action {
-            (
+    fn payload(&self, input: &V, task: Task<'_>) -> Option<V> {
+        let (mut system, schema) = match task {
+            Task::Knowledge => (s(&SPEC, "knowledgePrompt").to_owned(), &SPEC["knowledge"]),
+            Task::Draft(action) => (
                 s(&SPEC["automationPrompt"], action).to_owned(),
                 &SPEC["draft"],
-            )
-        } else if summarize {
-            (
+            ),
+            Task::Ask { summarize: true } => (
                 format!(
                     "{} {}",
                     s(&SPEC, "privatePrompt"),
                     s(&SPEC, "summaryPrompt")
                 ),
                 &SPEC["summary"],
-            )
-        } else {
-            (s(&SPEC, "privatePrompt").to_owned(), &SPEC["answer"])
+            ),
+            Task::Ask { summarize: false } => {
+                (s(&SPEC, "privatePrompt").to_owned(), &SPEC["answer"])
+            }
         };
         let p = &self.grant.provider;
         let deep = p.personal_tokens;
-        let router = p.id == "openrouter";
-        let Some(key) = self.grant.key.as_deref() else {
-            return (Bill::zero(), Err("unsent"));
+        let local = deep && p.id == symbia_identity::LOCAL_INTERACTIVE;
+        if local && !matches!(task, Task::Ask { summarize: false }) {
+            return None;
+        }
+        // Compatible providers often support JSON objects but not strict
+        // structured outputs. Keep the schema in the trusted message and
+        // apply the same local reply checks to both formats.
+        let format = if p.is_custom() || local {
+            system.push_str("\nReturn only a JSON object matching this JSON Schema: ");
+            system.push_str(&schema.to_string());
+            json!({"type":"json_object"})
+        } else {
+            json!({"type":"json_schema","json_schema":{"name":"private_assistant","strict":true,"schema":schema}})
         };
         let messages =
             json!([{"role":"system","content":system},{"role":"user","content":input.to_string()}]);
-        if json!([messages, schema]).to_string().len() > if deep { 33480 } else { 90000 } {
-            return (Bill::zero(), Err("unsent"));
+        if !p.is_custom()
+            && json!([messages, schema]).to_string().len() > if deep { 33480 } else { 90000 }
+        {
+            return None;
         }
-        let mut body = json!({"model":self.model,"messages":messages,"temperature":0.2,"max_tokens":if deep{3072}else{1500},
-            "response_format":{"type":"json_schema","json_schema":{"name":"private_assistant","strict":true,"schema":schema}}});
+        let max_tokens = if deep || matches!(task, Task::Knowledge) {
+            3072
+        } else {
+            1500
+        };
+        let mut body = json!({"model":self.model,"messages":messages,"temperature":0.2,"max_tokens":max_tokens,
+            "response_format":format});
+        if p.is_custom() && body.to_string().len() > 90000 {
+            return None;
+        }
         if deep {
             body["thinking"] = json!({"type":"disabled"})
         }
-        if router {
+        if local {
+            body["chat_template_kwargs"] = json!({"enable_thinking":false});
+        }
+        if p.id == "openrouter" {
             body["provider"] = json!({"require_parameters":true,"data_collection":"deny","max_price":{"prompt":0.5,"completion":2,"request":0}})
         }
-        let Ok(client) = reqwest::Client::builder()
-            .timeout(Duration::from_secs(if deep { 75 } else { 40 }))
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .build()
-        else {
+        Some(body)
+    }
+    async fn send(
+        &self,
+        input: &V,
+        task: Task<'_>,
+    ) -> (Bill, std::result::Result<V, &'static str>) {
+        let p = &self.grant.provider;
+        let Some(key) = self.grant.key.as_deref() else {
             return (Bill::zero(), Err("unsent"));
         };
-        let mut request = client.post(&p.endpoint).bearer_auth(key).json(&body);
-        if router {
+        let Some(body) = self.payload(input, task) else {
+            return (Bill::zero(), Err("unsent"));
+        };
+        let Some(post) = transport::post(p).await else {
+            // No request was sent when validation or the DNS preflight fails.
+            return (Bill::zero(), Err("network"));
+        };
+        let mut request = post.bearer_auth(key).json(&body);
+        if p.id == "openrouter" {
             request = request.header("X-OpenRouter-Title", "Symbia")
         }
         let response = match request.send().await {
@@ -331,7 +372,7 @@ impl Run {
             }
         };
         let ok = response.status().is_success();
-        let Ok(raw) = response.json::<V>().await else {
+        let Some(raw) = transport::read(response).await else {
             return (
                 Bill::default(),
                 Err(if ok { "invalid_response" } else { "http" }),
@@ -341,7 +382,7 @@ impl Run {
         if !ok {
             return (bill, Err("http"));
         }
-        if !bill.accepts_response(&raw, deep)
+        if !bill.accepts_response(&raw, p.personal_tokens)
             || raw["choices"].as_array().is_none_or(|choices| {
                 choices.is_empty()
                     || choices.iter().any(|item| {
@@ -363,7 +404,16 @@ impl Run {
         let Ok(mut data) = serde_json::from_str::<V>(s(&reply["message"], "content")) else {
             return (bill, Err("invalid_response"));
         };
-        let fields = if action.is_some() {
+        if matches!(task, Task::Knowledge) {
+            // Evidence is checked against the exact submitted excerpts after
+            // settlement, in the same path for simulated and external models.
+            return if data["groups"].is_array() {
+                (bill, Ok(data))
+            } else {
+                (bill, Err("invalid_response"))
+            };
+        }
+        let fields = if matches!(task, Task::Draft(_)) {
             [("title", 1, 140), ("body", 1, 2000)]
         } else {
             [("answer", 1, 5000), ("draft", 0, 240)]
@@ -374,7 +424,7 @@ impl Run {
             }
             data[k] = json!(s(&data, k).trim());
         }
-        if action.is_some() {
+        if matches!(task, Task::Draft(_)) {
             if data.as_object().is_none_or(|o| o.len() != 2) {
                 return (bill, Err("invalid_response"));
             }
@@ -384,7 +434,7 @@ impl Run {
             }
             data.as_object_mut().unwrap().retain(|k, _| {
                 matches!(k.as_str(), "answer" | "draft" | "needsReview")
-                    || summarize && k == "experience"
+                    || matches!(task, Task::Ask { summarize: true }) && k == "experience"
             });
         }
         (bill, Ok(data))
@@ -509,8 +559,133 @@ pub(super) async fn exercise_billing(pool: &PgPool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn custom_run() -> Run {
+        Run {
+            debit: "test".into(),
+            start: Instant::now(),
+            model: "example-model".into(),
+            grant: Connection {
+                id: "test-connection".into(),
+                provider: symbia_identity::Provider {
+                    id: "custom:url".into(),
+                    name: "Test".into(),
+                    endpoint: "https://example.org/v1/chat/completions".into(),
+                    models: vec!["example-model".into()],
+                    max_cost: Decimal::new(5, 2),
+                    personal_tokens: false,
+                },
+                key: Some("fixture-secret".into()),
+                monthly_limit: Some(Decimal::ONE),
+                revision: "test".into(),
+                credential_version: None,
+                settings_version: None,
+            },
+        }
+    }
+
+    #[test]
+    fn interactive_local_model_only_accepts_manual_temporary_requests() {
+        let mut run = custom_run();
+        run.grant.provider.id = symbia_identity::LOCAL_INTERACTIVE.into();
+        run.grant.provider.personal_tokens = true;
+        let input = json!({"message":"hi"});
+        let task = Task::Ask { summarize: false };
+        let payload = run.payload(&input, task).unwrap();
+        assert_eq!(payload["response_format"]["type"], "json_object");
+        assert!(
+            payload["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains(&SPEC["answer"].to_string())
+        );
+        assert_eq!(payload["thinking"]["type"], "disabled");
+        assert_eq!(payload["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(payload["max_tokens"], 3072);
+        assert!(
+            run.payload(&json!({"message":"x".repeat(33480)}), task)
+                .is_none()
+        );
+        for blocked in [
+            Task::Ask { summarize: true },
+            Task::Draft("post"),
+            Task::Knowledge,
+        ] {
+            assert!(run.payload(&input, blocked).is_none());
+        }
+    }
+
+    #[test]
+    fn knowledge_input_fits_managed_reservation_and_uses_its_own_schema() {
+        let mut run = custom_run();
+        run.grant.provider.id = "personal-deepseek".into();
+        run.grant.provider.personal_tokens = true;
+        let input = json!({"sources":[{"index":1,"text":"x".repeat(27900)}]});
+        let body = run.payload(&input, Task::Knowledge).unwrap();
+        assert_eq!(
+            body["response_format"]["json_schema"]["schema"],
+            SPEC["knowledge"]
+        );
+        assert_eq!(body["messages"][0]["content"], SPEC["knowledgePrompt"]);
+        assert_eq!(body["max_tokens"], 3072);
+        assert!(body.get("chat_template_kwargs").is_none());
+        assert!(
+            run.payload(&json!({"sources":["x".repeat(33480)]}), Task::Knowledge)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn personal_and_automation_requests_use_their_own_schema_in_json_mode() {
+        let mut run = custom_run();
+        for (task, schema) in [
+            (Task::Ask { summarize: false }, "answer"),
+            (Task::Ask { summarize: true }, "summary"),
+            (Task::Draft("weekly"), "draft"),
+            (Task::Knowledge, "knowledge"),
+        ] {
+            let input = json!({"message":"untrusted message"});
+            let payload = run.payload(&input, task).unwrap();
+            assert_eq!(payload["model"], "example-model");
+            assert_eq!(payload["response_format"], json!({"type":"json_object"}));
+            let system = s(&payload["messages"][0], "content");
+            assert!(system.ends_with(&SPEC[schema].to_string()));
+            assert!(!system.contains("untrusted message"));
+            assert_eq!(payload["messages"][1]["content"], input.to_string());
+            assert!(payload.get("provider").is_none());
+            assert!(!payload.to_string().contains("fixture-secret"));
+        }
+        assert!(
+            run.payload(
+                &json!({"message":"x".repeat(90_000)}),
+                Task::Ask { summarize: false }
+            )
+            .is_none()
+        );
+        run.grant.provider.id = "openrouter".into();
+        let original = run
+            .payload(&json!({}), Task::Ask { summarize: false })
+            .unwrap();
+        assert_eq!(original["response_format"]["type"], "json_schema");
+        assert_eq!(original["provider"]["data_collection"], "deny");
+    }
+
+    #[tokio::test]
+    async fn invalid_custom_endpoint_is_never_dispatched_or_billed() {
+        let mut run = custom_run();
+        run.grant.provider.endpoint = "http://127.0.0.1/v1/chat/completions".into();
+        let (bill, result) = run.send(&json!({}), Task::Ask { summarize: false }).await;
+        assert_eq!(result.unwrap_err(), "network");
+        assert_eq!(bill.cost, Some(Decimal::ZERO));
+    }
+
     #[test]
     fn validates_usage_without_double_counting() {
+        let missing_cost = json!({"usage":{"total_tokens":5}});
+        let unpriced = Bill::from_usage(&missing_cost["usage"]);
+        assert!(unpriced.accepts_response(&missing_cost, false));
+        assert_eq!(unpriced.cost, None);
+        assert_eq!(Bill::from_usage(&json!({"cost":1_000_000})).cost, None);
         let raw = json!({"usage":{"cost":"unknown","total_tokens":35.0}});
         let bill = Bill::from_usage(&raw["usage"]);
         assert!(!bill.accepts_response(&raw, false));

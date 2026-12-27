@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs>
+    <linearGradient id="blue" x1="0" y1="1" x2=".8" y2="0"><stop stop-color="#183ba7"/><stop offset="1" stop-color="#59baff"/></linearGradient>
+    <linearGradient id="prism" x1=".18" y1=".2" x2=".66" y2=".9"><stop stop-color="#ee5954"/><stop offset=".42" stop-color="#9658d9"/><stop offset="1" stop-color="#2788fe"/></linearGradient>
+  </defs><path fill="url(#prism)" d="M16 0Q18 14 32 16 18 18 16 32 14 18 0 16 14 14 16 0"/></svg>

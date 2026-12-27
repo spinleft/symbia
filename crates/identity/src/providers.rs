@@ -235,18 +235,31 @@ async fn exchange(
             "member"
         };
         let id = format!("gh-{uid}");
-        sqlx::query(
+        let mut tx = a.pool.begin().await?;
+        let inserted = sqlx::query(
             "INSERT INTO users(id,name,avatar,role) VALUES($1,$2,$3,$4)
-            ON CONFLICT(id) DO UPDATE SET name=excluded.name,avatar=excluded.avatar",
+            ON CONFLICT(id) DO NOTHING",
         )
         .bind(&id)
         .bind(login)
         .bind(avatar)
         .bind(role)
-        .execute(&a.pool)
-        .await?;
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let first = inserted == 1;
+        if !first {
+            sqlx::query("UPDATE users SET name=$2,avatar=$3 WHERE id=$1 AND NOT profile_edited")
+                .bind(&id)
+                .bind(login)
+                .bind(avatar)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        let landing = if first { "/#/onboarding" } else { "/" };
         match a.login(h, &id).await? {
-            Some((_, cookie)) => set_cookie(redirect("/"), cookie),
+            Some((_, cookie)) => set_cookie(redirect(landing), cookie),
             None => Ok(redirect("/?authError=unavailable")),
         }
     } else {

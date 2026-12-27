@@ -4,12 +4,7 @@ pub(super) async fn run(server: Server) {
     let guest = &server.guest;
     assert_eq!(guest.get("/state").await["items"], json!([]));
     assert_eq!(guest.get("/graph").await["claims"], json!([]));
-    assert!(
-        guest
-            .html("/explore?view=reader", 200)
-            .await
-            .contains("暂无公开知识点")
-    );
+    guest.redirect("/explore", "/#/browse/knowledge").await;
 
     let alice = guest.login("alice").await;
     let bob = guest.login("bob").await;
@@ -163,12 +158,9 @@ pub(super) async fn run(server: Server) {
     assert_eq!(last["backlinks"].as_array().unwrap().len(), 1);
     assert!(!rows.contains(&last["backlinks"][0]));
     assert!(last["nextBacklinkCursor"].is_null());
-    assert!(
-        guest
-            .html(&format!("/i/{article}?view=reader"), 200)
-            .await
-            .contains("backlinkCursor=")
-    );
+    guest
+        .redirect(&format!("/i/{article}"), &format!("/#/read/{article}"))
+        .await;
     guest
         .check(
             Method::GET,

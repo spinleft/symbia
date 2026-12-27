@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+    <g fill="none" stroke="#1b2325" stroke-width="2.25" stroke-linejoin="round">
+      <path id="loop" d="M11.7 18.5v-10l6.2-3.6a6.2 6.2 0 0 1 9.3 5.7"/>
+      <use href="#loop" transform="rotate(60 16 16)"/><use href="#loop" transform="rotate(120 16 16)"/><use href="#loop" transform="rotate(180 16 16)"/><use href="#loop" transform="rotate(240 16 16)"/><use href="#loop" transform="rotate(300 16 16)"/>
+    </g></svg>

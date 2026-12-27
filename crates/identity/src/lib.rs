@@ -26,7 +26,7 @@ mod oauth;
 mod providers;
 mod remote;
 
-pub use connections::{Connection, Provider};
+pub use connections::{Connection, LOCAL_INTERACTIVE, Provider};
 
 const SCOPES: [&str; 7] = [
     "read",

@@ -23,8 +23,12 @@ macro_rules! rows {
 
 mod ask;
 mod automation;
+mod knowledge;
 mod model;
 mod worker;
+pub use knowledge::{
+    authorize_knowledge, knowledge_fits, knowledge_grant_version, synthesize_knowledge,
+};
 pub use worker::step;
 
 fn id() -> String {
@@ -116,12 +120,12 @@ async fn agent(db: &mut Db, u: &str) -> Result<String> {
     check(enabled, 403, "Agent disabled")?;
     Ok(key)
 }
-fn mode(demo: bool) -> String {
+fn mode() -> String {
     std::env::var("PERSONAL_AUTOMATION")
         .ok()
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| if demo { "wake".into() } else { "off".into() })
+        .unwrap_or_else(|| "wake".into())
 }
 
 pub async fn dispatch(

@@ -59,14 +59,6 @@ fn publication(target: &V, payload: &V) -> Result<(&'static str, V)> {
                 400,
                 "Duplicate question",
             )?;
-            let mut links = HashSet::new();
-            for link in payload["links"].as_array().into_iter().flatten() {
-                check(
-                    links.insert((s(link, "target"), s(link, "purpose"))),
-                    400,
-                    "Duplicate reference",
-                )?;
-            }
             ("/items", payload.clone())
         }
         "answer" => {
@@ -123,15 +115,7 @@ fn publication(target: &V, payload: &V) -> Result<(&'static str, V)> {
 }
 
 async fn verify_target(db: &mut Db, target: &V, payload: &V) -> Result<()> {
-    if let Some(links) = payload["links"].as_array().filter(|a| !a.is_empty()) {
-        let valid: bool = sqlx::query_scalar(
-            "SELECT NOT EXISTS(
-                SELECT FROM jsonb_to_recordset($1) AS l(target text, version int, purpose text)
-                LEFT JOIN items i ON i.id=l.target AND i.version=l.version AND i.status='published'
-                WHERE i.id IS NULL OR (l.purpose='evidence' AND NOT evidence_current(i.id,i.version)))"
-        ).bind(json!(links)).fetch_one(&mut *db).await?;
-        check(valid, 409, "A cited source changed. Review the references.")?;
-    }
+    pending::verify_links(db, &payload["links"]).await?;
     let Some(item) = target["itemId"].as_str() else {
         return Ok(());
     };
@@ -273,7 +257,8 @@ async fn review(db: &mut Db, a: &Actor<'_>, r: &Action<'_>) -> Result<V> {
     )?;
     let row = one!(
         db,
-        "SELECT target,public_payload,revision,status,result,expires_at<=clock_timestamp() AS expired
+        "SELECT target,public_payload,revision,status,result,pending_image_list(NULL,id) AS images,
+         expires_at<=clock_timestamp() AS expired
          FROM agent_proposals WHERE owner=$1 AND id=$2 FOR UPDATE",
         a.owner,
         key
@@ -295,7 +280,24 @@ async fn review(db: &mut Db, a: &Actor<'_>, r: &Action<'_>) -> Result<V> {
         "Proposal expired",
     )?;
     check(row["status"] == "pending", 409, "Proposal already reviewed")?;
+    if op != "edit" {
+        pending::ensure_review_ready(
+            db,
+            a.owner,
+            &format!("pending:proposal/{key}/{}", row["revision"]),
+        )
+        .await?;
+    }
     let target = &row["target"];
+    let destination = pending::Proposal(key);
+    let images = pending::review_images(
+        db,
+        destination,
+        target["action"] == "article",
+        &row["images"],
+        d,
+    )
+    .await?;
     if op == "edit" {
         let payload = &d["publicPayload"];
         publication(target, payload)?;
@@ -309,7 +311,7 @@ async fn review(db: &mut Db, a: &Actor<'_>, r: &Action<'_>) -> Result<V> {
         .fetch_optional(&mut *db)
         .await?
         .ok_or_else(|| Problem::new(410, "Proposal expired"))?;
-        return Ok(json!({"ok":true,"status":"pending","revision":revision}));
+        return Ok(json!({"ok":true,"status":"pending","revision":revision,"images":images}));
     }
     let status = if op == "approve" {
         "approved"
@@ -333,7 +335,11 @@ async fn review(db: &mut Db, a: &Actor<'_>, r: &Action<'_>) -> Result<V> {
             result["itemId"] = target["itemId"].clone();
         }
         match route {
-            "/items" => result["itemId"] = published["item"]["id"].clone(),
+            "/items" => {
+                let item = &published["item"];
+                destination.publish(db, s(item, "id")).await?;
+                result["itemId"] = item["id"].clone();
+            }
             "/items/{id}/comments" => result["commentId"] = published["id"].clone(),
             "/outcomes" => result["evidenceId"] = published["id"].clone(),
             "/practices" => result["practiceId"] = published["id"].clone(),

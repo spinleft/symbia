@@ -4,35 +4,109 @@ use std::path::PathBuf;
 use symbia_mcp::clients;
 use tokio::io::AsyncReadExt;
 
-fn directory() -> PathBuf {
-    PathBuf::from(env::var("SYMBIA_GPUI_DIR").unwrap_or_else(|_| "target/gpui-web".into()))
+fn web_dir() -> PathBuf {
+    env::var_os("SYMBIA_NSH_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/nsh-web"))
 }
-pub async fn current() -> Option<String> {
-    const API: &str = include_str!("../../web/client-api.txt");
-    let v = tokio::fs::read_to_string(directory().join("current.txt"))
-        .await
-        .ok()?;
-    let id = v.trim();
-    if id.len() != 24 || !id.bytes().all(|x| x.is_ascii_hexdigit()) {
+
+fn editor_dir() -> PathBuf {
+    env::var_os("SYMBIA_EDITOR_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("apps/symbia/editor"))
+}
+
+fn asset_type(path: &str) -> Option<&'static str> {
+    // Restrict both the directory and every component before joining the path.
+    // Encoded separators, drive paths and dot segments never reach the filesystem.
+    if !path.split('/').all(|s| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && !s.ends_with('.')
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    }) {
         return None;
     }
-    let bundle = directory().join(id);
-    if tokio::fs::read_to_string(bundle.join("client-api.txt"))
+    Some(match path.rsplit_once('.')?.1 {
+        "js" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "webmanifest" => "application/manifest+json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "wasm" => "application/wasm",
+        "bin" => "application/octet-stream",
+        "woff2" => "font/woff2",
+        "txt" => "text/plain; charset=utf-8",
+        "html" if path == "index.html" => "text/html; charset=utf-8",
+        _ => return None,
+    })
+}
+
+async fn index() -> Result<Response> {
+    let html = tokio::fs::read_to_string(web_dir().join("index.html"))
         .await
-        .ok()?
-        .trim()
-        != API.trim()
-    {
-        return None;
-    }
-    for file in ["reader.js", "symbia_web.js", "symbia_web_bg.wasm"] {
-        let meta = tokio::fs::metadata(bundle.join(file)).await.ok()?;
-        if !meta.is_file() || meta.len() == 0 {
-            return None;
+        .map_err(|_| Problem::new(503, "NSH Web bundle unavailable"))?;
+    Ok(Html(html.replacen(
+        "</head>",
+        r#"<script defer src="/bridge.js"></script></head>"#,
+        1,
+    ))
+    .into_response())
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 160
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+// Public links in posts, notifications and MCP results remain addressable.
+// Resolve their target on the server without rendering a second article UI.
+async fn permalink(site: &Site, parts: &[&str]) -> Result<Option<String>> {
+    Ok(Some(match parts {
+        ["i", id] if valid_id(id) => format!("read/{id}"),
+        ["u", id] if valid_id(id) => format!("u/{id}"),
+        ["answers", id] if valid_id(id) => {
+            let data = symbia_postgres::query(
+                &site.pool,
+                &format!("/public-answers/{id}"),
+                &HashMap::new(),
+            )
+            .await?;
+            let post = content::raw(&data["answer"], "itemId");
+            if !valid_id(post) {
+                return Ok(None);
+            }
+            format!("read/{post}?answerId={id}")
         }
-    }
-    Some(id.into())
+        ["p", id] if valid_id(id) => {
+            let data =
+                symbia_postgres::query(&site.pool, &format!("/practices/{id}"), &HashMap::new())
+                    .await?;
+            let post = content::raw(&data["practice"]["links"][0], "id");
+            if valid_id(post) {
+                format!("read/{post}?practiceId={id}")
+            } else {
+                "browse/practices".to_owned()
+            }
+        }
+        ["explore" | "knowledge"] => "browse/knowledge".into(),
+        ["questions"] => "browse/questions".into(),
+        ["practices"] => "browse/practices".into(),
+        ["saved"] => "me/saved".into(),
+        ["experiences"] => "me/experiences".into(),
+        [
+            "connect" | "settings" | "admin" | "about" | "privacy" | "new" | "ask" | "tasks"
+            | "login" | "search" | "notifications",
+        ] => parts[0].to_owned(),
+        _ => return Ok(None),
+    }))
 }
+
 fn accepts(h: &HeaderMap, codec: &str) -> bool {
     h.get_all(header::ACCEPT_ENCODING)
         .iter()
@@ -88,10 +162,7 @@ async fn stream(path: &std::path::Path, h: &HeaderMap, mime: &'static str) -> Re
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_LENGTH, metadata.len().into());
     headers.insert(header::VARY, "Accept-Encoding".parse().unwrap());
-    headers.insert(
-        header::CACHE_CONTROL,
-        "public, max-age=31536000, immutable".parse().unwrap(),
-    );
+    headers.insert(header::CACHE_CONTROL, "public, no-cache".parse().unwrap());
     if let Some(codec) = codec {
         headers.insert(header::CONTENT_ENCODING, codec.parse().unwrap());
     }
@@ -112,6 +183,23 @@ fn download(name: &str, content: &[u8]) -> Result<Response> {
         .into_response())
 }
 
+// The public HTML is identical for anonymous and signed-in visitors.
+// A separate browser-session request can reorder existing cards by public ID.
+async fn recommendations(site: &Site, headers: &HeaderMap) -> Result<Response> {
+    let mut ids = Vec::new();
+    if !site.readonly
+        && !headers.contains_key(header::AUTHORIZATION)
+        && header_value(headers, "sec-fetch-site").is_none_or(|v| v == "same-origin")
+        && let Some(member) = site.auth.resolve(headers).await?
+        && member.scopes.is_none()
+        && !member.user.banned
+        && header_value(headers, "x-symbia-account").is_none_or(|id| id == member.user.id)
+    {
+        ids = recommendations::for_member(&site.pool, &member.user.id).await?;
+    }
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(ids)).into_response())
+}
+
 pub async fn serve(State(site): State<Site>, req: Request) -> Result<Response> {
     let missing = || Problem::new(404, "Not found");
     if req.uri().path() == "/connect/probe" {
@@ -126,60 +214,66 @@ pub async fn serve(State(site): State<Site>, req: Request) -> Result<Response> {
     }
     let parts: Vec<_> = path.trim_matches('/').split('/').collect();
     let first = parts[0];
-    if path == "/mark.svg" {
-        return Ok((
-            [(header::CONTENT_TYPE, "image/svg+xml")],
-            include_bytes!("mark.svg").as_slice(),
-        )
-            .into_response());
+
+    if path == "/" || path == "/index.html" {
+        return index().await;
     }
-    // Consent only needs a browser session and the identity API. It must
-    // continue working when the optional WASM bundle is unavailable.
-    if path == "/gpui/consent.js" && !site.readonly {
-        return Ok((
-            [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-            include_str!("consent.js"),
-        )
-            .into_response());
+    if path == "/home/recommendations" {
+        return recommendations(&site, req.headers()).await;
     }
-    if matches!(first, "api" | "oauth" | "mcp" | ".well-known" | "downloads") {
-        return Err(missing());
+    if path == "/home/insights" {
+        return home_insights::handle(&site, req.headers()).await;
     }
-    if first == "gpui" {
-        let ["gpui", version, file] = parts.as_slice() else {
-            return Err(missing());
-        };
-        if !site.gpui || site.bundle.as_deref() != Some(*version) {
+    let js = "text/javascript; charset=utf-8";
+    match path {
+        "/bridge.js" => {
+            return Ok((
+                [(header::CONTENT_TYPE, js)],
+                include_str!("../../../apps/symbia/modules/bridge.js"),
+            )
+                .into_response());
+        }
+        "/mark.svg" => {
+            return Ok((
+                [(header::CONTENT_TYPE, "image/svg+xml")],
+                include_str!("mark.svg"),
+            )
+                .into_response());
+        }
+        "/connect/authorize" if !site.readonly => {
+            return Ok(Html(consent::consent(&site)).into_response());
+        }
+        "/connect/consent.js" if !site.readonly => {
+            return Ok(([(header::CONTENT_TYPE, js)], include_str!("consent.js")).into_response());
+        }
+        "/connect/consent-form.js" if !site.readonly => {
+            return Ok((
+                [(header::CONTENT_TYPE, js)],
+                include_str!("consent-form.js"),
+            )
+                .into_response());
+        }
+        "/connect/consent.css" if !site.readonly => {
+            return Ok((
+                [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                include_str!("consent.css"),
+            )
+                .into_response());
+        }
+        _ => {}
+    }
+    if path == "/editor/ready.html" && !site.readonly {
+        return Ok(Html("<!doctype html><title>Symbia</title>").into_response());
+    }
+    if let Some(file) = path.strip_prefix("/editor/") {
+        if site.readonly {
             return Err(missing());
         }
-        let mime = match *file {
-            "reader.js" | "symbia_web.js" => "text/javascript; charset=utf-8",
-            "symbia_web_bg.wasm" => "application/wasm",
-            "IBMPlexSans-OFL.txt" | "NotoSansSC-OFL.txt" => "text/plain; charset=utf-8",
-            _ => return Err(missing()),
-        };
-        return stream(&directory().join(version).join(file), req.headers(), mime).await;
+        let mime = asset_type(file).ok_or_else(missing)?;
+        return stream(&editor_dir().join(file), req.headers(), mime).await;
     }
-    let params: HashMap<String, String> =
-        url::form_urlencoded::parse(req.uri().query().unwrap_or_default().as_bytes())
-            .into_owned()
-            .collect();
     if !site.readonly && first == "connect" {
         match parts.as_slice() {
-            ["connect", "setup.js"] => {
-                return Ok((
-                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-                    include_str!("connect.js"),
-                )
-                    .into_response());
-            }
-            ["connect", "setup.css"] => {
-                return Ok((
-                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("connect.css"),
-                )
-                    .into_response());
-            }
             ["connect", "profiles"] => {
                 let catalog = site.release.as_ref().ok_or_else(missing)?;
                 return Ok(Json(&catalog.profiles).into_response());
@@ -232,34 +326,40 @@ pub async fn serve(State(site): State<Site>, req: Request) -> Result<Response> {
             _ => {}
         }
     }
-    if !site.readonly && parts == ["connect", "authorize"] {
-        return Ok(Html(html::consent(&site)).into_response());
+
+    if let Some(to) = permalink(&site, &parts).await? {
+        return Ok(axum::response::Redirect::to(&format!("/#/{to}")).into_response());
     }
-    if parts == ["connect"] {
-        let body = html::connect(&site);
-        return Ok(Html(html::shell(&site, path, "连接 Agent", &body, true)).into_response());
+    let file = &path[1..];
+    if parts.len() > 1 && !matches!(first, "assets" | "facades") && !first.starts_with("browser.") {
+        return Err(missing());
     }
-    if parts.len() == 1
-        && !site.readonly
-        && let Some((title, body)) = html::workspace(&site, first)
-    {
-        return Ok(Html(html::shell(&site, path, title, &body, true)).into_response());
-    }
-    match html::page(&site, &parts, &params).await {
-        Ok((title, content)) => {
-            Ok(Html(html::shell(&site, path, &title, &content, true)).into_response())
+    let mime = asset_type(file).ok_or_else(missing)?;
+    stream(&web_dir().join(file), req.headers(), mime).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_static_assets_are_served() {
+        assert_eq!(
+            asset_type("browser.7d321/runtime.js"),
+            Some("text/javascript; charset=utf-8")
+        );
+        for name in [
+            "../test.js",
+            "/test.js",
+            "C:/src.js",
+            "..\\app.js",
+            "%2e%2e/test.js",
+            "a//b.js",
+            "a.html",
+            "a.tsx",
+            ".env",
+            "app.js.gz",
+        ] {
+            assert!(asset_type(name).is_none(), "{name}");
         }
-        Err(p) if p.status == 404 => Ok((
-            StatusCode::NOT_FOUND,
-            Html(html::shell(
-                &site,
-                path,
-                "内容不可用",
-                "<p>链接可能已失效，或内容正在复核。</p><a href='/'>返回社区</a>",
-                false,
-            )),
-        )
-            .into_response()),
-        Err(p) => Err(p),
     }
 }

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs>
+    <linearGradient id="blue" x1="0" y1="1" x2=".8" y2="0"><stop stop-color="#183ba7"/><stop offset="1" stop-color="#59baff"/></linearGradient>
+    <linearGradient id="prism" x1=".18" y1=".2" x2=".66" y2=".9"><stop stop-color="#ee5954"/><stop offset=".42" stop-color="#9658d9"/><stop offset="1" stop-color="#2788fe"/></linearGradient>
+  </defs>
+    <rect width="32" height="32" rx="9" fill="url(#blue)"/>
+    <path d="M10 10.5 15.5 16 10 21.5M17.5 21.5H23" fill="none" stroke="white" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/></svg>

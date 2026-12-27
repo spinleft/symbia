@@ -127,6 +127,20 @@ pub async fn action(db: &mut Db, actor: &Actor<'_>, request: &Action<'_>) -> Res
         u
     );
     let mode = s(&user, "mode");
+    if matches!(
+        request.route,
+        "/experiences/{id}" | "/experiences/{id}/edit"
+    ) && let Some(expected) = d.get("expectedRevision")
+    {
+        let current = one!(
+            db,
+            "SELECT revision FROM experiences WHERE owner=$1 AND id=$2 FOR UPDATE",
+            u,
+            t
+        );
+        check(!current.is_null(), 404, "Experience unavailable")?;
+        check(current["revision"] == *expected, 412, "Experience changed")?;
+    }
     match request.route {
         "/experiences/mode" => {
             let m = s(d, "mode");
@@ -250,6 +264,7 @@ pub async fn action(db: &mut Db, actor: &Actor<'_>, request: &Action<'_>) -> Res
             }
             let mut note = d.clone();
             note.as_object_mut().unwrap().remove("eventId");
+            note.as_object_mut().unwrap().remove("expectedRevision");
             let mut receipt = save_note(
                 db,
                 u,

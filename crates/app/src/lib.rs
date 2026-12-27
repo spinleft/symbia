@@ -70,9 +70,10 @@ mod account;
 mod actions;
 pub mod automation;
 pub mod community;
+pub mod pending;
 pub mod personal;
 pub mod proposals;
-pub use account::{account, dashboard, runs};
+pub use account::{account, dashboard, notification_page, runs};
 pub use actions::apply;
 pub use personal::alerts;
 

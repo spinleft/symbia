@@ -1,4 +1,5 @@
 use super::*;
+use symbia_app::pending;
 
 fn iso(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -326,7 +327,8 @@ async fn toggle(db: &mut Db, a: &Auth, u: &str, key: &str, paused: bool) -> Resu
 async fn review(db: &mut Db, u: &str, key: &str, d: &V, enabled: bool) -> Result<V> {
     let draft = one!(
         db,
-        "SELECT job_id,action,title,body,status,revision FROM automation_drafts WHERE owner=$1 AND id=$2 FOR UPDATE",
+        "SELECT job_id,action,title,body,status,revision,links,pending_image_list(id,NULL) AS images
+         FROM automation_drafts WHERE owner=$1 AND id=$2 FOR UPDATE",
         u,
         key
     );
@@ -337,6 +339,9 @@ async fn review(db: &mut Db, u: &str, key: &str, d: &V, enabled: bool) -> Result
         "Draft changed. Refresh before reviewing.",
     )?;
     let revision = d["revision"].as_i64().ok_or_else(Problem::invalid)?;
+    if d["action"] != "edit" {
+        pending::ensure_review_ready(db, u, &format!("pending:draft/{key}/{revision}")).await?;
+    }
     if d["action"] == "ignore" {
         run!(
             db,
@@ -348,10 +353,35 @@ async fn review(db: &mut Db, u: &str, key: &str, d: &V, enabled: bool) -> Result
     }
     check(enabled, 403, "Experience saving disabled")?;
     verify(db, u, s(&draft, "job_id")).await?;
+    let post = draft["action"] == "post";
+    let destination = pending::Automation(key);
+    let images = pending::review_images(db, destination, post, &draft["images"], d).await?;
+    check(
+        post || (d.get("links").is_none() && d.get("confirmLinks").is_none()),
+        400,
+        "References require a post draft",
+    )?;
+    if draft["links"]
+        .as_array()
+        .is_some_and(|links| !links.is_empty())
+    {
+        check(
+            if d["action"] == "edit" {
+                d.get("links").is_some()
+            } else {
+                d["confirmLinks"] == true
+            },
+            400,
+            "Review the attached references first",
+        )?;
+    }
     let text = if d["action"] == "edit" { d } else { &draft };
     let (title, body) = (s(text, "title"), s(text, "body"));
     safe_summary(&json!([title, body]))?;
-    let note = if draft["action"] == "post" {
+    let links = text.get("links").cloned().unwrap_or_else(|| json!([]));
+    let note = if post {
+        safe_summary(&links)?;
+        pending::verify_links(db, &links).await?;
         None
     } else {
         Some(
@@ -365,13 +395,16 @@ async fn review(db: &mut Db, u: &str, key: &str, d: &V, enabled: bool) -> Result
     if d["action"] == "edit" {
         run!(
             db,
-            "UPDATE automation_drafts SET title=$3,body=$4,revision=revision+1 WHERE owner=$1 AND id=$2",
+            "UPDATE automation_drafts SET title=$3,body=$4,links=$5,revision=revision+1 WHERE owner=$1 AND id=$2",
             u,
             key,
             title,
-            body
+            body,
+            &links
         );
-        return Ok(json!({"id":key,"revision":revision+1,"status":"pending"}));
+        return Ok(
+            json!({"id":key,"revision":revision+1,"status":"pending","images":images,"links":links}),
+        );
     }
     check(
         d["action"] == "approve" && d["confirmed"] == true,
@@ -383,9 +416,11 @@ async fn review(db: &mut Db, u: &str, key: &str, d: &V, enabled: bool) -> Result
         result["duplicate"] =
             symbia_app::personal::save_note(db, u, "", &note, "manual").await?["duplicate"].clone();
     } else {
-        let data = parse("/items", &json!({"title":title,"body":body}))
+        let data = parse("/items", &json!({"title":title,"body":body,"links":links}))
             .map_err(|_| Problem::new(400, "Review the post before publishing"))?;
-        result["itemId"] = symbia_app::community::create(db, u, &data, None).await?["id"].clone();
+        let item = symbia_app::community::create(db, u, &data, None).await?;
+        destination.publish(db, s(&item, "id")).await?;
+        result["itemId"] = item["id"].clone();
     }
     run!(
         db,
@@ -445,7 +480,8 @@ async fn state(db: &mut Db, u: &str, mode: &str) -> Result<V> {
     let drafts = rows!(
         db,
         r#"SELECT id,job_id AS "jobId",action,title,body,original_title AS "originalTitle",
-        original_body AS "originalBody",revision,status,item_id AS "itemId",
+        original_body AS "originalBody",revision,status,item_id AS "itemId",links,pending_image_list(id,NULL) AS images,
+        EXISTS(SELECT FROM composer_drafts WHERE owner=$1 AND slot='pending:draft/'||automation_drafts.id||'/'||automation_drafts.revision) AS editing,
         to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt"
         FROM automation_drafts WHERE owner=$1 ORDER BY created_at DESC,id"#,
         u
@@ -458,7 +494,7 @@ async fn state(db: &mut Db, u: &str, mode: &str) -> Result<V> {
 
 pub(super) async fn apply(db: &mut Db, a: &Auth, u: &str, user: &V, req: &Action<'_>) -> Result<V> {
     let (route, t, d) = (req.route, req.target, req.data);
-    let mode = mode(req.demo);
+    let mode = mode();
     let save = user["mode"] != "off";
     match route {
         "/automations" => return state(db, u, &mode).await,

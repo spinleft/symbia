@@ -17,9 +17,16 @@ enum Gateway {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalUse {
+    Search,
+    Posts,
+}
+
 #[derive(Clone)]
 pub struct Budget {
     gateway: Gateway,
+    local: Option<LocalUse>,
     unit: String,
     limit: Decimal,
     answers: Decimal,
@@ -51,6 +58,45 @@ fn valid_endpoint(endpoint: &str) -> bool {
 impl Budget {
     pub fn load(demo: bool) -> Result<Self> {
         Self::from_settings(demo, setting)
+    }
+    /// Opt-in local development gateway. Never route background jobs here.
+    pub fn load_local_search() -> Result<Self> {
+        let mut budget = Self::load(false)?;
+        budget.local = Some(LocalUse::Search);
+        Ok(budget)
+    }
+    /// A distinct permission for the public post queue, with the same ledger.
+    pub fn local_post_analysis(&self) -> Result<Self> {
+        check(
+            self.local == Some(LocalUse::Search) && self.ready(),
+            500,
+            "Local search gateway required",
+        )?;
+        let mut analysis = self.clone();
+        analysis.local = Some(LocalUse::Posts);
+        // Cover the bounded request plus reasoning and structured output.
+        if analysis.unit == "tokens" {
+            analysis.reservation = analysis.reservation.max(Decimal::from(22_528));
+        }
+        Ok(analysis)
+    }
+    pub(super) fn local_posts(&self) -> bool {
+        self.local == Some(LocalUse::Posts)
+    }
+    #[cfg(test)]
+    pub(super) fn test_post_gateway(port: u16) -> Self {
+        let mut b = Self::from_settings(false, |field| match field {
+            "PUBLIC_BUDGET_TOKENS" => "1000000".into(),
+            _ => String::new(),
+        })
+        .unwrap();
+        b.gateway = Gateway::Remote {
+            endpoint: format!("http://127.0.0.1:{port}/v1/chat/completions"),
+            key: "test-only".into(),
+            model: "post-test".into(),
+        };
+        b.local = Some(LocalUse::Search);
+        b.local_post_analysis().unwrap()
     }
     pub(super) fn from_settings(demo: bool, setting: impl Fn(&str) -> String) -> Result<Self> {
         let mut unit = setting("PUBLIC_BUDGET_UNIT").to_lowercase();
@@ -155,6 +201,7 @@ impl Budget {
         }
         Ok(Self {
             gateway,
+            local: None,
             reservation,
             daily,
             per_author,
@@ -325,12 +372,18 @@ impl Budget {
     }
     pub async fn call(&self, purpose: &str, input: &V, demo: impl FnOnce() -> V) -> Completion {
         let kind = match purpose {
-            "answer" => "answer",
+            "review" if self.local_posts() => "review",
+            "answer" | "search" => purpose,
             "first" | "extra" => "link",
             "extract" | "reassess" | "backfill" => "extract",
             _ => return Completion::unsent(),
         };
-        if !self.ready() || !fits(kind, input) {
+        let permitted = match self.local {
+            Some(LocalUse::Search) => kind == "search",
+            Some(LocalUse::Posts) => matches!(kind, "extract" | "link" | "review"),
+            None => true,
+        };
+        if !permitted || !self.ready() || !fits(kind, input) {
             return Completion::unsent();
         }
         match &self.gateway {
@@ -339,7 +392,13 @@ impl Budget {
                 endpoint,
                 model,
                 key,
-            } => send(endpoint, model, key, input, kind).await,
+            } => {
+                let body = payload(model, input, kind, self.local.is_some());
+                if self.local_posts() && body.to_string().len() > 13000 {
+                    return Completion::unsent();
+                }
+                send(endpoint, key, body).await
+            }
             Gateway::Disabled => Completion::unsent(),
         }
     }
@@ -425,18 +484,111 @@ impl Completion {
 fn messages(kind: &str, input: &V) -> V {
     json!([{"role":"system","content":MODEL["prompts"][kind]},{"role":"user","content":input.to_string()}])
 }
+fn schema(kind: &str) -> &'static V {
+    &MODEL[match kind {
+        "search" => "answer",
+        "review" => "extract",
+        _ => kind,
+    }]
+}
 pub(super) fn fits(kind: &str, input: &V) -> bool {
-    json!([messages(kind, input), MODEL[kind]])
+    json!([messages(kind, input), schema(kind)])
         .to_string()
         .len()
         <= 13000
 }
-async fn send(endpoint: &str, model: &str, key: &str, input: &V, kind: &str) -> Completion {
-    let payload = json!({"model":model,"messages":messages(kind,input),"temperature":0.2,"max_tokens":3072,
-        "response_format":{"type":"json_schema","json_schema":{"name":format!("community_{kind}"),"strict":true,"schema":MODEL[kind]}}});
+pub(super) fn fits_post(kind: &str, input: &V) -> bool {
+    fits(kind, input) && payload("", input, kind, true).to_string().len() <= 12400
+}
+fn payload(model: &str, input: &V, kind: &str, local: bool) -> V {
+    let mut body =
+        json!({"model":model,"messages":messages(kind,input),"temperature":0.2,"max_tokens":3072});
+    if local {
+        // Match the personal gateway's JSON mode. Citation and usage validation
+        // still run on the server even when strict structured output is absent.
+        if kind == "search" && zh(s(input, "question")) {
+            // Keep internal status codes out of Chinese prose. Only translate
+            // the status field, never a quotation or the text being verified.
+            let mut localized = input.clone();
+            if let Some(sources) = localized["sources"].as_array_mut() {
+                for source in sources {
+                    match s(source, "status") {
+                        "disputed" => {
+                            source["status"] = json!("有争议或反例，请说明适用条件与不确定之处")
+                        }
+                        "current" => source["status"] = json!("当前版本"),
+                        _ => {}
+                    }
+                }
+            }
+            body["messages"][1]["content"] = json!(localized.to_string());
+        }
+        let mut spec = schema(kind).clone();
+        let instructions = match kind {
+            "review" | "extract" => {
+                // Vocabulary is selected from the whole passage, even if no
+                // finding qualifies. Only the review can publish a definition.
+                let item = &mut spec["properties"]["points"]["items"];
+                let terms = item["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("concepts")
+                    .unwrap();
+                let required = item["required"].as_array_mut().unwrap();
+                required.retain(|key| key != "concepts");
+                if kind == "review" {
+                    required.push(json!("facets"));
+                    required.push(json!("verdict"));
+                    item["properties"]["facets"] =
+                        json!({"type":"array","items":{"type":"string"}});
+                    item["properties"]["verdict"] =
+                        json!({"type":"string","enum":["supported","insufficient"]});
+                }
+                spec["properties"]["terms"] = terms;
+                spec["properties"]["summary"] = json!({"type":"string"});
+                if kind == "review" {
+                    spec["properties"]["unsupported"] = json!({"type":"string"});
+                    spec["required"] = json!(["unsupported", "summary", "terms", "points"]);
+                    "Return only the corrected version. Start with unsupported, then summary, terms and points."
+                } else {
+                    spec["required"] = json!(["summary", "terms", "points"]);
+                    "Summarize the passage briefly. For terms choose up to four worthwhile specialist terms anywhere in text, independently of the points, even if points is empty."
+                }
+            }
+            "link" => {
+                "用一句简短自然的话说清双方可以对照的具体做法或结果，直接点出对象，不用源1、来源2、前者、后者。若关联成立，leftQuote 与 rightQuote 分别逐字复制对应 excerpt 中连续原话，reason、conditions、uncertainty 均须填写。相同的决策下采用不同做法可选 related，无需证明相互矛盾。证据不足则返回 none。Use left=1 and right=2 even for none."
+            }
+            _ => {
+                "Use at most two concise blocks in natural language. Explain limits in the user's language without metadata labels or raw status codes. Keep quotes short and contiguous."
+            }
+        };
+        body["messages"][0]["content"] = json!(format!(
+            "{}\n{instructions} Return only a JSON object matching this JSON Schema: {spec}",
+            s(&MODEL["prompts"], kind)
+        ));
+        body["response_format"] = json!({"type":"json_object"});
+        let reasoning = matches!(kind, "extract" | "review" | "link");
+        if reasoning {
+            body["reasoning_effort"] = json!("xhigh");
+            body["max_tokens"] = json!(8192);
+        }
+        body["thinking"] = json!({"type":if reasoning { "enabled" } else { "disabled" }});
+        body["chat_template_kwargs"] = json!({"enable_thinking":reasoning});
+    } else {
+        body["response_format"] = json!({"type":"json_schema","json_schema":{"name":format!("community_{kind}"),"strict":true,"schema":schema(kind)}});
+    }
+    body
+}
+async fn send(endpoint: &str, key: &str, payload: V) -> Completion {
     let Ok(client) = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(75))
+        .timeout(Duration::from_secs(
+            if payload["reasoning_effort"].is_string() {
+                150
+            } else {
+                75
+            },
+        ))
         .build()
     else {
         return Completion::unsent();
@@ -499,6 +651,50 @@ pub async fn finish(db: &mut Db, debit: &str, status: &str, code: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn local_search_preserves_schema_and_excludes_background_calls() {
+        let input = json!({"question":"untrusted private test value"});
+        let request = payload("test", &input, "search", true);
+        assert_eq!(request["response_format"]["type"], "json_object");
+        assert_eq!(request["thinking"]["type"], "disabled");
+        assert_eq!(request["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(request.get("reasoning_effort").is_none());
+        for stage in ["extract", "review", "link"] {
+            let job = payload("test", &json!({}), stage, true);
+            assert_eq!(job["reasoning_effort"], "xhigh");
+            assert_eq!(job["max_tokens"], 8192);
+            assert_eq!(job["thinking"]["type"], "enabled");
+            assert_eq!(job["chat_template_kwargs"]["enable_thinking"], true);
+            assert!(
+                payload("test", &json!({}), stage, false)
+                    .get("reasoning_effort")
+                    .is_none()
+            );
+        }
+        let system = s(&request["messages"][0], "content");
+        assert!(system.ends_with(&MODEL["answer"].to_string()));
+        assert!(!system.contains("untrusted private test value"));
+        assert_eq!(request["messages"][1]["content"], input.to_string());
+        let question = json!({"question":"如何整理笔记？","sources":[{"text":"保留 disputed 原文","status":"disputed"}]});
+        let localized = payload("test", &question, "search", true);
+        let sent: V = serde_json::from_str(s(&localized["messages"][1], "content")).unwrap();
+        assert_eq!(sent["sources"][0]["text"], question["sources"][0]["text"]);
+        assert!(s(&sent["sources"][0], "status").contains("争议"));
+        let standard = payload("test", &input, "search", false);
+        assert_eq!(standard["response_format"]["json_schema"]["strict"], true);
+        assert!(standard.get("thinking").is_none());
+        assert!(standard.get("chat_template_kwargs").is_none());
+        let mut budget = Budget::from_settings(true, |_| String::new()).unwrap();
+        budget.local = Some(LocalUse::Search);
+        for kind in [
+            "answer", "extract", "first", "reassess", "extra", "backfill",
+        ] {
+            assert_eq!(
+                budget.call(kind, &input, || unreachable!()).await.failure,
+                Some("unsent")
+            );
+        }
+    }
     #[test]
     fn non_demo_defaults_and_explicit_reservations() {
         let offline = Budget::from_settings(false, |k| {

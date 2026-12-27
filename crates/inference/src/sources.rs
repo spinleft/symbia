@@ -212,7 +212,7 @@ pub(super) async fn context(db: &mut Db, d: &V) -> Result<Vec<V>> {
           WHERE l.item=$1 AND l.version=$2 AND l.purpose='evidence' AND l.state='current'
           UNION ALL
           SELECT r.* FROM source_refs r JOIN comments c ON c.id=r.source_id AND c.item=r.item
-          WHERE r.active AND r.item=$1 AND r.kind='comment' AND (c.question_id IS NULL OR c.question_id=$3)
+          WHERE r.active AND r.item=$1 AND r.kind='comment' AND c.question_id=$3
         ) inputs WHERE NOT EXISTS(SELECT 1 FROM claims c WHERE c.source_ref=inputs.id)
         ORDER BY (kind='item') DESC,created_at DESC,id LIMIT 3",
         item,
@@ -226,6 +226,8 @@ pub(super) async fn context(db: &mut Db, d: &V) -> Result<Vec<V>> {
     ));
     let ranked = candidates(db, s(&parent, "id"), "", &terms, Some(q)).await?;
     // Prefer precise point dependencies over a whole-document fallback.
+    // Unreviewed comments require an explicit link to this question or a
+    // selected supplement. General comments can still contribute ranked facts.
     related.retain(|v| !ranked.iter().any(|x| x["id"] == v["id"]));
     related.extend(ranked);
     for r in related {

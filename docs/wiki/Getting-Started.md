@@ -17,17 +17,16 @@
 
 ### 在本机体验
 
-本机演示使用模拟身份和模型。请使用独立的本地 PostgreSQL 17 数据库和虚构材料。准备 Rust 工具链后，在仓库根目录执行。
+Windows 联调使用测试账号和独立的本地 PostgreSQL 17 数据库。先按 [NSH 客户端指南](https://github.com/spinleft/symbia/blob/main/apps/symbia/README.md)准备本机环境，再从仓库根目录运行。
 
 ```powershell
-createdb symbia_demo
-rustup target add wasm32-unknown-unknown
-cargo install --locked wasm-bindgen-cli --version 0.2.130
-cargo run --locked --release -p xtask -- web
-$env:SYMBIA_DEMO_DATABASE_URL = "postgres://localhost/symbia_demo"
-cargo run --locked --release -p symbia-server -- --demo
+./tools/local/nsh-install.ps1
+./tools/local/dev.ps1 Start
+./tools/local/nsh.ps1 Web
 ```
 
-打开[本机首页](http://localhost:3000/)，切换演示身份，自己添加内容。可以再切换一个身份给第一篇文章写评论。本机演示不需要 GitHub 凭据。正式站点的注册与授权应另行验证。
+打开[实时预览](http://127.0.0.1:4175/#/)，查看测试帖子或切换测试账号。请只使用虚构资料。运行中的 Rust 后端使用本机 4174 端口。
+
+手册中使用 `http://localhost:3000` 的链接指向另一个[空库演示](https://github.com/spinleft/symbia/blob/main/README.zh-CN.md#本地体验)。该演示使用模拟身份和模型。若要连接自己的实例，请将链接中的主机与端口替换为对应站点地址。
 
 [构建与验收](https://github.com/spinleft/symbia/blob/main/docs/deployment/rust.md) · [连接自己的 Agent](MCP.md)

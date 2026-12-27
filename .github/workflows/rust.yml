@@ -37,29 +37,33 @@ jobs:
           echo "SYMBIA_VIPS_LIBRARY=$RUNNER_TEMP/codec/lib/libvips-cpp.so.8.18.8" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
       - run: cargo build --locked -p symbia-server -p symbia-worker -p symbia-mcp
-      - run: cargo test --locked -- --include-ignored --skip github_live --skip desktop_authorization_and_attempt_round_trip
+      - run: cargo test --locked -- --include-ignored --skip github_live
       - run: cargo run --locked -p xtask -- wiki
       - name: Verify native Agent marketplace generation
         run: |
           cargo build --release --locked -p symbia-mcp
           python3 scripts/test_agent_marketplace.py
-      - name: Build the browser client without server dependencies
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check NSH and package the Web frontend
         run: |
-          rustup target add wasm32-unknown-unknown
-          version="$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
-          cargo install --locked wasm-bindgen-cli --version "$version"
-          cargo run --locked --release -p xtask -- web
-          cargo tree -p symbia-web --target wasm32-unknown-unknown --locked > target/browser-tree.txt
-          if grep -E 'sqlx|symbia-(postgres|identity|app|inference|server|worker|personal|images) ' target/browser-tree.txt; then exit 1; fi
+          sh scripts/nsh-linux.sh "$RUNNER_TEMP/sdk" web
+          export PATH="$RUNNER_TEMP/sdk/nsh/bin:$PATH"
+          nsh check apps/symbia
+          nsh test apps/symbia
+          node --test "tools/browser/*.test.mjs" tools/local/nsh-preview.test.mjs
+          nsh package --offline --target web apps/symbia -o target/nsh-package
+          test -s target/nsh-package/Symbia/index.html
       - name: Install the external browser test runner
         run: |
           npm install --prefix tools/browser --no-save --package-lock=false playwright@1.66.0
           node tools/browser/node_modules/playwright/cli.js install --with-deps chromium
-      - name: Check a clean demo, consent, desktop client and GPUI workflows
+      - name: Verify a fresh demo, native consent, Agent publishing and packaged NSH Web
         env:
           SYMBIA_DEMO_DATABASE_URL: postgres://symbia:rust-ci@127.0.0.1:5432/browser_demo
           SYMBIA_READER_TEST_URL: http://127.0.0.1:3386
-          SYMBIA_DESKTOP_TEST_URL: http://127.0.0.1:3386
+          SYMBIA_NSH_DIR: target/nsh-package/Symbia
           SYMBIA_NATIVE_AUTH: "on"
           PORT: 3386
           PUBLIC_WORKER: "off"
@@ -73,48 +77,38 @@ jobs:
           server=$!
           trap 'kill "$server"' EXIT
           curl --retry 15 --retry-connrefused --retry-delay 1 -fsS "$SYMBIA_READER_TEST_URL/healthz"
-          node tools/browser/connect.mjs
-          node tools/browser/gpui-smoke.mjs
-          node tools/browser/gpui-workspace-smoke.mjs
           node tools/browser/consent.mjs
-          node tools/browser/rust-web-live.mjs --write-demo
-          cargo test --locked -p symbia-client --lib desktop_authorization_and_attempt_round_trip -- --ignored
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: browser-fixtures
-          path: |
-            target/connect
-            target/gpui-smoke
-            target/gpui-workspace
-            target/gpui-live
+          node tools/browser/agent-roundtrip.mjs --write-demo
+          node tools/browser/nsh-live.mjs
 
-  desktop:
+  native:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        include:
+          - os: windows-latest
+            target: windows
+          - os: ubuntu-24.04
+            target: android
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - if: runner.os == 'Windows'
+        run: ./tools/local/nsh-install.ps1
       - if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libssl-dev libasound2-dev libvulkan-dev libclang-dev
-      - run: cargo test --locked -p symbia-client -p symbia-ui -p symbia-desktop
-      - if: runner.os == 'Windows'
-        run: ./scripts/gpui-package.ps1
-      - if: runner.os != 'Windows'
-        run: bash scripts/gpui-package.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: symbia-desktop-${{ runner.os }}-${{ runner.arch }}
-          path: target/packages/symbia-desktop-*
-          if-no-files-found: error
+          sh scripts/nsh-linux.sh "$RUNNER_TEMP/sdk" android
+          echo "$RUNNER_TEMP/sdk/nsh/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+      # Verify platform toolchains without installing an app or distributing a debug signature.
+      - run: node scripts/package-native.mjs ${{ matrix.target }} --check
 
   container:
     runs-on: ubuntu-latest
@@ -146,7 +140,10 @@ jobs:
           trap 'stack down --volumes' EXIT
           stack up --no-build -d --wait --wait-timeout 120
           curl --retry 20 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:3000/healthz
-          curl -fsS http://127.0.0.1:3000/ | grep -q '暂无公开内容'
+          curl -fsS "$SITE_URL/" -o index.html
+          grep -Fq 'id="nsh-app"' index.html
+          curl -fsS "$SITE_URL/editor/index.html" -o editor.html
+          test -s editor.html
           curl -fsS http://127.0.0.1:3000/api/v1/graph | jq -e '.claims == [] and .relations == []'
           curl -fsS http://127.0.0.1:3000/api/v1/state | jq -e '.items == [] and ([.users[] | select(.id != "symbia")] | length == 0)'
           stack exec -T web sh -ec '
@@ -167,13 +164,11 @@ jobs:
           curl -fsS "$SITE_URL/connect/manifest.sig" -o second.sig
           cmp first.sig second.sig
           stack exec -T web symbia-mcp --sync-client "$SITE_URL" codex /tmp/test-kit --trust-key "$key"
-          curl -fsS http://127.0.0.1:3000/new | grep -q data-workspace
-          curl -fsS http://127.0.0.1:3000/connect | grep -q 'symbia-mcp --prepare-plugin'
-          tag=$(stack exec -T web cat target/gpui-web/current.txt)
-          [[ $tag =~ ^[0-9a-f]{24}$ ]]
+          wasm=$(grep -Eo 'nsh\.[0-9a-f]+\.wasm' index.html | sort -u)
+          [[ $wasm =~ ^nsh\.[0-9a-f]+\.wasm$ ]]
           for codec in br gzip; do
             curl -fsS -D headers.txt -H "Accept-Encoding: $codec" \
-              "http://127.0.0.1:3000/gpui/$tag/symbia_web_bg.wasm" -o bundle.wasm
+              "$SITE_URL/$wasm" -o bundle.wasm
             grep -i "^content-encoding: $codec" headers.txt
             grep -i '^content-type: application/wasm' headers.txt
             test -s bundle.wasm
@@ -191,7 +186,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [services, container]
+    needs: [services, native, container]
     if: github.repository == 'spinleft/symbia' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20

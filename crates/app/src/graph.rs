@@ -4,25 +4,45 @@ use super::*;
 pub(super) async fn link(db: &mut Db, t: &str, v: i32, d: &V) -> Result<()> {
     let mut links = d["links"].as_array().cloned().unwrap_or_default();
     links.sort_by(|a, b| s(a, "target").cmp(s(b, "target")));
+    // An author adding a new link may keep existing citations to an earlier
+    // revision. Carry those exact records forward with their original version
+    // and status. All additions and changes require a current, visible target.
+    let previous = if v > 1 && !links.is_empty() {
+        rows!(
+            db,
+            "SELECT target,target_version AS version,purpose,note FROM item_links WHERE item=$1 AND version=$2",
+            t,
+            v - 1
+        )
+    } else {
+        Vec::new()
+    };
     for l in links {
         let target = s(&l, "target");
         check(t != target, 400, "Self reference")?;
-        let current = one!(
-            db,
-            "SELECT version,evidence_current(id,version) AS supported FROM items WHERE id=$1 AND status NOT IN ('withdrawn','draft') FOR SHARE",
-            target
-        );
-        check(!current.is_null(), 404, "Source unavailable")?;
-        check(
-            l["purpose"] != "evidence" || current["supported"] == true,
-            409,
-            "Cited evidence is no longer current.",
-        )?;
-        check(
-            current["version"] == l["version"],
-            409,
-            "Source changed. Review the current version.",
-        )?;
+        if !previous.iter().any(|old| {
+            old["target"] == l["target"]
+                && old["version"] == l["version"]
+                && old["purpose"] == l["purpose"]
+                && s(old, "note") == s(&l, "note")
+        }) {
+            let current = one!(
+                db,
+                "SELECT version,evidence_current(id,version) AS supported FROM items WHERE id=$1 AND status NOT IN ('withdrawn','draft') FOR SHARE",
+                target
+            );
+            check(!current.is_null(), 404, "Source unavailable")?;
+            check(
+                l["purpose"] != "evidence" || current["supported"] == true,
+                409,
+                "Cited evidence is no longer current.",
+            )?;
+            check(
+                current["version"] == l["version"],
+                409,
+                "Source changed. Review the current version.",
+            )?;
+        }
         check(
             run!(
                 db,

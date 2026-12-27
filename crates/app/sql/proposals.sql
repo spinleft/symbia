@@ -1,6 +1,8 @@
 SELECT jsonb_strip_nulls(jsonb_build_object(
     'id',p.id,'status',p.status,'revision',p.revision,
     'target',p.target,'publicPayload',p.public_payload,'reason',p.reason,
+    'images',pending_image_list(NULL,p.id),
+    'editing',EXISTS(SELECT FROM composer_drafts WHERE owner=p.owner AND slot='pending:proposal/'||p.id||'/'||p.revision),
     'space',p.space,'client',coalesce(t.name,m.name,p.connection),
     'createdAt',p.created_at,'expiresAt',p.expires_at,
     'targetTitle',CASE p.target->>'action'
