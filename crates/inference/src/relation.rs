@@ -160,14 +160,14 @@ pub(super) async fn publish(
                     && valid(s(v, "proposition"), 240)
                     && matches!(s(v, "point_kind"), "method" | "report" | "observation")
             });
-        run!(db,"INSERT INTO relations(left_claim,right_claim,kind,reason,conditions,uncertainty,same_proposition,disputed)
-           VALUES($1,$2,$3,$4,$5,$6,$8,$3='conflicts' OR EXISTS(
+        run!(db,"INSERT INTO relations(left_claim,right_claim,kind,reason,conditions,uncertainty,same_proposition,inference_debit,disputed)
+           VALUES($1,$2,$3,$4,$5,$6,$8,$9,$3='conflicts' OR EXISTS(
                SELECT 1 FROM evidence WHERE item=ANY($7::text[]) AND outcome IN ('failure','challenge')
                   AND (claim_id IS NULL OR claim_id IN ($1,$2))) OR EXISTS(
                SELECT 1 FROM practice_links p JOIN practices pr ON pr.id=p.practice
                WHERE p.item=ANY($7::text[]) AND NOT pr.withdrawn AND pr.entry->>'outcome'='failure'
                   AND (p.claim_id IS NULL OR p.claim_id IN ($1,$2))))
-           ON CONFLICT DO NOTHING",left,right,kind,s(output,"reason"),s(output,"conditions"),s(output,"uncertainty"),items,same);
+           ON CONFLICT DO NOTHING",left,right,kind,s(output,"reason"),s(output,"conditions"),s(output,"uncertainty"),items,same,debit);
     }
     run!(db,"INSERT INTO evaluation_cache(fingerprint,left_claim,right_claim,outcome,expires_at,debit)
         VALUES($1,$2,$3,$4,now()+CASE WHEN $4='none' THEN interval '7 days' ELSE interval '90 days' END,$5)

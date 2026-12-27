@@ -1,6 +1,7 @@
 import { cleanup, Clipboard, computed, Image, openUrl, Scroll, signal, Text, View, windowSize, type JSX } from "nsh"
 import { Input, Select } from "nsh/base"
 import type { Context } from "../core"
+import { guideUrl } from "../domain/connect-profile"
 import { Icon, Status } from "../ui"
 import { Action, body, card, dim, heading, hint, ink, inset, lavender, panel, primary, row, soft, title, wrap } from "../space/shared"
 import { checkService, clients, instructions, loadCatalog, verifyClient, type Catalog, type Profile, type Stage } from "./service"
@@ -103,13 +104,12 @@ function Details(p:{title:string,children?:JSX.Element}) {
   </View>
 }
 
-async function copy(ctx:Context,text:string,note:string,show?:()=>void) {
+async function copy(ctx:Context,text:string,note:string) {
   try {
     const status = await Clipboard.writeText(text)
     if(status!=="failed"){ctx.toast(status==="written"?note:"已请求复制，请检查剪贴板。");return}
   } catch {}
-  show?.()
-  ctx.toast("复制失败，请选择下方文字手动复制。")
+  ctx.toast("复制失败，请选择文字手动复制。")
 }
 
 function Snippet(p:{ctx:Context,value:string,label?:string}) {
@@ -189,7 +189,7 @@ function Manual(p:Setup) {
 
 let manualPreference = false
 function SetupCard(p:Setup) {
-  const {ctx,client,catalog} = p, manual = signal(manualPreference), show = signal(false)
+  const {ctx,client,catalog} = p, manual = signal(manualPreference)
   const modes = ["快速接入","手动配置"]
   return <View style={card}>
     <Banner {...p}/>
@@ -210,13 +210,14 @@ function SetupCard(p:Setup) {
         <Text style={{...body,color:"#a23920"}}>云端客户端需要可访问的 HTTPS 站点，无法连接此本机地址。</Text>
       </If>
       <If when={manual()} else={<View style={{gap:16}}>
-        <Text style={muted}>{"把提示词发给 "+client.name+"，让它帮你配置 Symbia。接入后，你可以直接在对话中搜索社区帖子。"}</Text>
+        <Text style={muted}>{"把下面这句话发给 "+client.name+"，助手会从链接读取完整接入步骤。"}</Text>
+        <Snippet ctx={ctx} value={client.prompt}/>
         <View style={wrap}>
           <Action text="复制接入提示词" icon="copy" solid
-            press={()=>copy(ctx,client.prompt,"已复制，请粘贴到 "+client.name+" 的对话中。",()=>show.set(true))}/>
-          <Action text={show()?"收起提示词":"查看提示词"} icon="down" press={()=>show.update(v=>!v)}/>
+            press={()=>copy(ctx,client.prompt,"已复制，请粘贴到 "+client.name+" 的对话中。")}/>
+          <Action text="查看完整指南" icon="link" press={()=>launch(ctx,guideUrl(catalog.origin,client.id))}/>
         </View>
-        <If when={show()}><Snippet ctx={ctx} value={client.prompt}/></If>
+        <Text style={hint}>助手无法打开链接时，可在「手动配置」中下载接入包，把其中的 INSTALL.txt 发给助手。</Text>
       </View>}>
         <Manual {...p}/>
       </If>

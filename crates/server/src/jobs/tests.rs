@@ -10,7 +10,7 @@ async fn stopping_dispatch_preserves_following_jobs_for_next_worker() {
         symbia_postgres::migrate(&pool).await.unwrap();
         symbia_postgres::seed(&pool,true).await.unwrap();
         let origin="http://127.0.0.1:3000";
-        let site=Site{release:None,local_search:None,local_analysis:None,
+        let site=Site{release:None,local_search:None,local_analysis:None,local_discussion:None,
             auth:Auth::new(pool.clone(),origin,true).unwrap(),pool:pool.clone(),
             origin:origin.to_owned(),demo:true,readonly:false,personal:Mode::Off,
             budget:official::Budget::load(true).unwrap(),wake:Wake::default(),

@@ -8,6 +8,7 @@ license.workspace = true
 symbia-contracts = { workspace = true, features = ["sqlx", "axum"] }
 symbia-mcp = { path = "../mcp" }
 axum.workspace = true
+futures-util = {version="0.3",default-features=false,features=["std"]}
 tower.workspace = true
 reqwest.workspace = true
 sqlx.workspace = true

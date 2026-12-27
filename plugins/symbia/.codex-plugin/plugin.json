@@ -1,6 +1,6 @@
 {
   "name": "symbia",
-  "version": "0.3.0",
+  "version": "0.4.1",
   "description": "Check community evidence, recall or save authorized personal lessons, and prepare contributions for the member to review.",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",

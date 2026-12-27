@@ -77,19 +77,26 @@ pub(super) async fn inbox(State(site): State<Site>, req: Request) -> Result<Resp
         };
         member.user
     };
-    let (count, drafts): (i64, i64) = sqlx::query_as(
+    // The latest visible notification can change even when the unread
+    // total stays the same. Match notification_page's order for ties.
+    let mut db = site.pool.acquire().await?;
+    let (count, latest, revision): (i64, Option<String>, String) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM notices n JOIN items i ON n.item=i.id
             WHERE n.owner=$1 AND NOT n.seen AND i.status NOT IN ('withdrawn','draft')),
-            (SELECT count(*) FROM automation_drafts WHERE owner=$1 AND status='pending')",
+            (SELECT n.id FROM notices n JOIN items i ON n.item=i.id
+             WHERE n.owner=$1 AND i.status NOT IN ('withdrawn','draft')
+             ORDER BY n.created_at DESC,n.id DESC LIMIT 1),
+            (SELECT model_policy_revision::text FROM users WHERE id=$1)",
     )
     .bind(&user.id)
-    .fetch_one(&site.pool)
+    .fetch_one(&mut *db)
     .await?;
-    let mut result =
-        json!({"id":user.id,"admin":user.role=="admin","unread":count,"drafts":drafts});
-    let later = home_composer::deferred(&site.pool, &user.id).await?;
-    if !later.is_empty() {
-        result["later"] = json!(later);
+    let reviews = symbia_app::pending::summary(&mut db, &user.id).await?;
+    let mut result = json!({"id":user.id,"admin":user.role=="admin","unread":count,
+        "latestNoticeId":latest,"drafts":reviews.drafts,"pendingCount":reviews.pending,
+        "experienceRevision":revision});
+    if !reviews.later.is_empty() {
+        result["later"] = json!(reviews.later);
     }
     Ok(private(result))
 }

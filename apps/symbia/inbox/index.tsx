@@ -1,4 +1,4 @@
-import { cleanup, computed, Scroll, signal, Text, View } from "nsh"
+import { cleanup, computed, effect, Scroll, signal, Text, View } from "nsh"
 import type { Context } from "../core"
 import { Icon } from "../ui"
 import { Action, card, date, dim, Empty, enc, heading, hint, ink, lavender, primary, readPath, row, session, soft } from "../space/shared"
@@ -28,11 +28,11 @@ function describe(n:Notice) {
 }
 
 // Actionable reminders reflect current conditions. They never add to the unread count.
-function reminders(state:any, rule:any) {
+function reminders(state:any, rule:any, pending:number) {
   const list:Notice[] = []
   const add = (text:string,title:string,destination:string,glyph:string) =>
     list.push({id:destination,text,title,destination,glyph,read:true})
-  if(state.proposalCount) add("有 "+state.proposalCount+" 项内容待确认","查看助手准备的草稿和建议","/me/pending","inbox")
+  if(pending) add("有 "+pending+" 项内容待确认","查看助手准备的草稿和建议","/me/pending","inbox")
   if(state.hasAttemptAlerts) add("你试过的方法有更新","查看哪些实践需要重新验证","/me/discoveries","experiment")
   if(rule?.pausedForBudget) add("知识整理已暂停","本月额度不足，查看模型与预算","/settings/agent","clock")
   else if(rule?.error==="changed" || (rule?.connectionId && !rule.enabled))
@@ -62,6 +62,19 @@ function List(p:Props) {
     loading:signal(false), failed:signal(false),
   })
   const history = page(), unseen = page()
+  // New notices can move the last row of the first page. Old cursors
+  // would skip the displaced rows or keep a withdrawn notification visible.
+  let anchor = ctx.state().noticeCursor
+  effect(()=>{
+    const cursor = ctx.state()?.noticeCursor
+    if (cursor===anchor) return
+    anchor = cursor
+    for (const list of [history,unseen]) {
+      list.next.set(cursor)
+      list.more.set([])
+      list.failed.set(false)
+    }
+  })
   const current = () => unread() ? unseen : history
   const knownRead = signal(new Set<string>())
   // The bell and full list can be open together. A read-all receipt in
@@ -69,7 +82,7 @@ function List(p:Props) {
   const seen = (n:Notice) => n.read || knownRead().has(n.id) || count()===0
   const entries = computed(()=>{
     const found = new Map<string,Notice>()
-    for(const n of [...latest(),...current().more(),...reminders(ctx.state(),rule())]) {
+    for(const n of [...latest(),...current().more(),...reminders(ctx.state(),rule(),ctx.pendingCount())]) {
       if(tab()==="全部" || (unread() ? !seen(n) : describe(n).kind===tab())) {
         if(!found.has(n.id)) found.set(n.id,n)
       }
@@ -85,7 +98,7 @@ function List(p:Props) {
     next.failed.set(false)
     try {
       const data = await ctx.api("/home/inbox?before="+enc(before)+"&unread="+(next===unseen),undefined,options)
-      if(!active())return
+      if(!active() || next.next()!==before)return
       const rows:Notice[] = data.notifications
       knownRead.update(old=>new Set([...old,...rows.filter(n=>n.read).map(n=>n.id)]))
       next.more.update(old=>[...old,...rows])

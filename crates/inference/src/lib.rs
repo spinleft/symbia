@@ -44,6 +44,9 @@ fn zh(t: &str) -> bool {
 }
 mod sources;
 use sources::*;
+mod discussion;
+mod discussion_jobs;
+pub use discussion_jobs::{next_discussion_seconds, step_discussion};
 mod extract;
 mod graph;
 mod meter;

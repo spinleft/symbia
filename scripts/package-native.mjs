@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { addAndroidCookieFlush } from './android-cookie-flush.mjs'
 
 const root = fileURLToPath(new URL('../',import.meta.url))
 const [target,option] = process.argv.slice(2)
@@ -44,6 +45,7 @@ try {
     manifest.capabilities[key].hosts=hosts.map(host=>host==='127.0.0.1' ? site.hostname : host)
   }
   writeFileSync(config,JSON.stringify(manifest))
+  if (target==='android') addAndroidCookieFlush(app)
   const deployment=join(app,'deployment.ts')
   if (!existsSync(deployment)) throw Error('Missing native deployment settings')
   writeFileSync(deployment,'export const nativeOrigin = '+JSON.stringify(site.origin)+'\n')

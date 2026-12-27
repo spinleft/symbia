@@ -73,7 +73,12 @@ pub(super) async fn run(server: Server) {
             .await
             .unwrap()
     };
-    assert_eq!(badges().await["later"], json!([slot]));
+    let deferred = badges().await;
+    assert_eq!(deferred["later"], json!([slot]));
+    assert_eq!(deferred["pendingCount"], 0);
+    let state = bob.get("/state").await;
+    assert_eq!(state["proposalCount"], 1);
+    assert_eq!(state["pendingCount"], 0);
     assert_eq!(guest.get("/items").await["items"], json!([]));
     assert_eq!(guest.get("/search?q=Discarded").await["items"], json!([]));
     let sources: i64 = sqlx::query_scalar("SELECT count(*) FROM source_refs")
@@ -164,7 +169,10 @@ pub(super) async fn run(server: Server) {
         .await;
     assert_eq!(edited["revision"], 2);
     assert_eq!(edited["images"], images);
-    assert!(badges().await["later"].is_null());
+    let restored = badges().await;
+    assert!(restored["later"].is_null());
+    assert_eq!(restored["pendingCount"], 1);
+    assert_eq!(bob.get("/state").await["pendingCount"], 1);
     assert_eq!(postpone(&bob, "bob").send().await.unwrap().status(), 409);
     assert_eq!(
         bob.get("/proposals").await["proposals"][0]["images"],
@@ -196,6 +204,7 @@ pub(super) async fn run(server: Server) {
     );
     assert_eq!(first, second);
     assert_eq!(first["status"], "approved");
+    assert_eq!(badges().await["pendingCount"], 0);
     assert_eq!(
         guest.get("/items").await["items"].as_array().unwrap().len(),
         1

@@ -4,7 +4,7 @@
 
 ## 1. 把完整版本发布到 GHCR
 
-现有 `.github/workflows/rust.yml` 在 main 推送或 Actions → Symbia → Run workflow 选择 main 时运行。PR 只测试。服务端测试和容器验收均通过才发布，桌面端矩阵独立运行。镜像由 Linux AMD64 runner 构建，验收后的同一份镜像通过一天有效的 Actions artifact 交给 publish。只给 publish 作业 packages:write。无需在 GitHub 存服务器 SSH 密钥、数据库密码或 GHCR 写入 PAT。
+现有 `.github/workflows/rust.yml` 在 main 推送或 Actions → Symbia → Run workflow 选择 main 时运行。PR 只测试。服务端、Windows 和 Android 原生打包检查、容器验收全部通过后才发布。镜像由 Linux AMD64 runner 构建，验收后的同一份镜像通过一天有效的 Actions artifact 交给 publish。只给 publish 作业 packages:write。无需在 GitHub 存服务器 SSH 密钥、数据库密码或 GHCR 写入 PAT。
 
 在 Windows 仓库根目录先执行下面的检查。有其他开发改动时，先把准备上线的完整代码及新增源文件单独审查并提交，尤其是当前 Rust 工作区和迁移清单。不要把 .env 或生产凭据加入版本控制。工作流中已有的改动也要审查。若 main 有保护规则，改用分支和 PR 合并。
 
@@ -65,6 +65,10 @@ nano /etc/symbia/instance.env
 - 写入 GITHUB_CLIENT_ID、GITHUB_CLIENT_SECRET 和 ADMIN_GITHUB_ID。最后一项是首次登录前设置的数字 ID，可通过 `curl -fsS https://api.github.com/users/spinleft` 查看顶层 id。
 - 确认 SITE_URL=https://opensymbia.com，无末尾斜杠。POSTGRES_PASSWORD 仅用于初始化新卷，修改文件不会替现有数据库改密码。
 
+启用社区模型时，在同一环境文件中填写 `PUBLIC_LLM_BASE_URL`、`PUBLIC_LLM_MODEL` 和 `PUBLIC_LLM_API_KEY`，并核对[公共预算配置](README.md#controls-for-graph-maintenance-and-discussion-summaries)。默认使用 Token 计量，月总额和问答额度都为零。若只想解除问答子额度，可设置 `PUBLIC_ANSWER_BUDGET_TOKENS=unlimited`，同时为 `PUBLIC_BUDGET_TOKENS` 保留有限的月总额。美元模式使用 `PUBLIC_BUDGET_UNIT=usd` 和对应的 `_USD` 变量。
+
+将月总额设为 `unlimited` 时，未单独配置的每日和后台任务额度也会变为无限。请先核对作者、讨论总结等分项限额和上游费用上限。问答仍须单独开启。每次调用仍需预留并结算用量，`PUBLIC_RESERVATION_TOKENS` 或 `PUBLIC_RESERVATION_USD` 必须使用有限数值。服务启动后，可在管理页的「AI 运行」中核对实际生效的上限。
+
 ## 4. 验收后再启用自动更新
 
 ```bash
@@ -109,15 +113,17 @@ curl -fsS https://opensymbia.com/connect/manifest.sig
 
 若 `signingKey` 为 `null` 且签名返回 404，先确认新镜像已生效，再检查 Web 是否收到原有的非空主密钥。不要把密钥值写入日志。若本机有签名但外网仍返回 404，检查代理、缓存和多副本配置。
 
-## 4.2 从 004 升级至 NSH 首版 012
+## 4.2 从 004 或 012 至 016 升级到 017
 
-本版变更了 Compose 和数据库迁移指纹，常规更新器会停止。请保留这两项检查。部署前核对[功能核查及待办](../verification/nsh-feature-audit.md)，原生包目前仅在 CI 验证打包。
+本版涉及 Compose 和数据库迁移指纹变化。已有 012 的站点需依次应用 [013 原生会话](../../crates/postgres/migrations/013_native_sessions.sql)、[014 讨论总结](../../crates/postgres/migrations/014_discussion.sql)、[015 知识来源](../../crates/postgres/migrations/015_knowledge_origins.sql)、[016 个人无限配额](../../crates/postgres/migrations/016_personal_unlimited.sql) 和 [017 单一个人经验库](../../crates/postgres/migrations/017_personal_library.sql)。已有 013 至 016 的站点只应用剩余迁移。015 保留原有个人授权，不补扫旧资料。016 保留已有数字、停用状态和 OAuth 空值，不自动解除任何上限。常规更新器会在迁移指纹变更时停止，请保留检查。部署前核对[功能核查及待办](../verification/nsh-feature-audit.md)。
+
+017 按账号合并旧空间。升级前在副本中按账号统计 `experiences` 中 `space <> 'personal'` 的记录。逐一核对合并后的总数与去重差额，原个人经验编号和项目引用应保留。旧非个人库令牌、OAuth 凭据和授权码失效。有旧经验并入的账号还会撤销原个人库读取凭据和知识自动整理授权。迁移不触发扫描。通知受影响的成员在核对资料范围后按需重新授权。
 
 1. 核对当前摘要、运行镜像和数据库迁移前缀。核对新镜像的提交号、迁移目录、Compose 和签名覆盖文件指纹，保存原运行配置与镜像。保留站点域名、加密密钥、签名设置、数据库密码、模型预算及运营方的自动化设置。
 2. 暂停更新计时器，持有更新锁，停止所有写入进程。使用 `pg_dump -Fc` 备份，在同一实例的独立空库验证 `pg_restore --exit-on-error`。原库和备份均保留。副本含私有资料，仅允许本机受限访问。
-3. 将新镜像仅指向副本，关闭 `PUBLIC_WORKER` 和 `PERSONAL_AUTOMATION`，不开演示模式。检查全部迁移到 012、实例标识、业务记录数、首页、编辑器、健康、状态接口及 Agent 签名。失败时恢复旧服务和原配置。
+3. 将新镜像仅指向副本，关闭 `PUBLIC_WORKER` 和 `PERSONAL_AUTOMATION`，不开演示模式。检查全部迁移到 017、实例标识、业务记录数、首页、编辑器、健康、状态接口及 Agent 签名。检查 `discussion_jobs` 中已有讨论的数量，恢复后台任务前核对[讨论额度与发送范围](README.md#community-worker)及[个人自动化授权](README.md#personal-automation)。失败时恢复旧服务和原配置。
 4. 确认副本无连接并仍保持停写，保存原库至单独库名，将验证过的副本切到原生产库名。用匹配的 Compose、原项目名和线上环境文件启动新镜像。开放写入前若失败，成对恢复原库名、旧配置与旧镜像。
-5. 核验后记录 `previous` 和 `current` 摘要，恢复原有后台任务和更新策略，复查外网与日志。开放写入后回退前先保全新增数据，禁止把旧镜像直接指向 012 数据库。
+5. 核验后记录 `previous` 和 `current` 摘要，恢复原有后台任务和更新策略，复查外网与日志。开放写入后回退前先保全新增数据，禁止把旧镜像直接指向 017 数据库。分发新客户端前进行[原生登录验收](rust.md#原生登录验收)。
 
 ## 5. 日常管理与恢复
 

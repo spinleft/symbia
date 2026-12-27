@@ -22,7 +22,7 @@ function Start-PreviewProcess([string]$Name,[string]$Exe,[string[]]$Arguments,[i
     if (Test-PreviewPort $Port) {
         if ($Name -eq 'proxy') {
             $response = Invoke-WebRequest "http://127.0.0.1:$Port/bridge.js" -TimeoutSec 5 -MaximumRedirection 0
-            if (!$response.Content.Contains('symbia-editor')) {
+            if (!$response.Content.Contains('symbia-login')) {
                 throw "Port $Port does not provide the Symbia gateway."
             }
         } else {
@@ -63,7 +63,7 @@ if ($Action -in 'Test','Check','Smoke','PackageWeb') {
         } else {
             if ($Action -eq 'Test') {
                 & node.exe --test "$PSScriptRoot\nsh-preview.test.mjs" "$root/tools/browser/*.test.mjs"
-                if ($LASTEXITCODE) { throw 'Editor, consent or gateway tests failed.' }
+                if ($LASTEXITCODE) { throw 'Consent or gateway tests failed.' }
             }
             & $nsh $Action.ToLowerInvariant() $project
         }

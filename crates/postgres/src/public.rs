@@ -1,12 +1,13 @@
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use symbia_contracts::{Problem, Result};
 
 use crate::search::search;
 
 const ITEMS: &str = include_str!("../queries/items.sql");
+const HOME_LIMIT: i64 = 150;
 pub(crate) const PRACTICES: &str = include_str!("../queries/practices.sql");
 const VISIBLE: &str = include_str!("../queries/visible_progress.sql");
 const ANSWERS: &str = r#"SELECT id,"questionId","itemId",question,version,"requestedBy",sources,answer,"createdAt",revision,blocks FROM visible_answers"#;
@@ -54,12 +55,7 @@ pub async fn items(conn: &mut PgConnection, ids: Option<&[String]>) -> Result<Ve
                 .fetch_all(conn)
                 .await?
         }
-        None => {
-            let sql = format!("{ITEMS} ORDER BY i.created_at DESC,i.id DESC LIMIT 150");
-            sqlx::query_scalar(&projection(&sql))
-                .fetch_all(conn)
-                .await?
-        }
+        None => return Ok(feed_page(conn, None, HOME_LIMIT).await?.items),
     };
     Ok(normalize(rows))
 }
@@ -97,24 +93,31 @@ pub async fn state(
     admin: bool,
     demo: bool,
 ) -> Result<Value> {
-    let users: Vec<Value> = sqlx::query_scalar(&projection(include_str!("../queries/users.sql")))
-        .bind(owner)
-        .bind(admin)
-        .bind(demo)
-        .fetch_all(&mut *conn)
-        .await?;
+    let mut users: Vec<Value> =
+        sqlx::query_scalar(&projection(include_str!("../queries/users.sql")))
+            .bind(owner)
+            .bind(admin)
+            .bind(demo)
+            .fetch_all(&mut *conn)
+            .await?;
     let agents: Vec<Value> = sqlx::query_scalar(&projection(include_str!("../queries/agents.sql")))
         .bind(owner)
         .bind(admin)
         .fetch_all(&mut *conn)
         .await?;
-    let instance_id: String = sqlx::query_scalar("SELECT id FROM graph_instance")
-        .fetch_one(&mut *conn)
-        .await?;
-    let items = items(conn, None).await?;
+    let (instance_id, version): (String, String) =
+        sqlx::query_as("SELECT id,value::text FROM graph_instance CROSS JOIN change_clock")
+            .fetch_one(&mut *conn)
+            .await?;
+    let page = feed_page(conn, None, HOME_LIMIT).await?;
+    // The general directory is bounded. A page can include an author who
+    // isn't among its first 1,000 users. Preserve any richer local profile.
+    let known: HashSet<_> = users.iter().map(|u| u["id"].clone()).collect();
+    users.extend(page.users.into_iter().filter(|u| !known.contains(&u["id"])));
     let tasks = tasks(conn, owner, admin).await?;
     Ok(json!({
-        "demo": demo, "user": null, "users":users, "instanceId":instance_id, "items":items,
+        "demo": demo, "user": null, "users":users, "instanceId":instance_id, "items":page.items,
+        "feedCursor":page.next, "feedVersion":version,
         "tasks":tasks, "marks":[], "notifications":[], "hasAttemptAlerts":false,
         "agents":agents, "tokens":[], "proposalCount":0,
         "experienceMode":"off", "models":["qwen/qwen3-30b-a3b-instruct-2507","openai/gpt-4.1-mini"],
@@ -151,6 +154,7 @@ async fn detail(
     id: &str,
     after: Option<&str>,
     live_analysis: bool,
+    discussion_enabled: bool,
 ) -> Result<Value> {
     let record = item(conn, id)
         .await?
@@ -244,17 +248,28 @@ async fn detail(
     if let Some(reading) = reading {
         data["reading"] = reading;
     }
+    if discussion_enabled && !comments.is_empty() {
+        data["reading"]["discussion"] = crate::discussion::read(conn, id, &comments).await?;
+    }
+    // Keep get_knowledge and its public progress summary in the same
+    // read-only snapshot. Only the dedicated progress route needs history.
+    data["discussionProgress"] = progress(conn, id, false).await?;
     Ok(data)
 }
 
-async fn progress(conn: &mut PgConnection, id: &str) -> Result<Value> {
+async fn progress(conn: &mut PgConnection, id: &str, with_history: bool) -> Result<Value> {
     let sql = include_str!("../queries/progress.sql").replace("/*visible*/", VISIBLE);
-    let row = linked(conn, &sql, id)
+    let mut row: Value = sqlx::query_scalar(&projection(&sql))
+        .bind(id)
+        .bind(if with_history { 11_i64 } else { 1_i64 })
+        .fetch_optional(conn)
         .await?
-        .pop()
         .ok_or_else(|| Problem::new(404, "Content unavailable"))?;
     // Never promote an older summary when the latest revision is suppressed.
-    let mut cards = row["cards"].as_array().cloned().unwrap_or_default();
+    let mut cards = match row["cards"].take() {
+        Value::Array(cards) => cards,
+        _ => Vec::new(),
+    };
     let current = if cards.first().is_some_and(|card| {
         card["version"] == row["latest"] && card["itemVersion"] == row["version"]
     }) {
@@ -262,8 +277,12 @@ async fn progress(conn: &mut PgConnection, id: &str) -> Result<Value> {
     } else {
         None
     };
-    cards.truncate(10);
-    Ok(json!({"current":current,"history":cards,"pending":row["pending"]}))
+    let mut result = json!({"current":current,"pending":row["pending"]});
+    if with_history {
+        cards.truncate(10);
+        result["history"] = Value::Array(cards);
+    }
+    Ok(result)
 }
 
 type Params = HashMap<String, String>;
@@ -330,12 +349,27 @@ async fn changes(conn: &mut PgConnection, params: &Params) -> Result<Value> {
 // JavaScript millisecond here can silently skip adjacent rows. Cursors only
 // select a position. Visibility is rechecked on every page.
 type FeedCursor = (String, String, String);
+struct FeedPage {
+    items: Vec<Value>,
+    users: Vec<Value>,
+    next: Option<String>,
+}
+
 async fn feed(conn: &mut PgConnection, params: &Params) -> Result<Value> {
     if param(params, "sort", "latest") != "latest" {
         return Err(Problem::invalid());
     }
     let limit = decimal(param(params, "limit", "30"), 1, 100)?;
-    let (since, id) = match params.get("cursor") {
+    let page = feed_page(conn, params.get("cursor").map(String::as_str), limit).await?;
+    let mut result = json!({"items":page.items,"nextCursor":page.next});
+    if !page.users.is_empty() {
+        result["users"] = Value::Array(page.users);
+    }
+    Ok(result)
+}
+
+async fn feed_page(conn: &mut PgConnection, cursor: Option<&str>, limit: i64) -> Result<FeedPage> {
+    let (since, id) = match cursor {
         None => (None, None),
         Some(text) if text.len() <= 4096 => {
             let bytes = hex::decode(text).map_err(|_| Problem::invalid())?;
@@ -356,11 +390,13 @@ async fn feed(conn: &mut PgConnection, params: &Params) -> Result<Value> {
         Some(_) => return Err(Problem::invalid()),
     };
     let sql = format!(
-        "{ITEMS}
+        r#"SELECT row_to_json(p),json_build_object('id',u.id,'name',u.name,'avatar',u.avatar)
+        FROM ({ITEMS}
         AND ($1::timestamptz IS NULL OR (i.created_at,i.id) < ($1,$2))
-        ORDER BY i.created_at DESC,i.id DESC LIMIT $3"
+        ORDER BY i.created_at DESC,i.id DESC LIMIT $3) p JOIN users u ON u.id=p.author
+        ORDER BY p."createdAt" DESC,p.id DESC"#
     );
-    let mut rows: Vec<Value> = sqlx::query_scalar(&projection(&sql))
+    let mut rows: Vec<(Value, Value)> = sqlx::query_as(&sql)
         .bind(since)
         .bind(id)
         .bind(limit + 1)
@@ -368,14 +404,21 @@ async fn feed(conn: &mut PgConnection, params: &Params) -> Result<Value> {
         .await?;
     let next = if rows.len() > limit as usize {
         rows.pop();
-        let row = &rows[limit as usize - 1];
+        let row = &rows[limit as usize - 1].0;
         Some(hex::encode(
             json!(["latest", row["createdAt"], row["id"]]).to_string(),
         ))
     } else {
         None
     };
-    Ok(json!({"items":normalize(rows),"nextCursor":next}))
+    let (items, mut users): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let mut seen = HashSet::new();
+    users.retain(|u| seen.insert(u["id"].clone()));
+    Ok(FeedPage {
+        items: normalize(items),
+        users,
+        next,
+    })
 }
 
 /// The path has no /api/v1 prefix. The HTTP layer handles parameter decoding
@@ -390,6 +433,18 @@ pub async fn query_with_analysis(
     path: &str,
     params: &Params,
     live_analysis: bool,
+) -> Result<Value> {
+    query_with_discussion(pool, path, params, live_analysis, false).await
+}
+
+/// Discussion synthesis is independent of article analysis. Neither mode
+/// can be enabled by a query parameter or by an ordinary public read.
+pub async fn query_with_discussion(
+    pool: &PgPool,
+    path: &str,
+    params: &Params,
+    live_analysis: bool,
+    discussion_enabled: bool,
 ) -> Result<Value> {
     if path.contains('\0') || params.values().any(|v| v.contains('\0')) {
         return Err(Problem::invalid());
@@ -406,6 +461,7 @@ pub async fn query_with_analysis(
                 id,
                 params.get("backlinkCursor").map(String::as_str),
                 live_analysis,
+                discussion_enabled,
             )
             .await?;
             tx.commit().await?;
@@ -462,7 +518,7 @@ async fn questions(conn: &mut PgConnection, params: &Params) -> Result<Value> {
 async fn single(conn: &mut PgConnection, segments: &[&str], params: &Params) -> Result<Value> {
     let value = match segments {
         ["", "items"] => json!({"items":items(conn,None).await?}),
-        ["", "items", id, "progress"] if !id.is_empty() => progress(conn, id).await?,
+        ["", "items", id, "progress"] if !id.is_empty() => progress(conn, id, true).await?,
         ["", "tasks"] => json!({"tasks":tasks(conn,None,false).await?}),
         ["", "changes"] => changes(conn, params).await?,
         ["", "questions"] => questions(conn, params).await?,

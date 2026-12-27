@@ -34,6 +34,83 @@ fn mark(client: &Api, owner: &str, id: &str) -> RequestBuilder {
         .json(&json!({"id":id}))
 }
 
+fn postpone(client: &Api, owner: &str, slot: &str) -> RequestBuilder {
+    client
+        .site_request(Method::POST, "/home/review-later")
+        .header("x-symbia-account", owner)
+        .json(&json!({"slot":slot}))
+}
+
+async fn check_reviews(client: &Api, proposals: i64, drafts: i64, pending: i64, later: &[&str]) {
+    let state = client.get("/state").await;
+    let badge = private(inbox(client)).await;
+    assert_eq!(state["proposalCount"], proposals);
+    assert_eq!(badge["drafts"], drafts);
+    assert_eq!(state["pendingCount"], pending);
+    assert_eq!(badge["pendingCount"], pending);
+    if later.is_empty() {
+        assert!(badge.get("later").is_none());
+    } else {
+        assert_eq!(badge["later"], json!(later));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
+async fn pending_counts_follow_the_owner_and_the_current_revision_of_both_queues() {
+    support::isolated(|server| async move {
+        let alice = server.guest.login("alice").await;
+        let bob = server.guest.login("bob").await;
+        // The HTTP fixture disables background workers. Seed a completed job
+        // alongside a live proposal and a proposal awaiting expiry cleanup.
+        sqlx::raw_sql(
+            "INSERT INTO automation_projects(id,owner,name) VALUES('p','bob','Notes');
+             INSERT INTO automation_rules(id,owner,project_id,action,connection_id,grant_version,
+               model,monthly_limit,time_zone,expires_at)
+               VALUES('r','bob','p','weekly','demo','v1','demo',1,'UTC',now()+interval '1 day');
+             INSERT INTO automation_jobs(id,owner,rule_id,trigger,source_ids,source_hash,event_key,status)
+               VALUES('j','bob','r','weekly','{}','hash','event','done');
+             INSERT INTO automation_drafts(id,owner,job_id,action,title,body,original_title,original_body)
+               VALUES('weekly','bob','j','weekly','Review','Text','Review','Text');
+             INSERT INTO agent_proposals(id,owner,connection,space,event_hash,signature,target,public_payload,expires_at)
+               VALUES('first','bob','agent','personal','e1','sig','{}','{}',now()+interval '1 day'),
+                     ('old','bob','agent','personal','e2','sig','{}','{}',now()-interval '1 day');
+             INSERT INTO deferred_reviews(owner,slot) VALUES('bob','proposal/old/1'),('alice','draft/weekly/1')",
+        )
+        .execute(&server.db)
+        .await
+        .unwrap();
+        check_reviews(&alice, 0, 0, 0, &[]).await;
+        check_reviews(&bob, 1, 1, 2, &[]).await;
+        let draft = "draft/weekly/1";
+        let proposal = "proposal/first/1";
+        for slot in [draft, proposal] {
+            assert_eq!(postpone(&alice, "alice", slot).send().await.unwrap().status(), 409);
+            assert_eq!(postpone(&bob, "bob", slot).send().await.unwrap().status(), 200);
+        }
+        check_reviews(&bob, 1, 1, 0, &[draft, proposal]).await;
+        assert_eq!(postpone(&alice, "alice", "").send().await.unwrap().status(), 200);
+        check_reviews(&bob, 1, 1, 0, &[draft, proposal]).await;
+
+        // Even a stale slot left by a concurrent postponement must not
+        // suppress a new revision or show up in the list of deferred reviews.
+        sqlx::raw_sql(
+            "UPDATE automation_drafts SET revision=2 WHERE id='weekly';
+             INSERT INTO deferred_reviews(owner,slot) VALUES('bob','draft/weekly/1')",
+        )
+        .execute(&server.db)
+        .await
+        .unwrap();
+        check_reviews(&bob, 1, 1, 1, &[proposal]).await;
+        assert_eq!(postpone(&bob, "bob", draft).send().await.unwrap().status(), 409);
+        assert_eq!(postpone(&bob, "bob", "").send().await.unwrap().status(), 200);
+        check_reviews(&bob, 1, 1, 2, &[]).await;
+        bob.post("/drafts/weekly/review", json!({"action":"ignore","revision":2})).await;
+        check_reviews(&bob, 1, 0, 1, &[]).await;
+    })
+    .await;
+}
+
 fn history(client: &Api, owner: &str, before: &str, unread: bool) -> RequestBuilder {
     client
         .site_request(
@@ -79,6 +156,10 @@ async fn private_question_follows_and_notice_cursors_survive_return_visits() {
         assert_eq!(state["followedQuestions"], json!([question]));
         assert_eq!(state["notifications"].as_array().unwrap().len(), 80);
         assert_eq!(state["notificationUnread"], 83);
+        let badge = private(inbox(&bob)).await;
+        assert_eq!(badge["latestNoticeId"], "notice-163");
+        assert_eq!(badge["latestNoticeId"], state["notifications"][0]["id"]);
+        assert!(private(inbox(&carol)).await["latestNoticeId"].is_null());
         assert_eq!(state["noticeCursor"], "notice-084");
         let before = state["noticeCursor"].as_str().unwrap();
         assert_eq!(
@@ -128,6 +209,16 @@ async fn private_question_follows_and_notice_cursors_survive_return_visits() {
             true
         );
         assert_eq!(private(inbox(&bob)).await["unread"], 0);
+        sqlx::query(
+            "INSERT INTO notices(id,owner,item,message,seen) VALUES ('new','bob',$1,'稍后阅读',true)",
+        )
+        .bind(id)
+        .execute(&server.db)
+        .await
+        .unwrap();
+        let latest = private(inbox(&bob)).await;
+        assert_eq!(latest["unread"], 0);
+        assert_eq!(latest["latestNoticeId"], "new");
     })
     .await;
 }

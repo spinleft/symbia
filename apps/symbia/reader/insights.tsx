@@ -6,7 +6,7 @@ import { Button, card, color, Fold, line, padded, Person, Quote, read, Round, ro
 export function Guide(p:ReaderProps) {
   const show = signal(false);
   const brief = computed(() => summary(p.detail));
-  const entries = computed(() => points(p.detail).slice(0,5));
+  const entries = computed(() => points(p.detail));
   const status = () => p.detail.reading?.status;
   const title = () => entries().length ? (brief() ? "AI 摘要与要点" : "AI 要点") : "AI 摘要";
   return <View style={{gap:12}}>
@@ -15,7 +15,7 @@ export function Guide(p:ReaderProps) {
         <Button testID="reader-guide" icon="agent" label={title()} open={show()} tone="soft" press={()=>show.set(!show())}/>
       </If>
       <If when={!brief() && !entries().length && status() && status()!=="done"}>
-        <Text style={small}>{status()==="failed" ? "AI 分析暂不可用" : "AI 正在分析正文…"}</Text>
+        <Text style={small}>{status()==="pending" || status()==="running" ? "AI 正在分析正文…" : "AI 分析暂不可用"}</Text>
       </If>
       <Button label={p.ctx.state().demo ? "问问 AI · 演示" : "问问 AI"} icon="chat" press={()=>p.thread.prompt("ai")}/>
     </View>

@@ -83,10 +83,21 @@ export async function checkService(catalog:Catalog,cancel:AbortSignal,report:(st
     const meta = await rpc(3,"tools/call",{name:"get_symbia_capabilities",arguments:{}})
     requireResult(meta.structuredContent?.integrationVersion===catalog.release.version,"本站 MCP 与接入包版本不一致，请刷新后重试。")
     update("ok","v"+catalog.release.version)
-    phase="知识检索"; update("running","查询中")
-    const found = await rpc(4,"tools/call",{name:"search_knowledge",arguments:{query:"symbia"}})
-    requireResult(Array.isArray(found.structuredContent?.items),"检索响应格式不正确，请核对社区服务版本。")
-    update("ok","通过")
+    phase="实时工作流"; update("running","核对中")
+    requireResult(["get_symbia_workflow","read_symbia"].every(name=>tools.some((t:any)=>t.name===name)),
+      "本站缺少工作流或公开读取入口，请联系管理员更新服务。")
+    const {structuredContent:workflow} = await rpc(4,"tools/call",{name:"get_symbia_workflow",arguments:{}})
+    requireResult(workflow?.workflowVersion && workflow.workflowVersion===meta.structuredContent.workflowVersion &&
+      workflow.toolsetHash && workflow.toolsetHash===meta.structuredContent.toolsetHash &&
+      Array.isArray(workflow.publicReads) && workflow.publicReads.some((r:any)=>r.name==="search_knowledge" && r.inputSchema),
+      "本站工作流和公开工具目录不一致，请稍后重试。")
+    update("ok","目录可用")
+    phase="固定入口检索"; update("running","查询中")
+    const found = await rpc(5,"tools/call",{name:"read_symbia",arguments:{operation:"search_knowledge",input:{query:"symbia"}}})
+    const guide = found.structuredContent?.symbiaGuide
+    requireResult(Array.isArray(found.structuredContent?.items) && guide?.workflowVersion===workflow.workflowVersion &&
+      Array.isArray(guide.steps) && guide.steps.length>0,"检索未返回当前工作流，请核对社区服务版本。")
+    update("ok","已收到工作流")
     phase="账号授权入口"; update("running","检查中")
     const resource = await request("/.well-known/oauth-protected-resource/mcp",signal)
     const auth = await request("/.well-known/oauth-authorization-server/oauth",signal)

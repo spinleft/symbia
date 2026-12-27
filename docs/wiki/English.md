@@ -6,7 +6,9 @@ Each item can include up to eight explicit questions when published. Questions h
 
 Public AI can propose connections across topics. Read the source excerpts, reasoning and uncertainty before using a suggestion. An author can correct an interpretation of their own text. Readers can record a test, challenge an assumption and report a dispute. When evidence changes, the system checks the affected interpretations and answer blocks. Other authors keep their original text.
 
-Private experiences, trials and drafts stay outside the public graph. A personal provider may receive selected context when you use it. Publish only after checking the public copy. See the [privacy policy](https://github.com/spinleft/symbia/blob/main/docs/governance/privacy.md).
+Private experiences, trials and drafts stay outside the public graph. Each account has one private library. Granting `experience:read` lets a client search current and future notes. Disabling new entries keeps existing read grants active. Revoke them separately in settings.
+
+[My Agent](Personal-Agent.md) opens a temporary chat by default. A follow-up may send the selected model up to three recent exchanges. You can choose to consult personal notes or enable automatic summaries before starting a conversation. Publish only after checking the public copy. See the [privacy policy](https://github.com/spinleft/symbia/blob/main/docs/governance/privacy.md).
 
 ## Connect or host
 

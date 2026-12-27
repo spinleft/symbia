@@ -49,7 +49,7 @@ pub(super) async fn handle(site: &Site, headers: &HeaderMap) -> Result<Response>
 // additional, uncited material independently of the user's stored evidence.
 pub(super) const INSIGHTS: &str = r#"
 WITH stored AS MATERIALIZED (
-    SELECT payload,updated_at,key FROM personal_knowledge WHERE $2 AND owner=$1
+    SELECT payload,updated_at,key FROM attributed_knowledge WHERE $2 AND owner=$1
 ), running AS MATERIALIZED (
     SELECT CASE WHEN kind='experience' THEN 'experience' ELSE 'item' END kind,
            target,NULL::text AS point
@@ -113,6 +113,8 @@ WITH stored AS MATERIALIZED (
     LIMIT 1000 + (SELECT count(point) FROM pinned)
 ), selected_points AS (
     SELECT p.id,p.item,p.author,'item'::text AS "sourceKind",p."sourceVersion",
+           receipt.provider,receipt.model,
+           CASE receipt.provider WHEN 'demo' THEN 'demo' WHEN 'gateway' THEN 'live' ELSE 'unknown' END AS mode,
            p.version,p.kind,p.body,p.excerpt,p.conditions,p.status,p.created_at AS "createdAt",
            coalesce(f.features->>'correction','')<>'' AS corrected,
            CASE WHEN coalesce(f.features->>'correction','')=''
@@ -124,6 +126,10 @@ WITH stored AS MATERIALIZED (
            ) ORDER BY k.name,k.id) FROM mentions m JOIN concepts k ON k.id=m.concept
            WHERE m.claim=p.id),'[]') AS concepts
     FROM points p LEFT JOIN search_fragments f ON f.claim=p.id AND f.generation=p.generation
+    JOIN claims origin ON origin.id=p.id
+    LEFT JOIN usage_ledger receipt ON receipt.id=origin.inference_debit
+        AND receipt.payer='official' AND receipt.purpose='maintenance' AND receipt.run_status='succeeded'
+        AND receipt.workload IN ('extract','reassess','backfill')
     ORDER BY p.cited DESC,p.active_source DESC,p.slot,p.created_at DESC,p.id
     LIMIT 240 + (SELECT count(point) FROM pinned)
 ), connected AS (
@@ -135,6 +141,8 @@ WITH stored AS MATERIALIZED (
     ) edge ORDER BY edge.created_at DESC,edge.id LIMIT 320
 ), links AS (
     SELECT r.id,base.same_proposition AS "sameProposition",r.left_claim AS "leftClaim",r.right_claim AS "rightClaim",
+           x.version AS "leftVersion", y.version AS "rightVersion", receipt.provider,receipt.model,
+           CASE receipt.provider WHEN 'demo' THEN 'demo' WHEN 'gateway' THEN 'live' ELSE 'unknown' END AS mode,
            a.id AS "leftItem",b.id AS "rightItem",a.title AS "leftTitle",b.title AS "rightTitle",
            CASE WHEN r.kind IN ('supports','conflicts') THEN l.excerpt END AS "leftExcerpt",
            CASE WHEN r.kind IN ('supports','conflicts') THEN h.excerpt END AS "rightExcerpt",
@@ -147,6 +155,9 @@ WITH stored AS MATERIALIZED (
                 AND NOT pr.withdrawn AND pr.entry->>'outcome'='failure')) AS disputed
     FROM connected d JOIN live_relations r ON r.id=d.id
     JOIN relations base ON base.id=r.id
+    LEFT JOIN usage_ledger receipt ON receipt.id=base.inference_debit
+        AND receipt.payer='official' AND receipt.purpose='maintenance' AND receipt.run_status='succeeded'
+        AND receipt.workload IN ('first','extra')
     JOIN claims l ON l.id=r.left_claim JOIN claims h ON h.id=r.right_claim
     JOIN source_refs x ON x.id=l.source_ref JOIN source_refs y ON y.id=h.source_ref
     JOIN items a ON a.id=x.item JOIN items b ON b.id=y.item
@@ -191,6 +202,7 @@ WITH stored AS MATERIALIZED (
     ) human ON true
 )
 SELECT jsonb_build_object(
+    'owner',$1::text,
     'items',coalesce((SELECT jsonb_agg(i ORDER BY i."createdAt" DESC,i.id) FROM originals i),'[]'),
     'pending',(SELECT count(*) FROM knowledge_jobs j JOIN knowledge_rules r ON r.owner=j.owner
                WHERE $2 AND j.owner=$1 AND j.status IN ('pending','running')
@@ -234,6 +246,11 @@ mod tests {
                     SELECT id,source_ref,generation,0,1,'{"proposition":"  Both trials had the same result.  "}'::jsonb
                     FROM claims WHERE id IN ('a','b');
                 INSERT INTO relations(left_claim,right_claim,kind,reason) VALUES ('b','c','supports','result');
+                INSERT INTO usage_ledger(id,provider,model,workload,run_status,status,actor) VALUES
+                    ('read','gateway','extract-model','extract','succeeded','charged','bob'),
+                    ('compare','demo','simulation','first','succeeded','charged','bob');
+                UPDATE claims SET inference_debit='read' WHERE id='b';
+                UPDATE relations SET inference_debit='compare' WHERE left_claim='b';
                 INSERT INTO questions(id,item,author,body) VALUES ('ask','a','alice','Why?'),('other','a','bob','When?');
                 INSERT INTO evidence(id,item,author,source,outcome,body) VALUES ('e','a','bob','self:bob','failure','retry');
                 INSERT INTO practices(id,author,entry,source) VALUES ('p','bob','{"outcome":"failure"}','self:bob');
@@ -258,6 +275,13 @@ mod tests {
             let claims = data["claims"].as_array().unwrap();
             assert_eq!(claims.len(), 2);
             let saved_claim = claims.iter().find(|p| p["item"] == "b").unwrap();
+            assert_eq!(saved_claim["mode"],"live");
+            assert_eq!(saved_claim["model"],"extract-model");
+            assert_eq!(claims.iter().find(|p|p["item"]=="a").unwrap()["mode"],"unknown");
+            assert_eq!(data["relations"][0]["mode"],"demo");
+            assert_eq!(data["relations"][0]["leftVersion"],1);
+            assert_eq!(data["relations"][0]["rightVersion"],1);
+            assert!(!data.to_string().contains("inference_debit"));
             assert_eq!(saved_claim["author"], "bob");
             assert_eq!(saved_claim["proposition"], "Both trials had the same result.");
             assert_eq!(saved_claim["corrected"], false);
@@ -307,8 +331,7 @@ mod tests {
                     SELECT 'e'||n,'alice','Trial','Observation','Daytime','{"problem":"heat"}','partial','manual','f'||n
                     FROM generate_series(1,81) n;
                 INSERT INTO experiences(id,owner,space,title,summary,conditions,outcome,origin,fingerprint)
-                    VALUES ('hidden','alice','project','Project','Confidential','Inside','success','manual','hidden'),
-                           ('other','bob','personal','Private','Personal','Outside','success','manual','other');
+                    VALUES ('other','bob','personal','Private','Personal','Outside','success','manual','other');
                 "#,
             )
             .execute(&pool)

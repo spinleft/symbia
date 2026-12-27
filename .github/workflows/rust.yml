@@ -73,13 +73,26 @@ jobs:
           PUBLIC_ANSWER_BUDGET_TOKENS: 100000
         run: |
           createdb --maintenance-db="$TEST_DATABASE_URL" browser_demo
-          target/debug/symbia-server --demo &
-          server=$!
-          trap 'kill "$server"' EXIT
-          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS "$SYMBIA_READER_TEST_URL/healthz"
+          start_demo() {
+            target/debug/symbia-server --demo &
+            server=$!
+            trap 'kill "$server"' EXIT
+            curl --retry 15 --retry-connrefused --retry-delay 1 -fsS "$SYMBIA_READER_TEST_URL/healthz"
+          }
+          start_demo
           node tools/browser/consent.mjs
           node tools/browser/agent-roundtrip.mjs --write-demo
           node tools/browser/nsh-live.mjs
+          node tools/browser/nsh-drafts.mjs --write-demo
+          node tools/browser/nsh-avatar.mjs --write-demo
+          node tools/browser/nsh-review.mjs --write-demo --defer
+          # Playwright routing disables caching. Give multi-tab privacy
+          # and login tests a fresh asset rate window on the same database.
+          kill "$server"
+          wait "$server" || true
+          start_demo
+          node tools/browser/nsh-privacy.mjs --write-demo
+          node tools/browser/nsh-navigation.mjs --write-demo
 
   native:
     strategy:
@@ -142,8 +155,9 @@ jobs:
           curl --retry 20 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:3000/healthz
           curl -fsS "$SITE_URL/" -o index.html
           grep -Fq 'id="nsh-app"' index.html
-          curl -fsS "$SITE_URL/editor/index.html" -o editor.html
-          test -s editor.html
+          curl -fsS "$SITE_URL/bridge.js" -o bridge.js
+          test -s bridge.js
+          curl -fsS "$SITE_URL/native/ready" | grep -Fq '<title>Symbia</title>'
           curl -fsS http://127.0.0.1:3000/api/v1/graph | jq -e '.claims == [] and .relations == []'
           curl -fsS http://127.0.0.1:3000/api/v1/state | jq -e '.items == [] and ([.users[] | select(.id != "symbia")] | length == 0)'
           stack exec -T web sh -ec '

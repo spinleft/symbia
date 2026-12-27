@@ -32,7 +32,8 @@ async fn reading_tracks_only_completed_current_article_sources() {
         sqlx::raw_sql(r#"
             UPDATE graph_jobs SET strategy=2, status='running';
             INSERT INTO claims(id,source_ref,generation,body,excerpt,kind)
-                SELECT source_id,id,generation,body,body,'method' FROM source_refs;
+                SELECT source_id,id,generation,body,CASE WHEN kind='item' THEN split_part(body,E'\n',2)
+                    ELSE body END,'method' FROM source_refs;
             INSERT INTO search_fragments(claim,source_ref,generation,position,strategy,features)
                 SELECT c.id,c.source_ref,c.generation,0,2,'{"proposition":"The claim."}' FROM claims c;
             INSERT INTO concepts(id,name,description) VALUES ('flow','flow','A rate.');
@@ -45,6 +46,8 @@ async fn reading_tracks_only_completed_current_article_sources() {
         let loading=read(&pool).await;
         assert_eq!(loading["reading"]["status"],"running");
         assert_eq!(loading["graph"]["claims"],json!([]));
+        let browse = || symbia_postgres::graph::browse(&pool, "", 0, true);
+        assert_eq!(browse().await.unwrap()["claims"],json!([]));
 
         sqlx::raw_sql(r#"
             INSERT INTO usage_ledger(id,event,unit,token_amount,token_reserved,provider,model,run_status,status)
@@ -72,6 +75,10 @@ async fn reading_tracks_only_completed_current_article_sources() {
         let graph=&article["graph"];
         assert_eq!(graph["claims"].as_array().unwrap().len(),1);
         assert_eq!(graph["claims"][0]["proposition"],"The claim.");
+        let list = browse().await.unwrap();
+        assert_eq!(list["claims"].as_array().unwrap().len(),2);
+        assert!(list["claims"].as_array().unwrap().contains(&graph["claims"][0]));
+        assert!(list["claims"].as_array().unwrap().iter().any(|c| c["item"]=="peer"));
         assert_eq!(graph["concepts"][0]["description"],"A rate.");
         assert_eq!(graph["relations"].as_array().unwrap().len(),1);
         assert_eq!(graph["relations"][0]["rightItem"],"peer");

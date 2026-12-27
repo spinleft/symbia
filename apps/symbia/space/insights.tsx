@@ -1,6 +1,8 @@
 import { cleanup, computed, signal, Text, View } from "nsh"
 import { Input } from "nsh/base"
 import { propositions, propositionText, statementText, sourceNames, type Proposition, type KnowledgeClaim } from "../domain/knowledge"
+import { modelLabel } from "../domain/knowledge-status"
+import { evidenceSummary, KnowledgeStatus, Original } from "./knowledge"
 import type { Context } from "../core"
 import {
   Action, Disclosure, Empty, Search, Source, authorPath, body, date, dim, enc, hint, heading,
@@ -31,7 +33,14 @@ function groupByPost(rows:any[]) {
 // related article to a knowledge proposition. The shared projection verifies
 // personal excerpts, source membership and the model's semantic grouping.
 export function organize(data:any, user:string, saved:Set<string>, library:boolean):Record<string,any[]> {
-  if (library) return {notes:propositions(data,user,saved)}
+  if (library) {
+    const notes = propositions(data,user,saved)
+    // The combined list avoids repeating cited claims. The public filter
+    // still needs every public claim and its independent counterexamples.
+    const personal = notes.filter(n=>n.personal)
+    const published = personal.length ? propositions({...data,knowledge:undefined},user,saved) : notes
+    return {notes,personal,public:published}
+  }
   const items = new Map<string,any>(data.items.map((i:any) => [i.id,i]))
   const mine = (id:string) => items.get(id)?.author===user
   const belongs = (id:string) => mine(id) || saved.has(id)
@@ -100,11 +109,12 @@ function Correction(props:{ctx:Context,point:KnowledgeClaim,changed:()=>void}) {
 
 function Statement(props:{ctx:Context,note:Proposition,changed:()=>void}) {
   const {ctx,note,changed} = props
+  const stale = signal(false)
   const support = note.evidence.filter(e => e.stance==="support")
   const refute = note.evidence.filter(e => e.stance==="refute")
   const origins = new Set<string>(note.evidence.map(e => sourceNames[e.origin]))
-  const meta = ["支持 "+support.length,refute.length?"反驳 "+refute.length:"",
-    origins.size>1?origins.size+" 类来源":[...origins][0],note.points.some(p => p.corrected)?"本人更正":""]
+  const meta = ["支持 "+support.length,"反驳 "+refute.length,note.personal?"个人整理":"公开命题",modelLabel(note),
+    origins.size>1?origins.size+" 类来源":[...origins][0],note.points.some(p => p.corrected)?"作者更正":""]
     .filter(Boolean).join("  ·  ")
   const conceptMap = new Map<string,string>()
   for (const p of note.points) for(const c of p.concepts||[]) {
@@ -113,25 +123,35 @@ function Statement(props:{ctx:Context,note:Proposition,changed:()=>void}) {
   }
   const groups = [{name:"支持依据",entries:support,color:"#0f7358"},
     {name:"反驳依据",entries:refute,color:"#ac283d"}]
-  return <Disclosure title={note.statement} meta={meta} icon="books">
+  return <If when={!stale()} else={<View style={inset}>
+    <Text style={hint}>原帖或引文已变化，请刷新知识后重新核对。</Text>
+  </View>}><Disclosure title={note.statement} meta={meta} icon="books">
     <If when={note.conditions}><Text style={hint}>{note.conditions?.replaceAll("outcome=unverified","结果尚未验证")}</Text></If>
     <Each of={groups}>{group =>
       <View style={{gap:9}}>
         <Text style={{...title,fontSize:15,color:group().color}}>{group().name+"  "+group().entries.length}</Text>
-        <If when={!group().entries.length}><Text style={hint}>现有资料里还没有找到反例。</Text></If>
+        <If when={!group().entries.length}><Text style={hint}>本组尚无反驳依据。</Text></If>
         <Each of={group().entries}>{entry =>
           <View style={inset}>
-            <Text style={hint}>{sourceNames[entry().origin]}</Text>
+            <Text style={hint}>{[sourceNames[entry().origin],entry().item.version && "原帖第 "+entry().item.version+" 版",
+              entry().item.author && person(ctx,entry().item.author!).name].filter(Boolean).join(" · ")}</Text>
             <If when={entry().origin==="experience"} else={<Source ctx={ctx} item={entry().item.id} text={entry().item.title}/>}>
               <Text style={{...body,fontWeight:600}}>{entry().item.title}</Text>
             </If>
-            <If when={entry().reason && entry().reason!==entry().excerpt}><Text style={body}>{entry().reason}</Text></If>
-            <If when={entry().conditions && entry().conditions!==note.conditions}><Text style={hint}>{entry().conditions}</Text></If>
-            <Text style={{...body,paddingLeft:12,borderLeftWidth:3,borderColor:"#c8bdfb",color:dim}}>{entry().excerpt}</Text>
-            <If when={entry().origin==="experience"}>
-              <Text style={hint}>{entry().item.summary}</Text>
-              <Action text="查看我的经验" icon="lock" press={() => ctx.go("/me/experiences")}/>
+            <Text style={hint}>{evidenceSummary(entry(),note.personal)}</Text>
+            <If when={note.personal && entry().point}>
+              <Text style={hint}>{"所引公开命题 · "+modelLabel(entry().point)}</Text>
             </If>
+            <If when={entry().reason && entry().reason!==entry().excerpt}><Text style={body}>{entry().reason}</Text></If>
+            <If when={entry().conditions && entry().conditions!==note.conditions}><Text style={hint}>{entry().conditions?.replaceAll("outcome=unverified","结果尚未验证")}</Text></If>
+            <If when={entry().relation?.uncertainty}><Text style={hint}>{entry().relation?.uncertainty}</Text></If>
+            <View selectable>
+              <Text style={{...body,paddingLeft:12,borderLeftWidth:3,borderColor:group().color,color:dim}}>{entry().excerpt}</Text>
+            </View>
+            <If when={entry().resultQuote && entry().resultQuote!==entry().excerpt}>
+              <Text style={{...hint,color:group().color}}>{"结果原文 · "+entry().resultQuote}</Text>
+            </If>
+            <Original ctx={ctx} entry={entry()} stale={()=>stale.set(true)}/>
             <If when={entry().origin==="mine" && entry().point?.version && entry().point?.sourceVersion}>
               <Correction ctx={ctx} point={entry().point!} changed={changed}/>
             </If>
@@ -144,13 +164,13 @@ function Statement(props:{ctx:Context,note:Proposition,changed:()=>void}) {
     </Each>
     <Each of={note.related}>{pair =>
       <View style={inset}>
-        <Text style={hint}>{labels[pair().link.kind]}</Text>
+        <Text style={hint}>{labels[pair().link.kind]+" · "+modelLabel(pair().link)}</Text>
         <Source ctx={ctx} item={pair().item.id} text={pair().item.title}/>
         <Text style={body}>{pair().link.reason}</Text>
         <If when={pair().link.uncertainty}><Text style={hint}>{pair().link.uncertainty}</Text></If>
       </View>}
     </Each>
-  </Disclosure>
+  </Disclosure></If>
 }
 
 function Discovery(props:{ctx:Context,entry:any}) {
@@ -165,7 +185,7 @@ function Discovery(props:{ctx:Context,entry:any}) {
   return <Disclosure title={text} description={details} meta={labels[e.kind]} icon={glyphs[e.kind]||"book"} color={color(e.kind)}>
     <If when={pair}>
       <View style={inset}>
-        <Text style={{...hint,color:primary}}>AI 关联理由</Text>
+        <Text style={{...hint,color:primary}}>{"AI 关联理由 · "+modelLabel(e)}</Text>
         <Text style={body}>{e.reason}</Text>
         <Each of={[e.source,e.target]}>{item =>
           <View>
@@ -218,7 +238,8 @@ function matches(q:string,e:any) {
   return words(q, [e.statement,e.answer?.body,e.response?.body,e.headline,e.body,e.reason,e.conditions,
     labels[e.kind],e.source?.title,e.target?.title,e.item?.title,e.item?.summary,states[e.status],
     ...(e.points||[]).flatMap((p:any) => [p.body,p.excerpt,...(p.concepts||[]).map((c:any)=>c.name)]),
-    ...(e.evidence||[]).flatMap((a:any) => [a.excerpt,a.reason,a.item.title,sourceNames[a.origin as keyof typeof sourceNames]]),
+    e.statement && modelLabel(e),
+    ...(e.evidence||[]).flatMap((a:any) => [a.excerpt,a.reason,a.item.title,sourceNames[a.origin as keyof typeof sourceNames],modelLabel(a)]),
     ...(e.entries||[]).map((a:any)=>a.body)])
 }
 
@@ -228,31 +249,52 @@ export function Insights(props:{ctx:Context,library:boolean}) {
   const groups = signal<Record<string,any[]>>({}), active = session(ctx)
   const state = ctx.state(), user = state.user.id
   const saved = new Set<string>(state.marks.filter((m:any) => m.kind==="bookmark").map((m:any)=>m.target))
-  const problem = signal(""), progress = signal(""), ready = signal(false)
-  let timer:number|undefined, snapshot:any
-  cleanup(() => clearTimeout(timer))
-  function render() { groups.set(organize(snapshot,user,saved,library)) }
+  const problem = signal(""), ready = signal(false), verified=signal(!library)
+  let request:AbortController|undefined, snapshot:any
+  cleanup(() => request?.abort())
+  function render() { if (snapshot && active()) groups.set(organize(snapshot,user,saved,library)) }
+  function refreshLibrary(ok:boolean) {
+    verified.set(ok)
+    if (ok) { void load(); return }
+    request?.abort()
+    snapshot=null
+    groups.set({})
+    ready.set(false)
+    problem.set("")
+  }
   async function load() {
+    if (!active() || !verified()) return
+    request?.abort()
+    request = new AbortController()
+    const {signal} = request
     problem.set("")
     try {
       const [data,ids,tracking] = await Promise.all([
-        ctx.api("/home/insights",undefined,{library}),
+        ctx.api("/home/insights",undefined,{library,signal}),
         !library && state.experienceMode!=="off" ? ctx.api("/home/recommendations").catch(()=>[]) : [],
         !library && state.hasAttemptAlerts ? ctx.api("attempts/alerts").catch(()=>null) : null,
       ])
-      if (!active()) return
+      if (!active() || signal.aborted) return
+      if (library && data.owner!==user) throw new Error("账号已变化，请重新读取我的知识。")
       const recommended = ids.map((id:string)=>state.items.find((p:any)=>p.id===id))
         .filter((p:any)=>p&&p.author!==user&&!saved.has(p.id)).map((p:any)=>({...p,summary:excerpt(p)}))
       snapshot = {...data,recommended,alerts:tracking?.alerts}
       render()
       ready.set(true)
-      progress.set(!library?"":data.pausedForBudget?"额度不足，整理已暂停":data.pending?"Agent 正在整理…":"")
-      if (library && data.pending && !data.pausedForBudget) timer = setTimeout(load,5000)
-    } catch (err:any) { if (active()) problem.set(err.message) }
+    } catch (err:any) {
+      if (!active() || signal.aborted) return
+      snapshot = null
+      groups.set({})
+      ready.set(false)
+      problem.set(err.message)
+    }
   }
-  load()
-  const rows = computed(() => (groups()[section()]||[]).filter(e => !query()||matches(query(),e)))
+  // For the private library, read the rule first so the snapshot cannot
+  // precede the last successful job reported by an already-idle queue.
+  if (!library) void load()
+  const rows = computed(() => active() ? (groups()[section()]||[]).filter(e => !query()||matches(query(),e)) : [])
   return <View style={{gap:14}}>
+    <If when={library}><KnowledgeStatus ctx={ctx} refresh={refreshLibrary}/></If>
     <View style={{...wrap,gap:5}}>
       <If when={library}>
         <Text style={heading}>知识命题</Text>
@@ -270,13 +312,20 @@ export function Insights(props:{ctx:Context,library:boolean}) {
         <Search query={query} label={library?"搜索命题、来源或依据":"搜索我的发现"} onSearch={() => limit.set(12)}/>
       </View>
     </View>
-    <If when={progress()}><Action text={progress()} icon="agent" press={() => ctx.go("/me/agent")}/></If>
+    <If when={library && active() && ready() && groups().notes?.length}>
+      <View style={wrap}>
+        <Each of={[["notes","全部"],["personal","个人整理"],["public","公开命题"]]}>{f=>
+          <Action text={f()[1]+" "+(groups()[f()[0]]?.length || 0)} active={section()===f()[0]}
+            press={()=>{section.set(f()[0]);limit.set(12)}}/>}
+        </Each>
+      </View>
+    </If>
     <If when={problem()}><Empty message={problem()} action="重新加载" press={load}/></If>
-    <If when={!problem()&&!ready()}><Empty message="正在整理…"/></If>
+    <If when={verified()&&!problem()&&!ready()}><Empty message="正在读取…"/></If>
     <If when={!problem()&&ready()&&!rows().length}>
-      <Empty message={query()?"没有匹配的内容":library?"还没有可以核对的命题。":"暂时没有新的发现"}
-        action={query()?"清空搜索":library&&!progress()?"管理自动整理授权":undefined}
-        press={() => query()?query.set(""):ctx.go("/settings/agent")}/>
+      <Empty message={query()?"没有匹配的内容":section()==="personal"?"还没有可核对的个人整理结果。":
+        section()==="public"?"你的帖子和收藏中还没有公开命题。":library?"还没有可以核对的命题。":"暂时没有新的发现"}
+        action={query()?"清空搜索":undefined} press={()=>query.set("")}/>
     </If>
     <Each of={rows().slice(0,limit())}>{entry =>
       <If when={library} else={<Discovery ctx={ctx} entry={entry()}/>}>

@@ -1,5 +1,5 @@
 import {Scroll, signal, Text, View} from 'nsh'
-import {routePath, type Context} from '../core'
+import type {Context} from '../core'
 import {Icon, Status} from '../ui'
 import {Action, heading, hint, panel, primary, row, title} from '../space/shared'
 import {note} from './forms'
@@ -7,11 +7,11 @@ import {Experience} from './index'
 import {Profile} from './profile'
 
 const steps=['认识一下你','保存个人经验','在助手中使用共栖']
-export function Onboarding(props:{ctx:Context,destination?:string}) {
+export function Onboarding(props:{ctx:Context}) {
   const {ctx}=props
   const step=signal(0)
-  const destination=routePath(props.destination || '/')
-  const exit=()=>ctx.go(destination)
+  const destination=ctx.loginTarget()
+  const exit=ctx.finishOnboarding
   return <If when={ctx.state()?.user} else={
     <Status text="请先登录共栖社区。" action={()=>ctx.go('/login')} label="登录"/>
   }>

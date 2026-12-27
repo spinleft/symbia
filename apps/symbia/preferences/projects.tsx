@@ -4,17 +4,17 @@ import type {Context} from '../core'
 import {Icon} from '../ui'
 import {Action, Disclosure, Picker, enc, hint, ink, primary, row, session, title, wrap} from '../space/shared'
 import type {Model} from './agent'
+import {amount as money,usage,type MonthlyLimit} from '../domain/quota'
 import {Choice, Confirm, Field, Fold, actions, note, warning} from './forms'
 
 const kinds:Record<string,string>={step:'操作记录',chat:'对话摘要',experience:'我的经验'}
 const tasks:Record<string,string>={weekly:'每周回顾',summary:'经验摘要',merge:'合并建议',post:'帖子草稿'}
 const statuses:Record<string,string>={queued:'排队中',running:'运行中',done:'已完成',cancelled:'已取消',failed:'失败',blocked:'受阻'}
-const money=(value:number,unit:string)=>value+(unit==='tokens'?' Token':' 美元')
 const time=(value:string)=>new Date(value).toLocaleString('zh-CN')
 const options=(labels:Record<string,string>)=>Object.entries(labels).map(([value,title])=>({value,title}))
 type Update=(path:string,body?:any)=>Promise<void>
 
-export function rulePlan(project:{id:string,sources:unknown[]},option:{connection:any,model:string}|undefined,action:string,monthlyLimit:number,timeZone:string,expiresAt:string) {
+export function rulePlan(project:{id:string,sources:unknown[]},option:{connection:any,model:string}|undefined,action:string,monthlyLimit:MonthlyLimit,timeZone:string,expiresAt:string) {
   if (!option?.connection.ready || !option.connection.models.includes(option.model))
     throw new Error('请先选择可用的个人模型。')
   if (!Object.hasOwn(tasks,action) || !project.sources.length || project.sources.length > 4)
@@ -23,9 +23,12 @@ export function rulePlan(project:{id:string,sources:unknown[]},option:{connectio
     throw new Error('生成合并建议至少需要两条资料。')
   const {connection,model} = option
   const unit = connection.unit || 'usd'
-  const max = unit === 'tokens' ? connection.monthlyLimit : 10000
-  if (!(monthlyLimit > 0) || monthlyLimit > max || monthlyLimit < (connection.reservation || 0)
-      || !Number.isFinite(monthlyLimit) || (unit === 'tokens' && !Number.isSafeInteger(monthlyLimit)))
+  const maxTokens = connection.monthlyLimit==='unlimited' ? Number.MAX_SAFE_INTEGER : connection.monthlyLimit
+  const max = unit==='tokens' ? maxTokens : 10000
+  if (monthlyLimit==='unlimited' && connection.id!=='demo' && connection.monthlyLimit==null)
+    throw new Error('请先为模型连接设置月度配额。')
+  if (monthlyLimit!=='unlimited' && (!(monthlyLimit > 0) || monthlyLimit > max || monthlyLimit < (connection.reservation || 0)
+      || !Number.isFinite(monthlyLimit) || (unit === 'tokens' && !Number.isSafeInteger(monthlyLimit))))
     throw new Error('请核对月度上限，至少要能支付一次调用。')
   const remaining = Date.parse(expiresAt) - Date.now()
   if (!(remaining > 0 && remaining <= 365 * 86400000)) throw new Error('请选择一年内的到期时间。')
@@ -122,14 +125,17 @@ function RuleEditor(props:{ctx:Context,project:any,list:Model[],update:Update,bu
   const {ctx,project,list,update,busy}=props
   const active=session(ctx),task=signal('weekly'),date=signal(expiry()),zone=signal(localeSettings().timeZone || 'Asia/Shanghai')
   const index=signal('0'),limit=signal(''),review=signal<any>(null),checking=signal(false)
+  const unlimited=signal(false)
   const connection=()=>list[Number(index())]?.connection
-  const reserve=()=>connection()?.reservation ?? ctx.state().modelProviders?.find((p:any)=>p.id===connection()?.provider)?.maxCost
+  const reserve=()=>list[Number(index())]?.reserve
   async function preview() {
     if (busy()||checking()) return
     checking.set(true)
     try {
-      const plan=rulePlan(project,list[Number(index())],task(),Number(limit()),zone(),end(date()))
+      const plan=rulePlan(project,list[Number(index())],task(),unlimited()?'unlimited':Number(limit()),zone(),end(date()))
       const proof=await ctx.api('rules/preview',plan)
+      if (plan.monthlyLimit==='unlimited' && proof.monthlyLimit!=='unlimited')
+        throw new Error('未能确认规则配额，请刷新后重新预览。')
       if (active() && proof.previewId) review.set({...proof,plan})
     } catch (e:any) { if(active())ctx.toast(e.message) }
     finally { checking.set(false) }
@@ -137,10 +143,15 @@ function RuleEditor(props:{ctx:Context,project:any,list:Model[],update:Update,bu
   return <If when={review()} else={
     <View style={{gap:10}}>
       <Picker label="操作" items={options(tasks)} value={task} disabled={checking()}/>
-      <Picker label="自动化使用的模型" items={list} value={index} changed={()=>limit.set('')} disabled={checking()}/>
-      <Text style={hint}>{['预算单位为'+(connection()?.unit==='tokens'?'Token':'美元'),
-        reserve()?'单次预留 '+reserve():'',connection()?.monthlyLimit?'连接月度上限 '+connection().monthlyLimit:''].filter(Boolean).join(' · ')}</Text>
-      <Field label="每月上限" value={limit} disabled={checking()}/>
+      <Picker label="自动化使用的模型" items={list} value={index} changed={()=>{limit.set('');unlimited.set(false)}} disabled={checking()}/>
+      <Text style={hint}>{list[Number(index())]?.demo?'演示模型只模拟美元预算，不向外部模型发送资料，不扣费。':['预算单位为'+(connection()?.unit==='tokens'?'Token':'美元'),
+        reserve()?'单次预留 '+reserve():'',connection()?.monthlyLimit?'连接月度配额 '+money(connection().monthlyLimit,connection().unit):''].filter(Boolean).join(' · ')}</Text>
+      <If when={connection()?.monthlyLimit!=null || connection()?.id==='demo'}>
+        <Choice label="规则使用无限配额" selected={unlimited()} toggle={()=>unlimited.update(v=>!v)} disabled={checking()}/>
+      </If>
+      <If when={unlimited()} else={<Field label="每月上限" value={limit} disabled={checking()}/>}>
+        <Text style={warning}>这条规则不设月度上限，仍受模型连接和站点的额度限制。</Text>
+      </If>
       <Field label="时区" value={zone} limit={100} disabled={checking()}/>
       <Expiry date={date}/>
       <View style={actions}><Action solid text="预览规则" disabled={busy()||checking()} press={preview}/></View>
@@ -148,12 +159,13 @@ function RuleEditor(props:{ctx:Context,project:any,list:Model[],update:Update,bu
   }>{r=>
     <View style={{gap:10}}>
       <Text style={title}>{'确认授权 · '+tasks[r().plan.action]}</Text>
-      <Text style={note}>{r().provider+' · '+r().plan.model}</Text>
+      <Text style={note}>{(r().plan.connectionId==='demo'?'演示模型':'真实模型')+' · '+r().provider+' · '+r().plan.model}</Text>
       <Text style={hint}>{r().plan.action==='weekly'?'每周一 9:00（'+r().plan.timeZone+'）'+
         (r().nextRunAt?'，首次执行 '+time(r().nextRunAt)+'（本地时间）':''):'启用时及资料变更后自动执行'}</Text>
-      <Text style={hint}>{time(r().plan.expiresAt)+' 到期，每月最多 '+money(r().plan.monthlyLimit,r().plan.unit)+
+      <Text style={hint}>{time(r().plan.expiresAt)+' 到期，'+(r().plan.monthlyLimit==='unlimited'?'使用无限配额':'每月最多 '+money(r().plan.monthlyLimit,r().plan.unit))+
         '，每次预留 '+money(r().reservation,r().unit)}</Text>
-      <Text style={warning}>项目内以下资料及之后加入的内容会发送给所选模型，调用可能产生费用。</Text>
+      <Text style={warning}>{r().plan.connectionId==='demo'?'项目内以下资料及之后加入的内容由内置演示模型模拟处理，不扣费。':
+        '项目内以下资料及之后加入的内容会发送给所选模型，调用可能产生费用。'}</Text>
       <Each of={r().sources as any[]}>{source=>
         <Fold title={source().title}><Text style={note}>{source().body}</Text></Fold>
       }</Each>
@@ -170,13 +182,25 @@ function Rule(props:{rule:any,jobs:any[],enabled:boolean,busy:()=>boolean,update
   const {rule,jobs,enabled,busy,update}=props
   const path='rules/'+enc(rule.id)
   const expired=rule.reason==='expired'
+  const demo=rule.connectionId==='demo'
+  const reauthorize=rule.reason==='connection' && rule.monthlyLimit==='unlimited'
   const status=expired?'已过期':rule.paused?'已暂停':'已启用'
-  return <Fold title={tasks[rule.action]+' · '+status} caption={rule.model}>
-    <Text style={hint}>{['本月已用 '+(rule.spent||0)+' / '+money(rule.monthlyLimit,rule.unit),
+  return <Fold title={tasks[rule.action]+' · '+status} caption={(demo?'演示模型':'真实模型')+' · '+rule.model}>
+    <Text style={hint}>{[(demo?'本月模拟用量 ':'本月已用 ')+usage(rule),
       !rule.paused && rule.nextRunAt?'下次执行 '+time(rule.nextRunAt):'',time(rule.expiresAt)+' 到期'].filter(Boolean).join(' · ')}</Text>
-    <If when={!rule.paused || enabled && !expired}>
+    <If when={rule.reason==='privacy'}>
+      <Text style={note}>经验保存设置已暂停此规则。允许保存后，请核对规则并手动恢复。</Text>
+    </If>
+    <If when={rule.reason==='budget'}>
+      <Text style={warning}>本月额度不足，规则已暂停。请核对连接和规则的剩余额度，额度恢复后可手动恢复规则。</Text>
+    </If>
+    <If when={rule.reason==='connection'}>
+      <Text style={warning}>{reauthorize?'连接或额度已变更。请在核对当前配额后重新创建并授权规则。':'模型连接已变更或停用，请先核对连接设置。'}</Text>
+    </If>
+    <If when={!rule.paused || enabled && !expired && !reauthorize}>
       <Confirm label={rule.paused?'恢复规则':'暂停规则'} confirm={rule.paused?'确认恢复':'确认暂停'} busy={busy()}
-          message={rule.paused?'恢复后，项目资料可再次发送给 '+rule.model+'，调用可能产生费用。':'暂停会取消排队和运行中的任务。'}
+          message={rule.paused?(demo?'恢复后，内置演示模型将继续处理项目资料。':
+            '恢复后，项目资料可再次发送给 '+rule.model+'，调用可能产生费用。'):'暂停会取消排队和运行中的任务。'}
           action={()=>update(path+'/pause',{paused:!rule.paused})}/>
     </If>
     <Confirm label="删除规则" confirm="确认删除" busy={busy()} message="同时删除这条规则的任务和关联草稿。" action={()=>update(path)}/>
@@ -185,10 +209,11 @@ function Rule(props:{rule:any,jobs:any[],enabled:boolean,busy:()=>boolean,update
         <Each of={jobs}>{job=>
           <View style={{gap:8}}>
             <Text style={hint}>{[time(job().createdAt),statuses[job().status]||job().status,
+              job().error==='budget'?'额度不足':'',
               job().amount!=null?money(job().amount,job().unit):''].filter(Boolean).join(' · ')}</Text>
             <If when={!rule.paused && enabled && ['blocked','failed'].includes(job().status) && job().attempts<3 &&
                   (!job().billing || job().billing==='charged')}>
-              <Confirm label="重试" confirm="确认重试" message="将重新处理该任务，可能产生费用。" busy={busy()}
+              <Confirm label="重试" confirm="确认重试" message={demo?'将由内置演示模型重新处理该任务。':'将重新处理该任务，可能产生费用。'} busy={busy()}
                 action={()=>update('automation-jobs/'+enc(job().id)+'/retry',{})}/>
             </If>
           </View>

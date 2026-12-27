@@ -24,7 +24,7 @@ const statement = "座位靠得近有助于交谈。"
 const question = "座位的朝向也有影响吗？"
 const experience = {id:"note",owner:user.id,title:"午间读书会",summary:"围坐时，大家接话更自然。"}
 const insights = {
-  items:[mine,saved],relations:[],evidence:[],
+  owner:user.id,items:[mine,saved],relations:[],evidence:[],
   questions:[{id:"question",author:user.id,body:question,item:mine.id,status:"partial",
     response:{id:"reply",body:"我们把椅子转向彼此后，讨论变多了。",author:author.id,createdAt}}],
   claims:[{id:"q",item:mine.id,author:user.id,kind:"method",sourceKind:"item",sourceVersion:2,body:question,proposition:question,excerpt:mine.body}],
@@ -43,10 +43,11 @@ async function space(width:number) {
   let bookmarked=true
   const app=await open("../App.tsx",{width,height:1080,platform:width>700?"windows":"android",clock:{},network:{
     "*/api/v1/state":()=>({body:{user,users:[user,author],items:[mine,saved],ownPostCount:1,
-      marks:bookmarked?[{kind:"bookmark",target:saved.id}]:[],experienceMode:"personal"}}),
+      marks:bookmarked?[{kind:"bookmark",target:saved.id}]:[],experienceMode:"manual"}}),
     "*/home/profile":{body:{user}},
     "*/home/recommendations":{body:[]},
     "*/home/insights":{body:insights},
+    "*/home/knowledge-rule":{body:{owner:user.id,available:true,enabled:false,firstRun:false}},
     "*/home/author?id=bob&insights=0":{body:{author,items:[saved],canFollow:true}},
     "*/home/author?id=bob&insights=1":{body:{claims:[
       {item:saved.id,proposition:"靠近不一定会交谈。",excerpt:saved.body},

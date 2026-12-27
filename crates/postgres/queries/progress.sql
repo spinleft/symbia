@@ -6,6 +6,6 @@ SELECT i.version,
       SELECT r.version,r.item_version AS "itemVersion",r.created_at AS "createdAt",
         r.summary,r.conditions,r.question,r.sources
       FROM progress_revisions r WHERE r.item=i.id AND /*visible*/
-      ORDER BY r.version DESC LIMIT 11
+      ORDER BY r.version DESC LIMIT $2
     ) cards) AS cards
     FROM items i WHERE i.id=$1 AND i.status NOT IN ('withdrawn','draft')

@@ -1,7 +1,59 @@
-//! Shared checks for the two owner-reviewed post queues. The caller holds
-//! the draft row lock and checked owner, status, expiry and revision first.
+//! The two private review queues share one slot format and visibility rule.
 use super::*;
 pub use symbia_images::Destination::{Automation, Proposal};
+
+const PENDING: &str = "SELECT 'proposal/'||id||'/'||revision AS slot, true AS proposal
+    FROM agent_proposals WHERE owner=$1 AND status='pending' AND expires_at>now()
+    UNION ALL SELECT 'draft/'||id||'/'||revision, false
+    FROM automation_drafts WHERE owner=$1 AND status='pending'";
+
+pub struct Summary {
+    pub proposals: i64,
+    pub drafts: i64,
+    pub pending: i64,
+    pub later: Vec<String>,
+}
+
+// Keep the original per-queue totals, including postponed reviews. Only a
+// deferral for this owner and this exact revision hides a pending review.
+pub async fn summary(db: &mut Db, owner: &str) -> Result<Summary> {
+    let (proposals, drafts, pending, later) = sqlx::query_as(&format!(
+        "SELECT count(*) FILTER (WHERE p.proposal), count(*) FILTER (WHERE NOT p.proposal),
+            count(*) FILTER (WHERE d.slot IS NULL),
+            COALESCE(array_agg(d.slot ORDER BY d.slot) FILTER (WHERE d.slot IS NOT NULL), ARRAY[]::text[])
+         FROM ({PENDING}) p LEFT JOIN deferred_reviews d ON d.owner=$1 AND d.slot=p.slot"
+    ))
+    .bind(owner)
+    .fetch_one(db)
+    .await?;
+    Ok(Summary {
+        proposals,
+        drafts,
+        pending,
+        later,
+    })
+}
+
+pub async fn defer(pool: &PgPool, owner: &str, slot: &str) -> Result<()> {
+    if slot.is_empty() {
+        sqlx::query("DELETE FROM deferred_reviews WHERE owner=$1")
+            .bind(owner)
+            .execute(pool)
+            .await?;
+    } else {
+        let result = sqlx::query(&format!(
+            "INSERT INTO deferred_reviews(owner,slot)
+            SELECT $1,slot FROM ({PENDING}) available WHERE slot=$2
+            ON CONFLICT(owner,slot) DO UPDATE SET slot=excluded.slot"
+        ))
+        .bind(owner)
+        .bind(slot)
+        .execute(pool)
+        .await?;
+        check(result.rows_affected() == 1, 409, "Draft changed")?;
+    }
+    Ok(())
+}
 
 // Check after locking the source, so even an approval page left open in a
 // different tab cannot accidentally publish an older, superseded draft.

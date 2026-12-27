@@ -20,8 +20,8 @@ test('browser writes need the matching origin and native writes require their ex
   assert.ok(!post({...native,'sec-fetch-site':'cross-site'}))
   assert.ok(!post({origin:'http://'+here(4174)}))
 })
-test('the editor and API reject cross-origin reads',()=>{
-  for (const path of ['/editor/index.html','/api/v1/state']) {
+test('private drafts and API reject cross-origin reads',()=>{
+  for (const path of ['/home/composer?slot=new','/api/v1/state']) {
     assert.ok(request(4175,'GET',path,{'sec-fetch-site':'same-origin'}))
     assert.ok(!request(4175,'GET',path,{'sec-fetch-site':'same-site'}))
     assert.ok(!request(4175,'GET',path,{origin:'https://unrelated.test'}))

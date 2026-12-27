@@ -37,6 +37,23 @@ pub struct Jobs {
     tasks: Vec<JoinHandle<()>>,
 }
 
+async fn graph_step(site: &Site) -> Result<bool> {
+    if sqlx::query_scalar::<_, bool>("SELECT refresh_evidence_batch()")
+        .fetch_one(&site.pool)
+        .await?
+    {
+        return Ok(true);
+    }
+    if let Some(posts) = site.local_analysis.as_ref() {
+        // Always settle both local post calls before starting more work.
+        let step = || official::step_with_posts(&site.pool, &site.budget, Some(posts));
+        let (a, b) = tokio::join!(step(), step());
+        Ok(a? | b?)
+    } else {
+        official::step(&site.pool, &site.budget).await
+    }
+}
+
 async fn sweep(site: &Site, personal: bool, stop: &watch::Receiver<bool>) -> Result<bool> {
     if !personal {
         symbia_app::proposals::expire(&mut *site.pool.acquire().await?).await?;
@@ -59,19 +76,15 @@ async fn sweep(site: &Site, personal: bool, stop: &watch::Receiver<bool>) -> Res
                 handled || knowledge.await?
             }
         } else {
-            let refreshed = sqlx::query_scalar::<_, bool>("SELECT refresh_evidence_batch()")
-                .fetch_one(&site.pool)
-                .await?;
-            if refreshed {
-                true
-            } else if let Some(posts) = site.local_analysis.as_ref() {
-                // Two bounded lanes share the existing advisory lock, reservation
-                // and lease protocol. Always finish settling both calls.
-                let step = || official::step_with_posts(&site.pool, &site.budget, Some(posts));
-                let (a, b) = tokio::join!(step(), step());
-                a? | b?
+            // Give discussions regular service even during a graph backfill,
+            // while letting either queue use otherwise idle turns.
+            let discussion = official::step_discussion(&site.pool, site.discussion_budget());
+            if index % 4 == 0 {
+                let handled = discussion.await?;
+                handled || graph_step(site).await?
             } else {
-                official::step(&site.pool, &site.budget).await?
+                let handled = graph_step(site).await?;
+                handled || discussion.await?
             }
         };
         if !next {
@@ -84,7 +97,9 @@ async fn delay(site: &Site, personal: bool, mode: Mode, more: bool) -> Duration 
     if more {
         return Duration::from_millis(250);
     }
-    let idle = if mode == Mode::Resident || (!personal && site.local_analysis.is_some()) {
+    let idle = if mode == Mode::Resident
+        || (!personal && (site.local_analysis.is_some() || site.local_discussion.is_some()))
+    {
         Duration::from_secs(30)
     } else {
         Duration::from_secs(86400)
@@ -113,11 +128,17 @@ async fn delay(site: &Site, personal: bool, mode: Mode, more: bool) -> Duration 
         .await
         .ok()
         .flatten();
-    match seconds {
+    let graph_delay = match seconds {
         Some(n) if n > 0. => Duration::from_secs_f64(n.clamp(0.25, 86400.)).min(idle),
         // Limits can be exhausted. A burst must not poll or replay a paid call.
         _ => idle,
+    };
+    if site.discussion_budget().discussion_enabled()
+        && let Ok(Some(n)) = official::next_discussion_seconds(&site.pool).await
+    {
+        return Duration::from_secs_f64(n.clamp(0.25, 86400.)).min(graph_delay);
     }
+    graph_delay
 }
 impl Jobs {
     pub fn signal(&self) -> watch::Sender<bool> {

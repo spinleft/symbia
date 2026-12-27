@@ -193,6 +193,7 @@ async fn authorize(
     let scopes = p.get("scope").map(String::as_str).unwrap_or("read");
     if h.contains_key(AUTHORIZATION)
         || value("response_type")? != "code"
+        || p.get("space").is_some_and(|s| s != PERSONAL)
         || value("code_challenge_method")? != "S256"
         || !nonce(challenge)
         || !valid_text(client, 100)
@@ -263,11 +264,12 @@ async fn preview(
     let (mut tx, user) = a.session_transaction(&h).await?;
     let missing = || Problem::new(404, "invalid_request");
     let [request, browser, session, resource] = proof(&a, &h, &id).ok_or_else(missing)?;
-    let data=sqlx::query_scalar("UPDATE mcp_consent p SET session_hash=$3 FROM mcp_clients c
+    let data=sqlx::query_scalar("UPDATE mcp_consent p SET session_hash=$3 FROM mcp_clients c, users u
        WHERE p.request_hash=$1 AND p.browser_hash=$2 AND (p.session_hash IS NULL OR p.session_hash=$3)
-       AND p.resource=$4 AND p.expires_at>now() AND c.id=p.client_id AND c.expires_at>now()
+       AND p.resource=$4 AND p.expires_at>now() AND c.id=p.client_id AND c.expires_at>now() AND u.id=$5
        RETURNING json_build_object('clientName',c.name,'renewable',c.renewable,'redirectUri',p.redirect_uri,
-           'scopes',p.scopes,'expiresAt',to_char(p.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),'owner',$5::text)")
+           'scopes',p.scopes,'expiresAt',to_char(p.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
+           'owner',u.id,'experienceMode',u.experience_mode)")
         .bind(request).bind(browser).bind(session).bind(resource).bind(user.id).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
     tx.commit().await?;
     Ok(Json(data))
@@ -295,7 +297,7 @@ async fn decide(
     if user.id != input.owner
         || !valid_text(&input.owner, 100)
         || !matches!(input.decision.as_str(), "approve" | "deny")
-        || !valid_space(&input.space)
+        || input.space != PERSONAL
         || input.scopes.len() > SCOPES.len()
         || !input.scopes.iter().all(|s| SCOPES.contains(&s.as_str()))
     {
@@ -389,6 +391,9 @@ async fn exchange(State(a): State<Auth>, h: HeaderMap, body: Bytes) -> Response 
 }
 async fn redeem(a: &Auth, body: &[u8]) -> Result<Value> {
     let p = fields(body)?;
+    if p.get("space").is_some_and(|s| s != PERSONAL) {
+        return Err(invalid());
+    }
     let client = client_id(&p)?;
     let resource = p
         .get("resource")
@@ -421,7 +426,7 @@ async fn redeem(a: &Auth, body: &[u8]) -> Result<Value> {
             let owner = sqlx::query(
                 "DELETE FROM mcp_codes q USING users u, mcp_clients c
                 WHERE code_hash=$1 AND q.client_id=$2 AND q.redirect_uri=$3 AND q.challenge=$4
-                AND q.resource=$5 AND q.expires_at>now() AND u.id=q.owner_id AND NOT u.banned
+                AND q.resource=$5 AND q.space='personal' AND q.expires_at>now() AND u.id=q.owner_id AND NOT u.banned
                 AND c.id=q.client_id AND c.expires_at>now()
                 RETURNING q.owner_id,q.scopes,q.space,c.renewable",
             )
@@ -452,7 +457,7 @@ async fn redeem(a: &Auth, body: &[u8]) -> Result<Value> {
             let previous = digest(token);
             let active=sqlx::query("SELECT g.id,g.owner_id,g.scopes,floor(extract(epoch FROM g.expires_at-now()))::bigint AS remaining
                 FROM mcp_grants g JOIN users u ON u.id=g.owner_id
-                WHERE g.refresh_hash=$1 AND g.client_id=$2 AND g.resource=$3 AND g.expires_at>now()
+                WHERE g.refresh_hash=$1 AND g.client_id=$2 AND g.resource=$3 AND g.space='personal' AND g.expires_at>now()
                 AND NOT u.banned FOR UPDATE OF g")
                 .bind(&previous).bind(client).bind(resource).fetch_optional(&mut *tx).await?;
             let Some(row) = active else {

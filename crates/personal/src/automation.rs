@@ -127,6 +127,16 @@ async fn add_source(db: &mut Db, u: &str, p: &str, d: &V) -> Result<V> {
     Ok(json!({"id":key}))
 }
 
+// With no separate rule cap, changing the managed connection's settings can
+// expand a rule's spending authority. Require a fresh preview in that case.
+pub(super) fn rule_grant_version(c: &Connection, unlimited: bool) -> String {
+    if unlimited {
+        knowledge_grant_version(c)
+    } else {
+        grant_version(c)
+    }
+}
+
 async fn plan(
     db: &mut Db,
     auth: &Auth,
@@ -169,25 +179,37 @@ async fn plan(
         400,
         "Select the connection budget unit",
     )?;
-    let limit = decimal(&d["monthlyLimit"])?;
-    if unit == "tokens" {
+    let limit = if d["monthlyLimit"] == "unlimited" {
         check(
-            limit.fract() == Decimal::ZERO && grant.monthly_limit.is_some_and(|n| n >= limit),
+            permits_unlimited_rule(&grant),
             400,
-            "Invalid rule Token limit",
+            "Set a monthly budget covering at least one model request",
         )?;
+        MonthlyLimit::Unlimited
     } else {
+        let limit = decimal(&d["monthlyLimit"])?;
+        if unit == "tokens" {
+            check(
+                model::valid_token_limit(limit)
+                    && (grant.monthly_limit == MonthlyLimit::Unlimited
+                        || grant.monthly_limit.finite().is_some_and(|n| n >= limit)),
+                400,
+                "Invalid rule Token limit",
+            )?;
+        } else {
+            check(
+                limit <= Decimal::from(10_000),
+                400,
+                "Invalid rule USD limit",
+            )?
+        }
         check(
-            limit <= Decimal::from(10_000),
+            limit >= reservation,
             400,
-            "Invalid rule USD limit",
-        )?
-    }
-    check(
-        limit >= reservation,
-        400,
-        "Limit below a single reservation",
-    )?;
+            "Limit below a single reservation",
+        )?;
+        MonthlyLimit::Limited(limit)
+    };
     let selected = sources(db, u, project, None).await?;
     valid(action, &selected)?;
     let due = if action == "weekly" {
@@ -200,7 +222,8 @@ async fn plan(
         400,
         "Rule expires before first recap",
     )?;
-    let version = grant_version(&grant);
+    let unlimited = limit == MonthlyLimit::Unlimited;
+    let version = rule_grant_version(&grant, unlimited);
     let signature = digest(&json!([
         u,
         revision,
@@ -209,11 +232,11 @@ async fn plan(
         model,
         action,
         zone,
-        amount(limit),
+        limit,
         d["expiresAt"],
         version,
         unit,
-        grant.monthly_limit.map(amount),
+        grant.monthly_limit,
         grant.revision,
         selected,
         due.map(iso)
@@ -236,7 +259,7 @@ async fn plan(
             ));
         }
         return Ok(
-            json!({"unit":unit,"reservation":amount(reservation),"sources":selected,"provider":name,"nextRunAt":due.map(iso),"previewId":preview}),
+            json!({"unit":unit,"monthlyLimit":limit,"reservation":amount(reservation),"sources":selected,"provider":name,"nextRunAt":due.map(iso),"previewId":preview}),
         );
     }
     let key = s(d, "previewId");
@@ -253,8 +276,8 @@ async fn plan(
         "Preview expired or changed",
     )?;
     let added=run!(db,"INSERT INTO automation_rules(id,owner,project_id,action,model,connection_id,grant_version,
-        monthly_limit,time_zone,expires_at,next_run_at,unit) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-        ON CONFLICT(id) DO NOTHING",key,u,project,action,model,connection,version,limit,zone,expires,due,unit);
+        monthly_limit,time_zone,expires_at,next_run_at,unit,monthly_unlimited) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+        ON CONFLICT(id) DO NOTHING",key,u,project,action,model,connection,version,limit.finite(),zone,expires,due,unit,unlimited);
     if added == 1 && action != "weekly" {
         enqueue(db, u, project, "enabled", Some(key)).await?
     }
@@ -293,7 +316,7 @@ async fn toggle(db: &mut Db, a: &Auth, u: &str, key: &str, paused: bool) -> Resu
         let grant = a.load(db, u, s(&rule, "connection_id"), true).await?;
         check(
             grant.is_some_and(|g| {
-                grant_version(&g) == rule["grant_version"]
+                rule_grant_version(&g, rule["monthly_unlimited"] == true) == rule["grant_version"]
                     && budget(&g).0 == rule["unit"]
                     && g.provider.models.iter().any(|m| rule["model"] == *m)
             }),
@@ -454,7 +477,7 @@ async fn state(db: &mut Db, u: &str, mode: &str) -> Result<V> {
     let rules = rows!(
         db,
         r#"SELECT id,project_id AS "projectId",action,model,connection_id AS "connectionId",
-        unit,monthly_limit AS "monthlyLimit",time_zone AS "timeZone",
+        unit,CASE WHEN monthly_unlimited THEN to_jsonb('unlimited'::text) ELSE to_jsonb(monthly_limit) END AS "monthlyLimit",time_zone AS "timeZone",
         to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "expiresAt",
         to_char(next_run_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "nextRunAt",
         reason IS NOT NULL OR expires_at<=now() AS paused,
@@ -479,11 +502,16 @@ async fn state(db: &mut Db, u: &str, mode: &str) -> Result<V> {
     );
     let drafts = rows!(
         db,
-        r#"SELECT id,job_id AS "jobId",action,title,body,original_title AS "originalTitle",
-        original_body AS "originalBody",revision,status,item_id AS "itemId",links,pending_image_list(id,NULL) AS images,
-        EXISTS(SELECT FROM composer_drafts WHERE owner=$1 AND slot='pending:draft/'||automation_drafts.id||'/'||automation_drafts.revision) AS editing,
-        to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt"
-        FROM automation_drafts WHERE owner=$1 ORDER BY created_at DESC,id"#,
+        r#"SELECT d.id,d.job_id AS "jobId",d.action,d.title,d.body,d.original_title AS "originalTitle",
+        d.original_body AS "originalBody",d.revision,d.status,d.item_id AS "itemId",d.links,pending_image_list(d.id,NULL) AS images,
+        l.provider,l.model,CASE WHEN l.provider='demo' THEN 'demo'
+          WHEN coalesce(l.provider,'')<>'' THEN 'live' ELSE 'unknown' END AS mode,
+        EXISTS(SELECT FROM composer_drafts WHERE owner=$1 AND slot='pending:draft/'||d.id||'/'||d.revision) AS editing,
+        to_char(d.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt"
+        FROM automation_drafts d LEFT JOIN automation_jobs j ON j.id=d.job_id AND j.owner=d.owner
+        LEFT JOIN usage_ledger l ON l.id=j.debit AND l.payer=d.owner AND l.purpose='automation'
+            AND l.automation_rule=j.rule_id AND l.run_status='succeeded'
+        WHERE d.owner=$1 ORDER BY d.created_at DESC,d.id"#,
         u
     );
     Ok(

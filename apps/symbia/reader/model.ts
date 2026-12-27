@@ -1,5 +1,6 @@
 import type { Context } from "../core";
-import type { Signal, ViewRef } from "nsh";
+import type { Accessor, Signal, ViewRef } from "nsh";
+import { statementText } from "../domain/knowledge";
 
 export type Post = {
   id: string; title: string; body: string; author: string; version: number; createdAt: string;
@@ -10,6 +11,11 @@ export type Photo = { id: string; caption?: string };
 export type Comment = {
   id: string; body: string; author: string; createdAt: string; parent?: string; questionId?: string;
 };
+export type DiscussionReport = {
+  status: "pending" | "running" | "done" | "failed" | "uncertain" | "empty";
+  model?: string; included: number; total: number; partial: boolean;
+  blocks: {body: string; sources: {id: string; excerpt: string}[]}[];
+};
 export type Question = {
   id: string; author: string; body: string; status: string; revision: number; demands?: number;
 };
@@ -17,24 +23,24 @@ export type Prompt = "ai" | "ask" | "feedback" | "history" | "report" | "withdra
 export type Submission = { type: Prompt; question?: Question };
 export type Term = { label: string; description: string; excerpt: string };
 export type Claim = {
-  id: string; body: string; proposition: string; excerpt: string; conditions?: string; status: string;
-  sourceKind: string; item: string; sourceVersion: number; kind: string; correction?: string; corrected?: boolean;
+  id: string; body: string; proposition?: string | null; excerpt: string; conditions?: string; status: string;
+  sourceKind: string; sourceId?: string; item: string; sourceVersion: number; kind: string; correction?: string; corrected?: boolean;
   concepts?: {id: string; name: string; label?: string}[];
 };
 export type Detail = {
   item: Post; comments: Comment[]; related?: Post[]; revisions?: Post[];
-  reading?: {status?: string; terms?: Term[]; summary?: string; model?: string; discussion?: string; relatedPending?: boolean};
+  reading?: {status?: string; terms?: Term[]; summary?: string; model?: string; discussion?: DiscussionReport; relatedPending?: boolean};
   graph?: {claims?: Claim[]; concepts?: {id:string; description:string}[]; relations?: any[]};
   answers?: any[]; links?: any[]; backlinks?: any[]; nextBacklinkCursor?: string;
   evidence?: any[]; practices?: any[];
 };
 export type Discussion = {
-  comments: Signal<Comment[]>; questions: Signal<Question[]>; answers: Signal<any[]>; evidence: Signal<any[]>;
+  comments: Accessor<Comment[]>; questions: Signal<Question[]>; answers: Signal<any[]>; evidence: Signal<any[]>;
   reply: Signal<{label: string; parent?: string; questionId?: string} | null>;
   jump: () => void; show: (type: string, id: string) => void;
   anchor: (type: string, id: string, ref: ViewRef, expand?: () => void) => void;
   prompt: (type: Prompt, question?: Question) => void;
-  count: Signal<number>;
+  count: Accessor<number>;
 };
 export type ReaderProps = { ctx: Context; detail: Detail; thread: Discussion };
 export const enc = encodeURIComponent;
@@ -66,22 +72,36 @@ export function submission(ctx: Context) {
   };
 }
 
+function articleSource(c: Claim) {
+  return c.id && c.sourceKind === "item" && c.item && (!c.sourceId || c.sourceId === c.item) &&
+    Number.isInteger(c.sourceVersion) && c.sourceVersion > 0 && c.status !== "superseded" &&
+    ["method","observation","report"].includes(c.kind) && c.excerpt?.trim();
+}
+
+// The community list and the article guide use the same formal statement.
+// Older responses can contain a serialized payload in a text field.
+export function articleProposition(c: Claim) {
+  if (!articleSource(c) || c.corrected || c.correction) return "";
+  const text = statementText(c.proposition);
+  if (text.startsWith("{") || text.startsWith("[")) {
+    try { JSON.parse(text); return ""; } catch { /* Prose may also start with a bracket. */ }
+  }
+  return text;
+}
+
 function claims(d: Detail) {
   const status = d.reading?.status;
   if (status && status !== "done") return [];
   return (d.graph?.claims || []).filter(c =>
-    c.sourceKind === "item" && c.item === d.item.id && c.sourceVersion === d.item.version &&
-    c.status !== "superseded" && ["method","observation","report"].includes(c.kind) &&
-    (!status || (c.excerpt?.trim() && d.item.body?.includes(c.excerpt))));
+    c.item === d.item.id && c.sourceVersion === d.item.version && articleSource(c) &&
+    d.item.body?.includes(c.excerpt));
 }
 
 export function points(d: Detail) {
   const seen = new Set<string>();
   return claims(d).flatMap(c => {
-    const live = d.reading?.status === "done";
-    const text = (live ? c.proposition : c.body)?.trim();
-    if (!text || seen.has(text) || (live && (c.corrected || c.correction ||
-      /[\r\n]|[?？]$/.test(text) || [...text].length > 240))) return [];
+    const text = articleProposition(c);
+    if (!text || seen.has(text)) return [];
     seen.add(text);
     return [{...c, text}];
   });
@@ -92,6 +112,34 @@ export function summary(d: Detail) {
   const r = d.reading;
   const text = r?.summary?.trim();
   return text && (!r?.status || (r.status === "done" && normalized(text) !== normalized(d.item.body || ""))) ? text : "";
+}
+
+// A summary is one snapshot. Never remove a missing source while keeping
+// the assertion it was meant to support, or infer authors from model text.
+export function discussionBlocks(report: DiscussionReport | undefined, comments: Comment[]) {
+  type Block = {body: string; sources: {comment: Comment; excerpt: string}[]};
+  const result: Block[] = [];
+  if (report?.status!=="done" || !Array.isArray(report.blocks) ||
+      !Number.isInteger(report.total) || !Number.isInteger(report.included) ||
+      report.total>comments.length || report.included<1 || report.included>report.total ||
+      (!report.partial && report.included!==report.total)) return [];
+  const byId = new Map(comments.map(c=>[c.id,c]));
+  const cited = new Set<string>();
+  for (const block of report.blocks) {
+    if (typeof block?.body!=="string" || !block.body.trim() ||
+        !Array.isArray(block.sources) || !block.sources.length) return [];
+    const sources: Block["sources"] = [];
+    for (const ref of block.sources) {
+      const comment = byId.get(ref?.id);
+      if (!comment || comment.author==="symbia" || sources.some(s=>s.comment===comment) ||
+          typeof ref.excerpt!=="string" || !ref.excerpt.trim() ||
+          !comment.body.includes(ref.excerpt)) return [];
+      cited.add(comment.id);
+      sources.push({comment,excerpt:ref.excerpt});
+    }
+    result.push({body:block.body,sources});
+  }
+  return cited.size<=report.included ? result : [];
 }
 
 export function terms(d: Detail) {

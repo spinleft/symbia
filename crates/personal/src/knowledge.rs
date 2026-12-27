@@ -3,6 +3,8 @@
 use super::*;
 use model::{Charge, Run, Task};
 use std::collections::HashSet;
+#[cfg(test)]
+mod gateway;
 mod offline;
 pub(super) use offline::synthesize as demo;
 
@@ -31,6 +33,9 @@ fn project(sources: &[V]) -> Option<V> {
         // Never forward account, object or author IDs alongside the passages.
         let mut source = json!({"index":index,"title":s(row,"title"),"text":text,
             "conditions":s(row,"conditions"),"fresh":row["fresh"]==true});
+        if row["truncated"] == true {
+            source["truncated"] = V::Bool(true);
+        }
         if let Some(p) = field(row, "proposition", 1, 240) {
             source["proposition"] = json!(p);
         }
@@ -96,6 +101,7 @@ fn verified(reply: &V, input: &V) -> Result<V> {
     // The storage key is the statement plus its conditions. A repeated
     // group must not overwrite the first group's sources or counterexamples.
     let mut combined = HashMap::<_, Vec<V>>::new();
+    let mut ambiguous = HashSet::new();
     let mut order = Vec::new();
     let mut declined_groups = 0;
     for group in groups {
@@ -153,14 +159,23 @@ fn verified(reply: &V, input: &V) -> Result<V> {
                         && e["conditions"] == conditions
                         && e["stance"] != stance
                 })
-            }) || evidence
-                .iter()
-                .any(|r| r["index"] == index && r["excerpt"] == excerpt)
-            {
+            }) {
                 continue;
             }
-            let citation = json!({"index":index,"stance":stance,"excerpt":excerpt,"reason":reason});
+            let citation = json!({"index":index,"stance":stance,"excerpt":excerpt,
+                "resultQuote":result,"reason":reason});
             if safe_summary(&citation).is_err() {
+                continue;
+            }
+            // Conflicting classifications of the same passage cannot be
+            // resolved by trusting whichever group happened to arrive first.
+            if let Some(prior) = evidence
+                .iter()
+                .find(|r| r["index"] == index && r["excerpt"] == excerpt)
+            {
+                if prior["stance"] != stance {
+                    ambiguous.insert(key);
+                }
                 continue;
             }
             evidence.push(citation);
@@ -171,6 +186,9 @@ fn verified(reply: &V, input: &V) -> Result<V> {
     }
     let mut output = Vec::new();
     for (statement, conditions) in order {
+        if ambiguous.contains(&(statement, conditions)) {
+            continue;
+        }
         let mut evidence = combined.remove(&(statement, conditions)).unwrap();
         let is_fresh = |row: &V| sources[&row["index"].as_u64().unwrap()]["fresh"] == true;
         if !evidence.iter().any(is_fresh) {
@@ -236,22 +254,30 @@ pub fn knowledge_grant_version(c: &Connection) -> String {
     digest(&json!([
         grant_version(c),
         c.settings_version,
-        c.monthly_limit.map(amount)
+        c.monthly_limit
     ]))
 }
 
-fn monthly_budget(c: &Connection) -> Result<Decimal> {
+fn monthly_budget(c: &Connection) -> Result<MonthlyLimit> {
+    // The local interactive connection can share an accounting ID with a
+    // managed model. Check both identities at authorization and dispatch.
+    check(
+        c.id != symbia_identity::LOCAL_INTERACTIVE
+            && c.provider.id != symbia_identity::LOCAL_INTERACTIVE,
+        403,
+        "An interactive model cannot run knowledge automation",
+    )?;
     if c.provider.id == "demo" {
-        return Ok(Decimal::ZERO);
+        return Ok(MonthlyLimit::Limited(Decimal::ZERO));
     }
-    c.monthly_limit
-        .filter(|limit| *limit > Decimal::ZERO && *limit >= budget(c).1)
-        .ok_or_else(|| {
-            Problem::new(
-                409,
-                "Set a monthly budget covering at least one model request",
-            )
-        })
+    match c.monthly_limit {
+        MonthlyLimit::Unlimited => Ok(c.monthly_limit),
+        MonthlyLimit::Limited(n) if n > Decimal::ZERO && n >= budget(c).1 => Ok(c.monthly_limit),
+        _ => Err(Problem::new(
+            409,
+            "Set a monthly budget covering at least one model request",
+        )),
+    }
 }
 
 async fn eligible(db: &mut Db, u: &str) -> Result<V> {
@@ -320,8 +346,18 @@ pub async fn authorize_knowledge(
     )?;
     let u = &member.user.id;
     let id = connection["id"].as_str().ok_or_else(Problem::invalid)?;
+    check(
+        id != symbia_identity::LOCAL_INTERACTIVE && connection["interactiveOnly"] != true,
+        403,
+        "An interactive model cannot run knowledge automation",
+    )?;
     let mut tx = pool.begin().await?;
-    eligible(&mut tx, u).await?;
+    let revision = eligible(&mut tx, u).await?;
+    check(
+        connection["experienceRevision"].is_null() || connection["experienceRevision"] == revision,
+        409,
+        "Privacy settings changed",
+    )?;
     let grant = auth
         .load(&mut tx, u, id, true)
         .await?
@@ -336,6 +372,7 @@ pub async fn authorize_knowledge(
         400,
         "Unsupported model",
     )?;
+    monthly_budget(&grant)?;
     let version = knowledge_grant_version(&grant);
     // An HTTP retry or concurrent confirmation must not cancel a running
     // import, invalidate its lease or reserve the same request a second time.
@@ -354,7 +391,29 @@ pub async fn authorize_knowledge(
         tx.commit().await?;
         return Ok(());
     }
-    monthly_budget(&grant)?;
+    // Recheck the consent screen under the same owner lock as enrollment.
+    // Repeated confirmation of an identical active rule is handled above.
+    if let Some(expected) = connection["ruleRevision"].as_str() {
+        let active: Option<String> =
+            sqlx::query_scalar("SELECT revision FROM knowledge_rules WHERE owner=$1")
+                .bind(u)
+                .fetch_optional(&mut *tx)
+                .await?;
+        check(
+            active.as_deref().unwrap_or("") == expected,
+            409,
+            "Knowledge grant changed",
+        )?;
+    }
+    if let Some(first) = connection["firstRun"].as_bool() {
+        let initialized: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM knowledge_initializations WHERE owner=$1)",
+        )
+        .bind(u)
+        .fetch_one(&mut *tx)
+        .await?;
+        check(first != initialized, 409, "History consent changed")?;
+    }
     model::check_budget(&mut tx, u, &grant, None, budget(&grant).1).await?;
     run!(tx, "DELETE FROM knowledge_rules WHERE owner=$1", u);
     run!(
@@ -367,6 +426,18 @@ pub async fn authorize_knowledge(
         version
     );
     enqueue_history(&mut tx, u).await?;
+    if connection["firstRun"] == true {
+        let total: i64 =
+            sqlx::query_scalar("SELECT total FROM knowledge_initializations WHERE owner=$1")
+                .bind(u)
+                .fetch_one(&mut *tx)
+                .await?;
+        check(
+            connection["historyCount"].as_i64() == Some(total),
+            409,
+            "History count changed",
+        )?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -375,7 +446,7 @@ struct Job {
     grant: Connection,
     model: String,
     rule: String,
-    monthly: Decimal,
+    monthly: MonthlyLimit,
 }
 
 async fn active_job(
@@ -579,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn real_automation_requires_a_monthly_cap_bound_to_the_authorization() {
+    fn real_automation_requires_an_explicit_budget_bound_to_the_authorization() {
         let mut grant = Connection {
             id: "personal-deepseek".into(),
             provider: symbia_identity::Provider {
@@ -591,32 +662,43 @@ mod tests {
                 personal_tokens: true,
             },
             key: None,
-            monthly_limit: None,
+            monthly_limit: MonthlyLimit::Unspecified,
             revision: "v1".into(),
             credential_version: Some("credential".into()),
             settings_version: Some("version".into()),
         };
         assert!(monthly_budget(&grant).is_err());
-        grant.monthly_limit = Some(36_863.into());
+        grant.monthly_limit = MonthlyLimit::Limited(36_863.into());
         assert!(monthly_budget(&grant).is_err());
-        grant.monthly_limit = Some(36_864.into());
-        assert_eq!(monthly_budget(&grant).unwrap(), Decimal::from(36_864));
+        grant.monthly_limit = MonthlyLimit::Limited(36_864.into());
+        assert_eq!(monthly_budget(&grant).unwrap(), grant.monthly_limit);
         let version = knowledge_grant_version(&grant);
         grant.settings_version = Some("other".into());
         assert_ne!(version, knowledge_grant_version(&grant));
         grant.settings_version = Some("version".into());
-        grant.monthly_limit = Some(40_000.into());
+        grant.monthly_limit = MonthlyLimit::Limited(40_000.into());
         assert_ne!(version, knowledge_grant_version(&grant));
-        grant.monthly_limit = Some(36_864.into());
+        grant.monthly_limit = MonthlyLimit::Unlimited;
+        assert_eq!(monthly_budget(&grant).unwrap(), MonthlyLimit::Unlimited);
+        assert_ne!(version, knowledge_grant_version(&grant));
+        grant.monthly_limit = MonthlyLimit::Limited(36_864.into());
         grant.credential_version = Some("rotated".into());
         assert_ne!(version, knowledge_grant_version(&grant));
+        grant.monthly_limit = MonthlyLimit::Unlimited;
+        grant.provider.id = symbia_identity::LOCAL_INTERACTIVE.into();
+        assert_eq!(monthly_budget(&grant).unwrap_err().status, 403);
+        grant.provider.id = "fixture".into();
+        grant.id = symbia_identity::LOCAL_INTERACTIVE.into();
+        assert_eq!(monthly_budget(&grant).unwrap_err().status, 403);
     }
 
     #[test]
     fn only_visible_fields_fit_the_wire_budget() {
         let mut rows = sources();
+        rows[0]["truncated"] = json!(true);
         let input = project(&rows).unwrap();
         assert!(!input.to_string().contains("hidden-"));
+        assert_eq!(input["sources"][0]["truncated"], true);
         assert_eq!(input["sources"][1]["index"], 4);
         assert_eq!(input["sources"][1]["existing"][0]["stance"], "refute");
         assert!(input["sources"][1].get("proposition").is_none());
@@ -634,8 +716,8 @@ mod tests {
         assert!(!knowledge_fits(&rows));
     }
 
-    // The wire format includes a result inside each excerpt. The stored
-    // citation intentionally keeps the excerpt just once.
+    // Tests that exercise a wholly quoted result only need to specify the
+    // excerpt. Accepted evidence retains both strings but not the verdict.
     fn wire(stored: &V) -> V {
         let mut reply = stored.clone();
         for group in reply["groups"].as_array_mut().unwrap() {
@@ -646,6 +728,16 @@ mod tests {
                 } else {
                     json!("supported")
                 };
+            }
+        }
+        reply
+    }
+
+    fn accepted(stored: &V) -> V {
+        let mut reply = wire(stored);
+        for group in reply["groups"].as_array_mut().unwrap() {
+            for citation in group["evidence"].as_array_mut().unwrap() {
+                citation.as_object_mut().unwrap().remove("verdict");
             }
         }
         reply
@@ -680,9 +772,9 @@ mod tests {
         ]});
         assert_eq!(
             verified(&wire(&reply), &input).unwrap(),
-            json!({"groups":[
+            accepted(&json!({"groups":[
                 {"statement":"室内试验耗时缩短。","conditions":"室内","evidence":[support,counter]}
-            ]})
+            ]}))
         );
         let empty = json!({"groups":[]});
         assert_eq!(verified(&empty, &input).unwrap(), empty);
@@ -710,7 +802,8 @@ mod tests {
         let accepted = verified(&reply, &input).unwrap();
         assert_eq!(accepted["groups"][0]["statement"], finding);
         let citation = &accepted["groups"][0]["evidence"][0];
-        assert!(citation.get("verdict").is_none() && citation.get("resultQuote").is_none());
+        assert!(citation.get("verdict").is_none());
+        assert_eq!(citation["resultQuote"], "删去了两张图");
         reply["groups"][0]["evidence"][0]["verdict"] = json!("insufficient");
         assert_eq!(verified(&reply, &input).unwrap(), json!({"groups":[]}));
         for verdict in [json!("refuted"), json!("ok"), json!(true), V::Null] {
@@ -735,6 +828,10 @@ mod tests {
         reply["groups"][0]["evidence"][0]["resultQuote"] = json!("耗时减少了两秒");
         let clean = verified(&reply, &input).unwrap();
         assert_eq!(clean["groups"][0]["statement"], "本次复测耗时减少了两秒。");
+        assert_eq!(
+            clean["groups"][0]["evidence"][0]["resultQuote"],
+            "耗时减少了两秒"
+        );
         reply["groups"][0]["evidence"][0]["index"] = json!(4);
         assert!(verified(&reply, &input).is_err());
         reply["groups"][0]["evidence"][0]["verdict"] = json!("insufficient");
@@ -778,6 +875,7 @@ mod tests {
     #[test]
     fn demo_combines_identical_statements_and_preserves_counterexamples() {
         let mut rows = sources();
+        rows[1]["existing"][0]["statement"] = rows[0]["text"].clone();
         let mut more = rows[0].clone();
         more["index"] = json!(2);
         rows.push(more.clone());
@@ -790,6 +888,28 @@ mod tests {
         assert_eq!(list(&result["groups"][0]["evidence"]).len(), 3);
         assert_eq!(result["groups"][0]["evidence"][1]["stance"], "refute");
         assert!(!result["groups"][1].to_string().contains("复测"));
+    }
+
+    #[test]
+    fn demo_never_promotes_a_hint_even_for_one_observed_sentence() {
+        let mut rows = sources();
+        rows[0]["proposition"] = json!("未经验证的普遍结论。");
+        let input = project(&rows).unwrap();
+        let result = verified(&demo(&input), &input).unwrap();
+        assert_eq!(result["groups"][0]["statement"], rows[0]["text"]);
+        assert!(!result.to_string().contains("未经验证的普遍结论"));
+    }
+
+    #[test]
+    fn contradictory_stances_on_one_excerpt_cannot_be_resolved_by_order() {
+        let input = project(&sources()).unwrap();
+        let support = json!({"statement":"同一项观察","conditions":"",
+            "evidence":[{"index":1,"stance":"support","excerpt":"耗时减少了两秒","reason":"直接观察。"}]});
+        let mut refute = support.clone();
+        refute["evidence"][0]["stance"] = json!("refute");
+        for groups in [json!([support, refute]), json!([refute, support])] {
+            assert!(verified(&wire(&json!({"groups":groups})), &input).is_err());
+        }
     }
 
     #[test]
@@ -818,7 +938,7 @@ mod tests {
             {"index":1,"stance":"support","excerpt":"耗时减少了两秒","reason":"首次记录。"},
             {"index":4,"stance":"refute","excerpt":"复测没有变化。","reason":"复测结果相反。"}
         ]}]});
-        assert_eq!(verified(&wire(&reply), &input).unwrap(), reply);
+        assert_eq!(verified(&wire(&reply), &input).unwrap(), accepted(&reply));
     }
 
     #[test]
@@ -837,7 +957,7 @@ mod tests {
         let input = project(&rows).unwrap();
         assert_eq!(input["sources"][0]["catalog"], json!([key]));
         assert!(input["sources"][1].get("catalog").is_none());
-        assert_eq!(verified(&wire(&reply), &input).unwrap(), reply);
+        assert_eq!(verified(&wire(&reply), &input).unwrap(), accepted(&reply));
         for (field, value) in [("conditions", "室外"), ("statement", "另一句")] {
             let mut changed = reply.clone();
             changed["groups"][0][field] = json!(value);

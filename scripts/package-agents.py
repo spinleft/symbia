@@ -23,11 +23,13 @@ START = """# Symbia · Agent 接入包
    {command} --prepare-clients https://symbia.invalid
    ```
 
-2. 在新生成的 `symbia-clients/INSTALL.md` 中复制你的 Agent 对应的整段提示词，连同该客户端目录一起交给助手。也可以在 Symbia 网站的 /connect 直接选择 Agent 并复制。完整插件已附带的 MCP 和 Skill 无需再安装。
+2. 从新生成的 `symbia-clients/INSTALL.md` 或本站「连接 Agent」页面复制对应的一句话，助手会从链接读取接入步骤。若无法访问链接，将对应客户端目录交给助手并让它读取 `INSTALL.txt`。完整插件已附带的 MCP 和 Skill 无需再安装。
 3. 只添加一个 symbia 服务。需要权限时在同一连接上授权，勿把令牌粘贴到聊天或共享配置。用 `search_knowledge` 自检，授权后用 `get_agent_policy` 核实可用操作。投稿草稿需在 /proposals 由本人确认才会发布。
 4. WorkBuddy 可以逐个上传 `workbuddy-skills/` 中的三个 ZIP。若必须使用本地 stdio 桥，将 command 设为本地程序的可信绝对路径。Codex 本地桥可单独运行 `{command} --prepare-plugin`。勿和同一个远程服务重复安装。
 
 ## 更新接入包
+
+日常读取结果会附上本站最新的工作流。若助手缓存了工具列表，可通过 `get_symbia_workflow` 查询当前公开读取目录，用 `read_symbia` 调用获准的公开查询。无需为此重装插件。只有维护本地组件时才需要以下步骤。
 
 站点启用签名后，先通过独立渠道核对发布方的 Ed25519 公钥。将 SITE 换成站点根地址，AGENT 换成客户端目录名（如 codex），DIR 换成新的专用目录，HEX 换成公钥的 64 位十六进制字符串。请按需分别运行以下命令。
 

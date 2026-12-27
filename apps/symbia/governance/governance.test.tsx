@@ -7,12 +7,14 @@ const item = {id:"story",author:user.id,title:"原帖标题",version:1,comments:
 const task = {id:"task",itemId:item.id,itemTitle:item.title,title:"核对原文",createdAt:at};
 const claim = {id:"claim",version:1,author:user.id,title:item.title,body:"命题内容",item:item.id,status:"candidate"};
 const report = {id:"issue",status:"open",itemId:item.id,title:item.title,reason:"核验依据不足",available:true};
-function page(name:string, operator=admin, width=1210) {
-  const state = {user:operator,users:[admin,user],agents:[],marks:[],items:[item],notifications:[]};
+function page(name:string, operator=admin, width=1210, config:{state?:object;usage?:object}={}) {
+  const state = {user:operator,users:[admin,user],agents:[],marks:[],items:[item],notifications:[],discussionAnalysis:true,...config.state};
   const network = {
     "*/api/v1/state":{body:state},
     "*/home/recommendations":{body:[]},
-    "*/api/v1/admin":{body:{queue:[],runs:[],budget:300,spent:3,budgetUnit:"tokens"}},
+    "*/api/v1/admin":{body:{queue:[],discussionQueue:[{status:"pending",count:2}],
+      runs:[{workload:"discussion",purpose:"maintenance",model:"test",runStatus:"discarded",createdAt:at}],
+      budget:300,spent:3,budgetUnit:"tokens",...config.usage}},
     "*/api/v1/feed?*":{body:{items:[item]}},
     "*/api/v1/graph?*":{body:{claims:[claim]}},
     "*/home/tasks?*":(r:StubRequest)=>({body:r.url.includes("review=true") ?
@@ -45,6 +47,56 @@ test("Member access guard prevents dashboard requests",async()=>{
   const app = await page("admin",user,390);
   expect(app.texts()).toContain("仅社区管理员可以访问此页");
   expect(app.requests().some(r=>r.url.includes("/admin"))).toBe(false);
+});
+
+test("Discussion summaries have a separate queue and a named entry in public usage",async()=>{
+  const app = await page("admin",admin,390);
+  await app.press("label:AI 运行");
+  expect(app.texts()).toContain("讨论总结队列");
+  expect(app.texts()).toContain("排队中");
+  expect(app.texts()).toContain("讨论总结 · test");
+  expect(app.texts()).toContain("未采用");
+  await app.press("label:站点与助手");
+  expect(app.texts()).toContain("AI 讨论总结");
+});
+
+test("Unlimited spending still shows usage, daily and stage limits on mobile",async()=>{
+  const app = await page("admin",admin,390,{
+    state:{answersStatus:"budget"},
+    usage:{budget:"unlimited",answerSpent:2,answerBudget:100,dailyBudget:"unlimited",authorDailyBudget:100,
+      stageBudgets:{discussion:"unlimited",extract:0}},
+  });
+  await app.press("label:AI 运行");
+  expect(app.texts()).toContain("总额度　3 Token / 无限制");
+  expect(app.texts()).toContain("问答额度　2 Token / 100 Token");
+  expect(app.texts()).toContain("每日上限 无限制 · 每位作者每日上限 100 Token");
+  expect(app.texts()).toContain("讨论总结 · 无限制");
+  expect(app.texts()).toContain("内容提取 · 0（未开启）");
+  expect(app.texts().join("").includes("NaN")).toBe(false);
+  await app.press("label:站点与助手");
+  expect(app.texts().join("").includes("社区问答剩余额度不足")).toBe(true);
+  expect(app.texts()).toContain("额度不足");
+});
+
+test("A temporary request limit is labelled separately from exhausted budgets",async()=>{
+  const app = await page("admin",admin,390,{state:{answersStatus:"rate"}});
+  await app.press("label:站点与助手");
+  expect(app.texts()).toContain("请求过多");
+  expect(app.texts()).toContain("社区问答请求过多，请稍后重试。");
+});
+
+test("Local analysis shows the shared cap independently from unlimited search",async()=>{
+  const app = await page("admin",admin,1210,{
+    state:{answersStatus:"disabled",localSearchModel:"local",localPostAnalysis:true},
+    usage:{budgetUnit:"usd",budget:1,spent:0.25,answerSpent:0.1,answerBudget:"unlimited",
+      dailyBudget:1,authorDailyBudget:"unlimited",stageBudgets:{extract:0.5}},
+  });
+  await app.press("label:AI 运行");
+  expect(app.texts()).toContain("总额度　0.25 美元 / 1 美元");
+  expect(app.texts()).toContain("搜索额度　0.1 美元 / 无限制");
+  expect(app.texts()).toContain("内容提取 · 0.5 美元");
+  await app.press("label:站点与助手");
+  expect(app.texts().join("").includes("请核对社区模型配置和问答额度")).toBe(true);
 });
 
 test("Task submission retains an unsent draft and posts the challenge only on submit",async()=>{

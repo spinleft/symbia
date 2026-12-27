@@ -95,6 +95,7 @@ fn normalize(
             let text = if path.ends_with(".data")
                 || path.ends_with(".content")
                 || path == "key"
+                || path == "monthlyLimit"
                 || path == "seenThrough"
                 || (path == "conditions" && route == "/items/{id}/review")
             {
@@ -279,6 +280,40 @@ pub fn sensitive(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unlimited_requires_an_explicit_monthly_limit() {
+        let rule = json!({"projectId":"p","action":"summary","connectionId":"c",
+            "model":"m","timeZone":"UTC","expiresAt":"2028-02-03T04:05:06Z"});
+        let mut confirmed = rule.clone();
+        confirmed["previewId"] = json!("id");
+        confirmed["confirmed"] = json!(true);
+        for (path, mut body) in [
+            (
+                "/connections",
+                json!({"name":"a","provider":"b","key":"test"}),
+            ),
+            (
+                "/connections/personal-deepseek/budget",
+                json!({"settingsVersion":"v","enabled":true}),
+            ),
+            ("/rules/preview", rule),
+            ("/rules", confirmed),
+        ] {
+            for invalid in [
+                json!(null),
+                json!(" unlimited "),
+                json!("Unlimited"),
+                json!(-1),
+            ] {
+                body["monthlyLimit"] = invalid;
+                assert!(parse(path, &body).is_err(), "{path}");
+            }
+            for valid in [json!(120), json!("unlimited")] {
+                body["monthlyLimit"] = valid.clone();
+                assert_eq!(parse(path, &body).unwrap()["monthlyLimit"], valid, "{path}");
+            }
+        }
+    }
     #[test]
     fn canonical_input() {
         let d = parse("/items", &json!({"title":" 水质 ","body":" 复测结果 " })).unwrap();

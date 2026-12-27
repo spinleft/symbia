@@ -24,6 +24,8 @@ pub async fn cleanup(pool: &PgPool) -> Result<()> {
         WHERE payer='official' AND run_status='running' AND created_at<now()-interval '3 minutes'");
     run!(db,"UPDATE graph_jobs j SET status=CASE WHEN l.status='charged' THEN 'failed' ELSE 'uncertain' END
         FROM usage_ledger l WHERE l.id=j.debit AND j.status='running' AND j.lease_until<now()");
+    run!(db,"UPDATE discussion_jobs j SET status=CASE WHEN l.status='charged' THEN 'failed' ELSE 'uncertain' END,
+        lease_until=NULL FROM usage_ledger l WHERE l.id=j.debit AND j.status='running' AND j.lease_until<now()");
     run!(
         db,
         "UPDATE public_answers SET status='failed'

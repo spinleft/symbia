@@ -1,4 +1,7 @@
+import {answerHints} from './errors'
+
 export const notices = {
+  ...answerHints,
   loading: '正在阅读相关帖子…',
   empty: '没有找到相关帖子，试试更短的关键词。',
   insufficient: '帖子里的信息还不足以回答这个问题。',
@@ -6,7 +9,7 @@ export const notices = {
   limited: '社区 AI 请求受限，请稍后再试。',
   changed: '来源有更新，请重新搜索。',
   offline: '搜索暂不可用，仅展示本页匹配的帖子。',
-  rate: '搜索过于频繁，请稍后再试。这里只展示本页匹配的帖子。',
+  authorization:'未获得搜索权限，请核对登录账号和站点权限。',
 }
 
 const limit = 6

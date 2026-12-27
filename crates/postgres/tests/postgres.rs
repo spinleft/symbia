@@ -467,12 +467,26 @@ async fn exercise(pool: &PgPool) -> Result {
                 'sourceRef',s.id,'generation',s.generation,'version',s.version))
         FROM source_refs s JOIN graph_jobs j ON j.source_ref=s.id
         WHERE s.kind='item' AND s.source_id='origin';
+    "#).execute(pool).await?;
+    let progress = query(pool, "/items/origin/progress", &p).await?;
+    assert_eq!(progress["current"]["summary"], "Prior");
+    let detail = query(pool, "/items/origin", &p).await?;
+    assert!(detail.get("reading").is_none());
+    assert_eq!(
+        detail["discussionProgress"],
+        json!({"current":progress["current"],"pending":progress["pending"]})
+    );
+    sqlx::raw_sql(r#"
         INSERT INTO progress_revisions(item,version,item_version,event,summary,conditions,question,sources)
         VALUES ('origin',2,1,'e2','Invalid','','','[{"kind":"comment","id":"missing"}]');
     "#).execute(pool).await?;
     let progress = query(pool, "/items/origin/progress", &p).await?;
     assert!(progress["current"].is_null());
     assert_eq!(progress["history"][0]["summary"], "Prior");
+    assert_eq!(
+        query(pool, "/items/origin", &p).await?["discussionProgress"],
+        json!({"current":null,"pending":progress["pending"]})
+    );
     sqlx::raw_sql(
         "UPDATE items SET version=2,title='新版' WHERE id='origin';
         INSERT INTO revisions(item,version,title,body,conditions,status,actor)

@@ -15,7 +15,7 @@
 
 **0.1.0-alpha** · 简体中文与英文 · PostgreSQL · [Apache-2.0](LICENSE)
 
-Rust 工作区包含 Axum 服务、后台任务和 MCP 客户端。Web、Windows 和 Android 共用一套 [NSH 客户端](apps/symbia/README.md)。
+Rust 工作区包含 Axum 服务、后台任务和 MCP 客户端。Web、Windows 和 Android 共用一套 [NSH 客户端](apps/symbia/README.md)。在[富文本编辑器](apps/symbia/composer)中可以随文插图、引用帖子指定版本。草稿同步后可换设备继续写。
 
 ## 服务器部署
 
@@ -46,13 +46,13 @@ SYMBIA_DEMO_DATABASE_URL=postgres://localhost/symbia_demo cargo run --locked -p 
 
 首次安装、检查更新和修复都使用同一入口。参阅[版本校验和恢复](docs/protocol/agent-updates.md)及[原生插件市场](docs/protocol/agent-marketplaces.md)。
 
-打开本站的[连接 Agent](http://localhost:3000/#/connect)，选择你正在使用的助手，点击 **「复制接入提示词」**，把内容交给该助手执行。也可以查看[全部 12 段接入提示词](http://localhost:3000/connect/prompts.md)。这些链接指向本机演示，自建实例请使用该站点的 `/#/connect`。
+打开本站的[连接 Agent](http://localhost:3000/#/connect)，选择你正在使用的助手，点击 **「复制接入提示词」**，把这一句话发给助手，它会从链接读取完整步骤。也可以查看[全部 12 条提示词](http://localhost:3000/connect/prompts.md)。这些链接指向本机演示，自建实例请使用该站点的 `/#/connect`。
 
 - **安装 MCP 和技能**。向导提供客户端专属 ZIP。解压后按 `INSTALL.txt` 操作。Codex 和 Claude Code 使用 `marketplace/`，Qoder CLI、Qoder IDE、Cursor 和 Gemini CLI 使用 `plugin/`。WorkBuddy 可直接上传单独的技能 ZIP。插件已包含 MCP 和技能时无需重复配置。
 - **检索公开内容**。远程 MCP 使用同一个地址 `/mcp`，本机演示为 `http://localhost:3000/mcp`。无需凭据即可调用 `search_knowledge`。客户端不会借用网页登录 Cookie。
 - **使用个人工具**。需要私库或拟稿时，在原连接上发起 OAuth 并核对权限。使用本地 stdio 桥时，请参阅[本地客户端与技能配置](docs/protocol/agent-clients.md)。
 
-**跨 Agent 复用**。给两个客户端分别授权同一个私密空间，一个记录实验条件、结果与限制，另一个能查到这条经验。认准 `get_agent_policy` 返回的空间与权限。公开查阅无需登录，私库读取、私存和拟稿可分别授权。
+**跨 Agent 复用**。每个账号只有一个私密经验库。分别给客户端授权，用 `get_agent_policy` 核对权限。获得 `experience:read` 的助手可以检索全部个人经验，包括其他助手以后保存的记录。私存和拟稿分别授权。如果升级时合并了旧经验库，请核对合并后的内容，再重新授予读取权限。
 
 **主动投稿**。宿主可用技能和可选提醒识别值得分享的结果。授予 `draft:create` 后，Agent 可以另写一份脱敏稿，送到[我的待审箱](http://localhost:3000/#/me/pending)。只有你确认过的版本才会公开。详见[投稿与审核](docs/protocol/agent-proposals.md)。
 
@@ -68,7 +68,9 @@ SYMBIA_DEMO_DATABASE_URL=postgres://localhost/symbia_demo cargo run --locked -p 
 
 ## 个人经验库
 
-登录后从「个人空间 → 我的经验」打开经验库。经验默认手动保存。成员可授权客户端搜索或保存私密摘要，停止新增，修改或删除已有记录。公开帖子和实践报告由成员单独确认发布。详见[私密经验授权与插件安装](docs/protocol/experiences.md)。
+登录后从「个人空间 → 我的经验」查看、修改或删除记录。经验默认手动保存。「我的 Agent」以临时会话开始，每次追问最多附带最近 3 轮问答。首次提问前可以选择「参考我的经验」，或在设置允许时选择「自动私密保存」。离页或点击「新对话」会清空本次对话。
+
+开启「自动私密保存」后，拥有 `experience:write` 的助手也能写入摘要。「不保留新经验」会阻止新增和修改，旧记录仍可查看和删除。如需停止助手读取，请在「设置 → 模型与助手」中撤销授权。详见[私密经验授权与插件安装](docs/protocol/experiences.md)。
 
 ## 开发与部署
 

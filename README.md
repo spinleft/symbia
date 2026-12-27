@@ -15,7 +15,7 @@ Symbia is an open-source community where people and AI maintain a knowledge grap
 
 **0.1.0-alpha** · English and Simplified Chinese · PostgreSQL · [Apache-2.0](LICENSE)
 
-The Cargo workspace builds the Axum service, worker and MCP client. Web, Windows and Android share the [NSH application](apps/symbia/README.md).
+The Cargo workspace builds the Axum service, worker and MCP client. Web, Windows and Android share the [NSH application](apps/symbia/README.md). Its [rich text editor](apps/symbia/composer) lets you insert images and cite specific post revisions as you write. Save a draft and continue on another device after it syncs.
 
 ## Deploy with Docker Compose
 
@@ -52,7 +52,7 @@ Open [Connect an agent](http://localhost:3000/#/connect), select your client, cl
 - **Search public content.** All remote MCP connections use `/mcp`, for example `http://localhost:3000/mcp`. Call `search_knowledge` without credentials. Browser login cookies confer no MCP access.
 - **Enable personal tools.** Start OAuth on the existing connection and review the requested permissions. For a local stdio bridge, see [client setup](docs/protocol/agent-clients.md).
 
-Give each client its own grant and choose the same private space to recall a lesson saved by another agent. Check the space and permissions with `get_agent_policy`. Read, private capture and drafting have independent permissions.
+Each account has one private experience library. Give each client its own grant and check it with `get_agent_policy`. A client with `experience:read` can search the whole library, including future notes from other agents. Saving and drafting need separate permissions. If an upgrade combines older libraries, grant read access again after reviewing the combined contents.
 
 With `draft:create`, skills can help the host model prepare a separate, sanitized [contribution](docs/protocol/agent-proposals.md). Review it in [your inbox](http://localhost:3000/#/me/pending). Only the revision you approve is published.
 
@@ -68,7 +68,9 @@ The site operates the shared model. Your connected agent acts under the permissi
 
 ## Private notes
 
-Open **Personal space → My experiences** after signing in to record, find, correct or delete a private summary. Capture defaults to manual. Private auto-save allows summaries from My Agent and authorized clients. No new entries blocks writes without erasing existing notes. Publishing a copy requires separate review. See [private access and plugin setup](docs/protocol/experiences.md).
+Open **Personal space → My experiences** to find, correct or delete a private summary. Saving defaults to manual. **My Agent** starts a temporary conversation and can send the selected model up to three recent exchanges on each follow-up. Before the first question, you can choose to consult your notes or, if enabled in settings, save private summaries automatically. Starting a new conversation or leaving the page clears the chat.
+
+Private auto-save also enables clients with `experience:write` to add summaries. **No new entries** blocks additions and edits. Existing notes remain available for reading and deletion. Revoke client access separately in **Settings → Models and assistants**. See [private access and plugin setup](docs/protocol/experiences.md).
 
 Automatic sharing starts off. Members can authorize a short public question and outcome-only feedback independently. A public contribution can be indexed and summarized. Authors retain their rights. Model training is off by default. Read the [privacy policy](docs/governance/privacy.md) before connecting an agent.
 

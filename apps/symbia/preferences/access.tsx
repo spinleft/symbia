@@ -14,11 +14,17 @@ function Permissions(props:{ctx:Context,grant:any}) {
   const {ctx,grant}=props
   return <View style={{gap:6}}>
     <Text style={{...note,color:ink}}>{grant.scopes.map((k:string)=>permissions[k]||k).join('、')}</Text>
-    <Text style={hint}>{['经验空间 '+grant.space,
+    <Text style={hint}>{[
       grant.expiresAt?new Date(grant.expiresAt).toLocaleString('zh-CN')+' 到期':'',
       grant.id?'授权编号 '+grant.id.slice(-8):''].filter(Boolean).join(' · ')}</Text>
+    <If when={grant.scopes.includes('experience:read')}>
+      <Text style={warning}>可以检索你的全部个人经验，包括以后保存的记录。停用保存不会撤销读取权限。</Text>
+    </If>
+    <If when={grant.scopes.includes('experience:write') && ctx.state().experienceMode==='private'}>
+      <Text style={note}>此助手可向「我的经验」写入记录。写入权限本身不包含读取权限。</Text>
+    </If>
     <If when={grant.scopes.includes('experience:write') && ctx.state().experienceMode!=='private'}>
-      <Text style={warning}>写入经验还需开启「自动私密保存」。</Text>
+      <Text style={warning}>写入权限将在开启「自动私密保存」后生效。</Text>
       <Action text="经验保存设置" press={()=>ctx.go('/settings/experience')}/>
     </If>
   </View>
@@ -26,9 +32,9 @@ function Permissions(props:{ctx:Context,grant:any}) {
 function GrantEditor(props:{ctx:Context,save:(body:any)=>void,busy:()=>boolean}) {
   const {ctx,save,busy}=props
   const editor=signal(false), review=signal(false)
-  const name=signal(''), space=signal('personal'),scopes=signal<string[]>([])
-  const valid=()=>!!name().trim() && /^[A-Za-z0-9_-]{1,40}$/.test(space()) && scopes().length>0
-  const grant=()=>({name:name().trim(),space:space(),scopes:scopes()})
+  const name=signal(''), scopes=signal<string[]>([])
+  const valid=()=>!!name().trim() && scopes().length>0
+  const grant=()=>({name:name().trim(),scopes:scopes()})
   return <View style={{...edge,gap:10}}>
     <View style={wrap}>
       <Text style={{...hint,flexGrow:1}}>{ctx.state().mcpResource?'支持 MCP 的助手可从客户端发起授权。':'查看本地客户端的连接方法。'}</Text>
@@ -50,8 +56,6 @@ function GrantEditor(props:{ctx:Context,save:(body:any)=>void,busy:()=>boolean})
         </View>
       }>
         <Field label="设备或助手名称" value={name} limit={60} placeholder="例如，笔记助手"/>
-        <Field label="经验空间" value={space} limit={40}
-          error={/^[A-Za-z0-9_-]{1,40}$/.test(space())?'':'请使用英文字母、数字、下划线或短横线。'}/>
         <Text style={note}>选择权限</Text>
         <View>
           <Each of={Object.keys(permissions)}>{key=>
@@ -59,7 +63,7 @@ function GrantEditor(props:{ctx:Context,save:(body:any)=>void,busy:()=>boolean})
                 toggle={()=>scopes.update(rows=>rows.includes(key())?rows.filter(k=>k!==key()):[...rows,key()])}/>
           }</Each>
         </View>
-        <Text style={hint}>同一空间内的助手可按授权共享经验。草稿须由你确认后发布。</Text>
+        <Text style={hint}>读取权限覆盖全部个人经验，请按需选择。草稿须由你确认后发布。</Text>
         <View style={actions}>
           <Action text="核对权限" solid disabled={!valid()} press={()=>review.set(true)}/>
         </View>

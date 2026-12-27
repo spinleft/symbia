@@ -85,8 +85,7 @@ pub async fn search(db: &mut Db, u: &str, d: &V, attempts: bool) -> Result<V> {
                 u,
                 q,
                 conditions,
-                offset,
-                d["space"].as_str()
+                offset
             ),
         )
     };
@@ -97,14 +96,12 @@ pub async fn search(db: &mut Db, u: &str, d: &V, attempts: bool) -> Result<V> {
 
 pub async fn action(db: &mut Db, actor: &Actor<'_>, request: &Action<'_>) -> Result<V> {
     let (u, d, t) = (actor.owner, request.data, request.target);
-    // Space is bound at consent. A non-browser caller cannot choose another space.
-    let mut scoped;
-    let d = if !actor.session && matches!(request.route, "/experiences/search" | "/experiences") {
-        check(
-            d["space"].as_str().is_none_or(|v| v == actor.space),
-            403,
-            "Connection space mismatch",
-        )?;
+    check(
+        actor.space == "personal" && d.get("space").is_none_or(|v| v == "personal"),
+        403,
+        "Connection space mismatch",
+    )?;
+    if !actor.session && matches!(request.route, "/experiences/search" | "/experiences") {
         super::proposals::check_grant(
             db,
             actor,
@@ -115,18 +112,19 @@ pub async fn action(db: &mut Db, actor: &Actor<'_>, request: &Action<'_>) -> Res
             },
         )
         .await?;
-        scoped = d.clone();
-        scoped["space"] = json!(actor.space);
-        &scoped
-    } else {
-        d
-    };
+    }
     let user = one!(
         db,
-        "SELECT experience_mode AS mode FROM users WHERE id=$1 FOR UPDATE",
+        "SELECT experience_mode AS mode,model_policy_revision::text AS revision FROM users WHERE id=$1 FOR UPDATE",
         u
     );
     let mode = s(&user, "mode");
+    check(
+        d.get("experienceRevision")
+            .is_none_or(|r| *r == user["revision"]),
+        409,
+        "Privacy settings changed",
+    )?;
     if matches!(
         request.route,
         "/experiences/{id}" | "/experiences/{id}/edit"
@@ -144,12 +142,15 @@ pub async fn action(db: &mut Db, actor: &Actor<'_>, request: &Action<'_>) -> Res
     match request.route {
         "/experiences/mode" => {
             let m = s(d, "mode");
-            run!(
-                db,
-                "UPDATE users SET experience_mode=$2,model_policy_revision=model_policy_revision+1 WHERE id=$1",
-                u,
-                m
-            );
+            // A repeated save must not invalidate an active knowledge grant.
+            if m == mode {
+                return Ok(json!({"mode":mode,"experienceRevision":user["revision"]}));
+            }
+            let revision: String = sqlx::query_scalar(
+                "UPDATE users SET experience_mode=$2,model_policy_revision=model_policy_revision+1 WHERE id=$1
+                 RETURNING model_policy_revision::text",
+            )
+            .bind(u).bind(m).fetch_one(&mut *db).await?;
             if m == "off" {
                 run!(
                     db,
@@ -162,7 +163,7 @@ pub async fn action(db: &mut Db, actor: &Actor<'_>, request: &Action<'_>) -> Res
                     u
                 );
             }
-            Ok(json!({"mode":m}))
+            Ok(json!({"mode":m,"experienceRevision":revision}))
         }
         "/experiences/{id}" | "/attempts/{id}" => {
             let removed = if request.route.starts_with("/experiences") {
@@ -231,25 +232,36 @@ pub async fn action(db: &mut Db, actor: &Actor<'_>, request: &Action<'_>) -> Res
                 403,
                 "Experience saving disabled",
             )?;
-            let space = d["space"].as_str().unwrap_or("personal");
             let event = d["eventId"].as_str().map(|v| digest(&json!(v)));
-            let signature = digest(d);
+            let mut note = d.clone();
+            // Consent versions are preconditions, never part of the saved
+            // content. Keep existing external event receipts replayable.
+            note.as_object_mut()
+                .unwrap()
+                .shift_remove("experienceRevision");
+            let signature = digest(&note);
             if let Some(ref ev) = event {
                 let prior = one!(
                     db,
                     "SELECT signature,experience FROM experience_events
                     WHERE owner=$1 AND space=$2 AND connection=$3 AND event_hash=$4",
                     u,
-                    space,
+                    "personal",
                     actor.connection,
                     ev
                 );
                 if !prior.is_null() {
-                    check(
-                        prior["signature"] == signature,
-                        409,
-                        "Event changed. Assign a new event ID.",
-                    )?;
+                    // The schema now defaults space in schema order. Before
+                    // 017 an omitted space stayed absent for a session or
+                    // was appended after eventId for an external client.
+                    let matches = prior["signature"] == signature || {
+                        note.as_object_mut().unwrap().shift_remove("space");
+                        if !actor.session {
+                            note["space"] = json!("personal");
+                        }
+                        prior["signature"] == digest(&note)
+                    };
+                    check(matches, 409, "Event changed. Assign a new event ID.")?;
                     check(
                         !prior["experience"].is_null(),
                         409,
@@ -262,7 +274,6 @@ pub async fn action(db: &mut Db, actor: &Actor<'_>, request: &Action<'_>) -> Res
                     });
                 }
             }
-            let mut note = d.clone();
             note.as_object_mut().unwrap().remove("eventId");
             note.as_object_mut().unwrap().remove("expectedRevision");
             let mut receipt = save_note(
@@ -275,7 +286,7 @@ pub async fn action(db: &mut Db, actor: &Actor<'_>, request: &Action<'_>) -> Res
             .await?;
             if let Some(ev) = event {
                 run!(db,"INSERT INTO experience_events(owner,space,connection,event_hash,signature,experience)
-                     VALUES($1,$2,$3,$4,$5,$6)",u,space,actor.connection,ev,signature,s(&receipt,"id"));
+                     VALUES($1,$2,$3,$4,$5,$6)",u,"personal",actor.connection,ev,signature,s(&receipt,"id"));
             }
             // A write-only credential cannot probe for matching private records.
             if !actor.can_read_experiences {
@@ -295,7 +306,11 @@ pub async fn action(db: &mut Db, actor: &Actor<'_>, request: &Action<'_>) -> Res
 }
 
 pub async fn save_note(db: &mut Db, u: &str, t: &str, d: &V, origin: &str) -> Result<V> {
-    let space = d["space"].as_str().unwrap_or("personal");
+    check(
+        d.get("space").is_none_or(|v| v == "personal"),
+        400,
+        "Invalid experience library",
+    )?;
     let mut sanitized = d.clone();
     sanitized
         .as_object_mut()
@@ -322,10 +337,9 @@ pub async fn save_note(db: &mut Db, u: &str, t: &str, d: &V, origin: &str) -> Re
     if !t.is_empty() {
         let existing = one!(
             db,
-            "SELECT id FROM experiences WHERE owner=$1 AND fingerprint=$2 AND space=(SELECT space FROM experiences WHERE owner=$1 AND id=$3)",
+            "SELECT id FROM experiences WHERE owner=$1 AND fingerprint=$2 AND space='personal'",
             u,
-            &hash,
-            t
+            &hash
         );
         check(
             existing.is_null() || existing["id"] == t,
@@ -366,7 +380,7 @@ pub async fn save_note(db: &mut Db, u: &str, t: &str, d: &V, origin: &str) -> Re
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
         ON CONFLICT(owner,space,fingerprint) DO NOTHING RETURNING id")
         .bind(id()).bind(u).bind(title).bind(summary).bind(conditions).bind(outcome)
-        .bind(origin).bind(&hash).bind(details).bind(space).fetch_optional(&mut *db).await?;
+        .bind(origin).bind(&hash).bind(details).bind("personal").fetch_optional(&mut *db).await?;
     let duplicate = inserted.is_none();
     let saved_id = match inserted {
         Some(id) => id,
@@ -375,7 +389,7 @@ pub async fn save_note(db: &mut Db, u: &str, t: &str, d: &V, origin: &str) -> Re
                 "SELECT id FROM experiences WHERE owner=$1 AND space=$2 AND fingerprint=$3",
             )
             .bind(u)
-            .bind(space)
+            .bind("personal")
             .bind(hash)
             .fetch_one(&mut *db)
             .await?

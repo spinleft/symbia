@@ -130,6 +130,7 @@ async fn first_opt_in_processes_history_once_then_only_new_sources_without_openi
             .post("/items", json!({"title":"水壶实验","body":saved}))
             .await;
         let initial = read(status()).await;
+        assert_eq!(initial["owner"], "alice");
         assert_eq!(initial["available"], true);
         assert_eq!(initial["enabled"], false);
         assert_eq!(initial["firstRun"], true);
@@ -162,9 +163,30 @@ async fn first_opt_in_processes_history_once_then_only_new_sources_without_openi
         wait_for_work(&db, 0).await;
         assert_calls(&db, 0).await;
 
-        let enabled = read(change().json(&enable)).await;
+        // Even if the source count and connection are unchanged, an
+        // outstanding confirmation cannot outlive a change of policy.
+        let previous = alice.get("/state").await;
+        let policy = alice.post("/experiences/mode",json!({"mode":"private"})).await;
+        let mut outdated = enable.clone();
+        outdated["experienceRevision"] = previous["experienceRevision"].clone();
+        rejected(change().json(&outdated),409).await;
+        assert_calls(&db, 0).await;
+
+        let consent = json!({"firstRun":true,"historyCount":3,"ruleRevision":"",
+            "experienceRevision":policy["experienceRevision"],
+            "enabled":true,"confirmed":true,"connectionId":"demo","model":enable["model"]});
+        let mut stale = consent.clone();
+        stale["historyCount"]=json!(2);
+        rejected(change().json(&stale),409).await;
+        assert_eq!(read(status()).await["firstRun"],true);
+        wait_for_work(&db, 0).await;
+        let enabled = read(change().json(&consent)).await;
         assert_eq!(enabled["enabled"], true);
         assert_eq!(enabled["connectionId"], "demo");
+        assert_eq!(enabled["mode"],"demo");
+        assert_eq!(enabled["provider"],"demo");
+        assert!(enabled["ruleRevision"].is_string());
+        assert_eq!(read(change().json(&consent)).await["ruleRevision"],enabled["ruleRevision"]);
         assert_eq!(enabled["model"], enable["model"]);
         assert!(enabled.get("grant").is_none());
         // No visit to /home/insights and no further HTTP call should be
@@ -219,6 +241,12 @@ async fn first_opt_in_processes_history_once_then_only_new_sources_without_openi
         )
         .await;
         let groups = &library["knowledge"]["groups"];
+        assert_eq!(library["owner"],"alice");
+        assert!(!library.to_string().contains("\"receipt\""));
+        let updates=read(status()).await;
+        assert_eq!(updates["incrementalSucceeded"],3);
+        assert_eq!(updates["incrementalPending"],0);
+        assert_eq!(updates["incrementalFailed"],0);
         for (kind, id, quote) in [
             ("item", &old_post["item"]["id"], before),
             ("item", &old_saved["item"]["id"], previous_bookmark),
@@ -230,11 +258,12 @@ async fn first_opt_in_processes_history_once_then_only_new_sources_without_openi
             assert!(id.is_string());
             assert!(
                 groups.as_array().unwrap().iter().any(|group| {
-                    group["statement"] == quote
+                    group["statement"] == quote && group["mode"]=="demo" && group["model"]==enable["model"]
                         && group["evidence"].as_array().unwrap().iter().any(|e| {
                             e["source"] == kind
                                 && &e["id"] == id
                                 && e["excerpt"] == quote
+                                && e["mode"] == "demo" && e["resultQuote"] == quote
                                 && e.get("fingerprint").is_none()
                         })
                 }),
@@ -258,11 +287,16 @@ async fn first_opt_in_processes_history_once_then_only_new_sources_without_openi
         wait_for_work(&db, 6).await;
         assert_calls(&db, 6).await;
 
-        let disabled = read(change().json(&json!({"enabled":false}))).await;
+        let revoke=json!({"enabled":false,"ruleRevision":enabled["ruleRevision"]});
+        let disabled = read(change().json(&revoke)).await;
         assert_eq!(disabled["enabled"], false);
         let paused = read(status()).await;
         assert_eq!(paused["enabled"], false);
         assert_eq!(paused["firstRun"], false);
+        let retained=read(request(&alice, Method::GET, INSIGHTS, "alice")
+            .header("x-symbia-library","knowledge")).await;
+        assert_eq!(retained["knowledge"],library["knowledge"]);
+        rejected(change().json(&consent),409).await;
         wait_for_work(&db, 0).await;
         let skipped = "水量减半后加热用时减少了四十秒。";
         alice
@@ -273,6 +307,8 @@ async fn first_opt_in_processes_history_once_then_only_new_sources_without_openi
             .await;
         wait_for_work(&db, 0).await;
         let resumed = read(change().json(&enable)).await;
+        rejected(change().json(&revoke),409).await;
+        assert_eq!(read(status()).await["ruleRevision"],resumed["ruleRevision"]);
         assert_eq!(resumed["enabled"], true);
         assert_eq!(resumed["firstRun"], false);
         assert_eq!(resumed["historyCount"], 0);

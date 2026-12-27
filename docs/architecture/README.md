@@ -32,7 +32,7 @@ Member-owned notes, attempted versions and draft projects stay in the personal w
 | Area | Responsibility |
 | --- | --- |
 | [NSH app](../../apps/symbia) | Shared Web, Windows and Android routes, UI, session state and API access |
-| [Editor](../../apps/symbia/editor) | Rich text, image and draft editing in a WebView |
+| [Editor](../../apps/symbia/composer) | Shared NSH RichEditor, inline images, versioned post references, draft recovery and writing suggestions |
 | [Server](../../crates/server) and [worker](../../crates/worker) | Axum HTTP, HTML, assets and scheduling |
 | [Identity](../../crates/identity) and [MCP](../../crates/mcp) | Session, OAuth, scoped access and local stdio tools |
 | [Contracts](../../crates/contracts), [domain](../../crates/domain) and [application](../../crates/app) | OpenAPI, validation and transactional business rules |

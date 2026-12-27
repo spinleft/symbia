@@ -9,7 +9,7 @@ use std::{collections::HashMap, sync::LazyLock, time::Instant};
 use symbia_app::Action;
 use symbia_contracts::{Problem, Result};
 use symbia_domain::{check, digest, parse, safe_summary};
-use symbia_identity::{Auth, Connection, Identity};
+use symbia_identity::{Auth, Connection, Identity, MonthlyLimit};
 
 macro_rules! run {
     ($db:expr,$sql:expr $(,$arg:expr)* $(,)?)=>{sqlx::query($sql)$(.bind($arg))*.execute(&mut *$db).await?.rows_affected()};
@@ -83,6 +83,9 @@ fn budget(c: &Connection) -> (&'static str, Decimal) {
         ("usd", c.provider.max_cost)
     }
 }
+fn permits_unlimited_rule(c: &Connection) -> bool {
+    c.monthly_limit != MonthlyLimit::Unspecified || c.provider.id == "demo"
+}
 fn grant_version(c: &Connection) -> String {
     c.credential_version.clone().unwrap_or_else(|| {
         digest(&json!([
@@ -91,7 +94,7 @@ fn grant_version(c: &Connection) -> String {
             c.provider.id,
             c.provider.endpoint,
             amount(c.provider.max_cost),
-            c.monthly_limit.map(amount)
+            c.monthly_limit
         ]))
     })
 }

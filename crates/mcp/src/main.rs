@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 use symbia_mcp::clients::{self, origin};
-use symbia_mcp::{Call, Gateway, Options, dispatch, response};
+use symbia_mcp::{Call, Gateway, Options, VERSIONS, dispatch, grants, response, valid_rpc};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 struct Http {
@@ -19,7 +19,57 @@ struct Http {
     token: Option<String>,
 }
 
+impl Http {
+    /// The remote site owns this public catalogue. Never forward the local
+    /// bridge's token, MCP request metadata, or arbitrary methods and URLs.
+    async fn public_call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        if !matches!(name, "get_symbia_workflow" | "read_symbia") {
+            return Err("Unknown public tool.".into());
+        }
+        let unavailable = || "Symbia public workflow unavailable. Check the site.".to_owned();
+        let mut reply = self
+            .client
+            .post(format!("{}/mcp", self.origin))
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", VERSIONS[0])
+            .json(&json!({
+                "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":name,"arguments":args}
+            }))
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if reply.status() != reqwest::StatusCode::OK {
+            return Err(unavailable());
+        }
+        // Replies duplicate structuredContent as text. Bound both together,
+        // including responses with no Content-Length.
+        let mut body = Vec::new();
+        while let Some(chunk) = reply.chunk().await.map_err(|_| unavailable())? {
+            if body.len() + chunk.len() > 32 * 1024 * 1024 {
+                return Err(unavailable());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let mut rpc: Value = serde_json::from_slice(&body).map_err(|_| unavailable())?;
+        if rpc["jsonrpc"] != "2.0" || rpc["id"] != 1 || rpc.get("error").is_some() {
+            return Err(unavailable());
+        }
+        let result = &mut rpc["result"];
+        if result.get("isError").is_some_and(|flag| flag != false)
+            || !result["structuredContent"].is_object()
+        {
+            return Err("Public read rejected. Check the current Symbia workflow.".into());
+        }
+        Ok(result["structuredContent"].take())
+    }
+}
+
 impl Gateway for Http {
+    async fn public_extension(&self, name: &str, args: &Value) -> Option<Result<Value, String>> {
+        Some(self.public_call(name, args).await)
+    }
+
     async fn send(&self, call: Call) -> Result<Value, String> {
         let url = format!("{}/api/v1{}", self.origin, call.path);
         let execute = || {
@@ -36,7 +86,9 @@ impl Gateway for Http {
             if let Some(key) = &call.key {
                 req = req.header("idempotency-key", key)
             }
-            req.header("accept", "application/json").send()
+            req.header("accept", "application/json")
+                .header("x-symbia-guide", "1")
+                .send()
         };
         let mut res = execute().await;
         if call.body.is_none() && res.as_ref().is_err()
@@ -58,17 +110,30 @@ impl Gateway for Http {
     }
 }
 
-async fn permissions(api: &Http, attempts: bool) -> Options {
-    let no_retention = env::var("SYMBIA_NO_RETENTION").as_deref() == Ok("1");
+fn needs_permissions(body: &Value, options: &Options) -> bool {
+    if !valid_rpc(body) || body.get("id").is_none() {
+        return false;
+    }
+    match body["method"].as_str() {
+        Some("tools/list") => true,
+        Some("tools/call") if options.scopes.is_none() => {
+            let name = body["params"]["name"].as_str().unwrap_or_default();
+            name == "get_symbia_capabilities" || !matches!(grants(name), [] | ["read"])
+        }
+        _ => false,
+    }
+}
+
+async fn refresh_permissions(api: &Http, options: &mut Options) {
     let mut scopes = Vec::new();
     let mut authenticated = false;
-    if !no_retention && api.token.is_some() {
+    if !options.no_retention && api.token.is_some() {
         let check = api.send(Call {
             path: "/agent-policy".into(),
             body: None,
             key: None,
         });
-        // A sleeping site must not block MCP initialization indefinitely.
+        // A sleeping site must not block discovery indefinitely.
         if let Ok(Ok(policy)) = tokio::time::timeout(Duration::from_secs(5), check).await
             && let Some(grants) = policy["scopes"].as_array()
         {
@@ -78,23 +143,19 @@ async fn permissions(api: &Http, attempts: bool) -> Options {
                 .filter(|s| !s.is_empty())
             {
                 authenticated = true;
-                if grant != "read" && (attempts || !grant.starts_with("attempt:")) {
+                if grant != "read" && (options.attempts || !grant.starts_with("attempt:")) {
                     scopes.push(grant.to_owned());
                 }
             }
         }
         if !authenticated {
             eprintln!(
-                "Symbia could not verify grants. Public reads only. Check the connection and restart this bridge."
+                "Symbia could not verify grants. Public reads only. Check the connection and refresh tools."
             );
         }
     }
-    Options {
-        authenticated,
-        attempts,
-        no_retention,
-        scopes: Some(scopes),
-    }
+    options.authenticated = authenticated;
+    options.scopes = Some(scopes);
 }
 
 fn config(binary: &Path, args: &[String]) -> Value {
@@ -214,7 +275,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args == ["--turn-start", "UserPromptSubmit"] || args == ["--turn-start", "BeforeAgent"] {
         reminder(
             &args[1],
-            "For new evidence, corrections or failures, check Symbia permissions before wrapping up. Use symbia-capture or symbia-contribute only for authorized new observations. Skip sensitive or no-memory work. Never send transcripts or publish.",
+            &format!(
+                "{} Use symbia-contribute only with separate permission. Never send transcripts or publish.",
+                symbia_mcp::workflow::checkpoint()
+            ),
         );
         return Ok(());
     }
@@ -275,12 +339,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .retry(reqwest::retry::never())
             .build()?,
     };
-    let options = permissions(&api, args == ["--attempts"]).await;
+    let mut options = Options {
+        attempts: args == ["--attempts"],
+        no_retention: env::var("SYMBIA_NO_RETENTION").as_deref() == Ok("1"),
+        ..Options::default()
+    };
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut output = tokio::io::stdout();
     while let Some(line) = input.next_line().await? {
         let answer = match serde_json::from_str(&line) {
-            Ok(body) => dispatch(&api, &options, body).await,
+            Ok(body) => {
+                if needs_permissions(&body, &options) {
+                    refresh_permissions(&api, &mut options).await;
+                }
+                dispatch(&api, &options, body).await
+            }
             Err(_) => Some(
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
             ),

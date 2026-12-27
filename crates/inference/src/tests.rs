@@ -1,4 +1,5 @@
 use super::*;
+mod discussion_jobs;
 mod post_analysis;
 mod retrieval;
 mod scale;
@@ -252,6 +253,156 @@ async fn meter_test(pool: &PgPool) -> Result<()> {
     assert!(finish(&mut db, &debit, "succeeded", None).await.is_err());
     let budget = configured("usd")?;
     assert!(reserve(pool, &budget, "first").await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated *_test database"]
+async fn unlimited_still_accounts_for_usage_and_honours_independent_limits() {
+    for unit in ["tokens", "usd"] {
+        support::isolated(move |pool| async move {
+            symbia_postgres::migrate(&pool).await.unwrap();
+            unlimited_test(&pool, unit).await.unwrap();
+        })
+        .await;
+    }
+}
+
+async fn unlimited_test(pool: &PgPool, unit: &str) -> Result<()> {
+    let configured = |unit: &str, limit: &str, amount: &str| {
+        let field = format!("PUBLIC_{limit}_{}", unit.to_uppercase());
+        Budget::from_settings(false, |k| {
+            match k {
+                _ if k == field => amount,
+                "PUBLIC_BUDGET_UNIT" => unit,
+                "PUBLIC_BUDGET_TOKENS"
+                | "PUBLIC_ANSWER_BUDGET_TOKENS"
+                | "PUBLIC_BUDGET_USD"
+                | "PUBLIC_ANSWER_BUDGET_USD" => "unlimited",
+                "PUBLIC_LLM_BASE_URL" => "https://provider.example",
+                "PUBLIC_LLM_API_KEY" => "local-meter-test",
+                "PUBLIC_LLM_MODEL" => "test-model",
+                _ => "",
+            }
+            .to_owned()
+        })
+    };
+    let budget = configured(unit, "", "")?;
+    let mut db = pool.begin().await?;
+    assert_eq!(budget.answer_status(&mut db, "alice").await?, "ready");
+    let debit = budget.claim_answer(&mut db, &id(), "alice").await?;
+    db.commit().await?;
+    let info = budget.info(pool).await?;
+    for key in ["budget", "answerBudget", "dailyBudget", "authorDailyBudget"] {
+        assert_eq!(info[key], "unlimited");
+    }
+    assert_eq!(info["stageBudgets"]["discussion"], "unlimited");
+    assert_eq!(info["answerSpent"], info["reservation"]);
+    settle(
+        pool,
+        &debit,
+        &Completion {
+            total: Some(50_000),
+            cost: Some(rust_decimal::Decimal::new(25, 2)),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let info = budget.info(pool).await?;
+    let tokens = unit == "tokens";
+    assert_eq!(
+        info["spent"],
+        if tokens { json!(50_000) } else { json!(0.25) }
+    );
+    assert_eq!(info["answerSpent"], info["spent"]);
+    let mut db = pool.begin().await?;
+    finish(&mut db, &debit, "succeeded", None).await?;
+    let cap = if tokens { "50000" } else { "0.25" };
+    for scope in [
+        "BUDGET",
+        "DAILY_BUDGET",
+        "ANSWER_BUDGET",
+        "AUTHOR_DAILY_BUDGET",
+    ] {
+        let finite = configured(unit, scope, cap)?;
+        assert_eq!(finite.answer_status(&mut db, "alice").await?, "budget");
+        let error = finite
+            .claim_answer(&mut db, &id(), "alice")
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, 429);
+        assert_eq!(error.message, ANSWERS_EXHAUSTED);
+        if scope == "AUTHOR_DAILY_BUDGET" {
+            assert_eq!(finite.answer_status(&mut db, "bob").await?, "ready");
+        }
+    }
+    let off = configured(unit, "ANSWER_BUDGET", "0")?;
+    assert_eq!(off.answer_status(&mut db, "alice").await?, "disabled");
+    assert_eq!(
+        off.claim_answer(&mut db, &id(), "alice")
+            .await
+            .unwrap_err()
+            .status,
+        503
+    );
+    let other = configured(if tokens { "usd" } else { "tokens" }, "", "")?;
+    assert_eq!(other.answer_status(&mut db, "bob").await?, "budget");
+    let limited = configured(
+        unit,
+        "EXTRACT_BUDGET",
+        if tokens { "16384" } else { "0.01" },
+    )?;
+    assert!(
+        limited
+            .claim(&mut db, &id(), "extract", "alice")
+            .await?
+            .is_some()
+    );
+    assert!(
+        limited
+            .claim(&mut db, &id(), "extract", "bob")
+            .await?
+            .is_none()
+    );
+    for stage in ["first", "backfill", "discussion"] {
+        assert!(
+            limited
+                .claim(&mut db, &id(), stage, "alice")
+                .await?
+                .is_some()
+        );
+    }
+    assert_eq!(budget.answer_status(&mut db, "alice").await?, "rate");
+    let error = budget
+        .claim_answer(&mut db, &id(), "alice")
+        .await
+        .unwrap_err();
+    assert_eq!(error.status, 429);
+    assert_eq!(error.message, ANSWERS_LIMITED);
+    db.rollback().await?;
+    let mut db = pool.begin().await?;
+    run!(db, "INSERT INTO users(id,name) VALUES('asker','Asker')");
+    run!(
+        db,
+        "INSERT INTO items(id,author,title,body) VALUES('q','asker','提问','问题背景')"
+    );
+    run!(
+        db,
+        "INSERT INTO questions(id,item,author,body,status,revision)
+        VALUES('question','q','asker','如何核对来源？','open',1)"
+    );
+    run!(
+        db,
+        "INSERT INTO public_answers(id,question,version,requester,fingerprint,sources,status)
+        SELECT n::text,'question',1,'asker',n::text,'[]','running' FROM generate_series(1,10) n"
+    );
+    assert!(
+        official::answer_window(&mut db, "asker", Some("10"))
+            .await?
+            .1
+    );
+    assert_eq!(budget.answer_status(&mut db, "asker").await?, "rate");
+    assert_eq!(budget.answer_status(&mut db, "bob").await?, "ready");
     Ok(())
 }
 

@@ -77,11 +77,9 @@ pub(super) async fn run(server: Server) {
         let prompt = host["prompt"].as_str().unwrap();
         assert!(unique.insert(prompt), "{id}: duplicate installation prompt");
         assert!(config.contains(resource.as_str()), "{id}");
-        assert!(prompt.contains(resource.as_str()), "{id}");
-        assert!(
-            prompt.contains(&format!("{site}/connect/kits/{id}.zip")),
-            "{id}"
-        );
+        let guide_url = format!("{site}/connect/{id}.txt");
+        assert!(prompt.split_whitespace().any(|part| part == guide_url));
+        assert!(!prompt.contains(".zip") && !prompt.contains('\n'), "{id}");
         assert!(prompts.contains(prompt.trim()), "{id}");
         for field in ["skillGuide", "pluginGuide"] {
             assert!(!host[field].as_str().unwrap().trim().is_empty(), "{id}");
@@ -96,7 +94,19 @@ pub(super) async fn run(server: Server) {
         }
         assert!(files.contains_key("README.md"));
         assert_eq!(files[file], config.as_bytes());
-        assert_eq!(files["INSTALL.txt"], prompt.as_bytes());
+        let guide = send(client.get(format!("{connect}/{id}.txt")), 200).await;
+        assert_eq!(
+            guide.headers()[header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        assert!(!guide.headers().contains_key(header::CONTENT_DISPOSITION));
+        let text = guide.text().await.unwrap();
+        assert_eq!(files["INSTALL.txt"], text.as_bytes());
+        assert!(
+            text.contains(resource.as_str())
+                && text.contains(&format!("{site}/connect/kits/{id}.zip"))
+        );
+        assert!(!prompts.contains(&text));
     }
     for (name, body) in symbia_mcp::clients::SKILLS {
         let files = archive(client.get(format!("{connect}/skills/{name}.zip"))).await;
@@ -104,6 +114,10 @@ pub(super) async fn run(server: Server) {
         assert_eq!(files[&format!("{name}/SKILL.md")], body.as_bytes());
     }
     for path in [
+        "unknown.txt",
+        "codex.txt.txt",
+        "codex.txt/",
+        "codex/INSTALL.txt",
         "kits/unknown.zip",
         "kits/qoder-cli.txt",
         "kits/workbuddy/README.md",
@@ -134,6 +148,26 @@ pub(super) async fn run(server: Server) {
         .header(header::HOST, "elsewhere.invalid")
         .header(header::COOKIE, cookie);
     assert_eq!(data(signed_in).await, profiles);
+    let guide = format!("{connect}/codex.txt");
+    let head = send(client.head(&guide), 200).await;
+    assert!(head.bytes().await.unwrap().is_empty());
+    let overridden = send(
+        client
+            .get(format!(
+                "{guide}?origin=https://elsewhere.invalid&agent=cursor"
+            ))
+            .header(header::HOST, "elsewhere.invalid")
+            .header(header::COOKIE, cookie),
+        200,
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    assert_eq!(
+        overridden,
+        symbia_mcp::clients::installation_guide(&site, "codex").unwrap()
+    );
     assert_eq!(
         send(
             client
@@ -205,6 +239,66 @@ pub(super) async fn run(server: Server) {
     .await;
     let unrelated = data(rpc("unrelated").header(header::COOKIE, cookie)).await;
     assert!(unrelated["result"]["structuredContent"]["items"].is_array());
+    assert_eq!(data(poll()).await, json!({"status":"waiting"}));
+    // Keep the initial tool cache frozen. Neither notifications nor another
+    // initialize/tools/list request should be needed for a live public read.
+    let call = |name: &str, args: Value| {
+        mcp().json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":name,"arguments":args}}))
+    };
+    let current = data(call("get_symbia_workflow", json!({}))).await;
+    let catalog = &current["result"]["structuredContent"];
+    assert_eq!(
+        catalog["toolsetHash"],
+        guest["result"]["_meta"]["symbia/toolsetHash"]
+    );
+    assert!(
+        catalog["publicReads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "search_knowledge"
+                && t["inputSchema"]["properties"]["query"]["type"] == "string")
+    );
+    let through_catalog = data(call(
+        "read_symbia",
+        json!({"operation":"search_knowledge",
+        "input":{"query":"unrelated"}}),
+    ))
+    .await;
+    let result = &through_catalog["result"];
+    let direct = &unrelated["result"]["structuredContent"];
+    assert_eq!(&result["structuredContent"], direct);
+    assert_eq!(
+        &serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+        direct
+    );
+    assert_eq!(
+        direct["symbiaGuide"]["workflowVersion"],
+        catalog["workflowVersion"]
+    );
+    let step = if direct["items"].as_array().unwrap().is_empty() {
+        "emptySearch"
+    } else {
+        "search"
+    };
+    assert_eq!(direct["symbiaGuide"]["steps"][0], catalog["guidance"][step]);
+    let rest = || client.get(format!("{base}/api/v1/search?q=unrelated&view=agent"));
+    assert_eq!(data(rest().header("x-symbia-guide", "1")).await, *direct);
+    assert!(data(rest()).await.get("symbiaGuide").is_none());
+    for operation in [
+        "save_experience",
+        "search_experiences",
+        "get_agent_policy",
+        "read_symbia",
+    ] {
+        let denied = data(
+            call("read_symbia", json!({"operation":operation,"input":{}}))
+                .header(header::COOKIE, cookie),
+        )
+        .await;
+        assert_eq!(denied["result"]["isError"], true);
+    }
     assert_eq!(data(poll()).await, json!({"status":"waiting"}));
     let found = data(rpc(&query)).await;
     assert!(found["result"]["structuredContent"]["items"].is_array());

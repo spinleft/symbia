@@ -4,7 +4,11 @@ Web、Windows 和 Android 共用 [apps/symbia](../../apps/symbia/README.md) 下�
 
 ## 富文本编辑
 
-发布、重新编辑和待确认草稿复用 [ProseMirror 编辑器](../../apps/symbia/editor)。NSH 管理页面导航。Web 通过同源 iframe 打开编辑器，Windows 和 Android 使用 WebView。选区、输入法、撤销和正文图片操作在编辑器内完成。修改编辑器后重新打开发布页。
+新帖、重编和待确认稿共用 [NSH RichEditor](../../apps/symbia/composer)。编辑器与页面使用同一个账号和 API 会话。[工具栏](../../apps/symbia/composer/toolbar.tsx)、[帖子收集箱](../../apps/symbia/composer/collection.tsx)和[写作 Agent](../../apps/symbia/composer/agent.tsx)在同一份文档上操作，插图和引用随正文一起撤销、重做。
+
+[文档转换](../../apps/symbia/composer/document.ts)在读取和提交时处理两种格式。私有草稿保留结构化文档，发布时生成 Markdown 正文、附件清单和带版本的帖子引用。封面独立于正文图片。已有帖子和服务器草稿可以继续编辑。
+
+[草稿同步](../../apps/symbia/composer/storage.ts)通过 `/home/composer` 按账号和版本读写。[本机恢复](../../apps/symbia/composer/storage-recovery.ts)按站点、账号和编辑目标隔离。[浏览器](../../apps/symbia/composer/storage-web.ts)优先使用 IndexedDB 并用本地存储暂存文字，原生端使用 NSH Storage。已同步图片可按草稿版本恢复。新图片过大或本机存储空间不足时，本地备份可能失败，请等服务器确认保存后再关闭应用。
 
 ## 本机联调
 
@@ -16,4 +20,4 @@ Web、Windows 和 Android 共用 [apps/symbia](../../apps/symbia/README.md) 下�
 
 ## 部署
 
-按[构建说明](../../README.zh-CN.md#本地体验)使用 NSH 打包 Web 应用。[Rust 静态资源服务](../../crates/server/src/assets.rs)默认从 `target/nsh-web` 读取打包结果，也可用 `SYMBIA_NSH_DIR` 指向包含 `index.html` 的目录。编辑器从 `apps/symbia/editor` 独立加载，部署到其他位置时设置 `SYMBIA_EDITOR_DIR`。生产环境无需运行开发网关。容器部署和数据库配置见[部署手册](../deployment/README.md)。
+按[构建说明](../../README.zh-CN.md#本地体验)使用 NSH 打包 Web 应用。[Rust 静态资源服务](../../crates/server/src/assets.rs)默认从 `target/nsh-web` 读取打包结果，也可用 `SYMBIA_NSH_DIR` 指向包含 `index.html` 的目录。发布页随应用一起打包。原生登录使用的 `/native/ready` 是由 Rust 提供的空白页，供[设备登录组件](../../apps/symbia/device.tsx)加载后发起一次性会话绑定。生产环境无需运行开发网关。容器部署和数据库配置见[部署手册](../deployment/README.md)。

@@ -10,12 +10,6 @@ fn web_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("target/nsh-web"))
 }
 
-fn editor_dir() -> PathBuf {
-    env::var_os("SYMBIA_EDITOR_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("apps/symbia/editor"))
-}
-
 fn asset_type(path: &str) -> Option<&'static str> {
     // Restrict both the directory and every component before joining the path.
     // Encoded separators, drive paths and dot segments never reach the filesystem.
@@ -42,6 +36,20 @@ fn asset_type(path: &str) -> Option<&'static str> {
         "html" if path == "index.html" => "text/html; charset=utf-8",
         _ => return None,
     })
+}
+
+// Classify only bundled files. API, OAuth and download routes keep their
+// own limits even if a caller appends a filename extension.
+pub(crate) fn bundled_type(path: &str) -> Option<&'static str> {
+    let file = path.strip_prefix('/')?;
+    if file.contains('/')
+        && !file.starts_with("assets/")
+        && !file.starts_with("facades/")
+        && !file.starts_with("browser.")
+    {
+        return None;
+    }
+    asset_type(file)
 }
 
 async fn index() -> Result<Response> {
@@ -233,6 +241,9 @@ pub async fn serve(State(site): State<Site>, req: Request) -> Result<Response> {
             )
                 .into_response());
         }
+        "/native/ready" if !site.readonly => {
+            return Ok(Html("<!doctype html><title>Symbia</title>").into_response());
+        }
         "/mark.svg" => {
             return Ok((
                 [(header::CONTENT_TYPE, "image/svg+xml")],
@@ -261,16 +272,6 @@ pub async fn serve(State(site): State<Site>, req: Request) -> Result<Response> {
                 .into_response());
         }
         _ => {}
-    }
-    if path == "/editor/ready.html" && !site.readonly {
-        return Ok(Html("<!doctype html><title>Symbia</title>").into_response());
-    }
-    if let Some(file) = path.strip_prefix("/editor/") {
-        if site.readonly {
-            return Err(missing());
-        }
-        let mime = asset_type(file).ok_or_else(missing)?;
-        return stream(&editor_dir().join(file), req.headers(), mime).await;
     }
     if !site.readonly && first == "connect" {
         match parts.as_slice() {
@@ -308,6 +309,11 @@ pub async fn serve(State(site): State<Site>, req: Request) -> Result<Response> {
                 )
                     .into_response());
             }
+            ["connect", file] if path.ends_with(".txt") => {
+                let id = file.strip_suffix(".txt").ok_or_else(missing)?;
+                let guide = clients::installation_guide(&site.origin, id).ok_or_else(missing)?;
+                return Ok(guide.into_response());
+            }
             ["connect", folder @ ("kits" | "skills"), file] => {
                 let id = file.strip_suffix(".zip").ok_or_else(missing)?;
                 let url = format!("/connect/{folder}/{file}");
@@ -331,10 +337,7 @@ pub async fn serve(State(site): State<Site>, req: Request) -> Result<Response> {
         return Ok(axum::response::Redirect::to(&format!("/#/{to}")).into_response());
     }
     let file = &path[1..];
-    if parts.len() > 1 && !matches!(first, "assets" | "facades") && !first.starts_with("browser.") {
-        return Err(missing());
-    }
-    let mime = asset_type(file).ok_or_else(missing)?;
+    let mime = bundled_type(path).ok_or_else(missing)?;
     stream(&web_dir().join(file), req.headers(), mime).await
 }
 
@@ -343,6 +346,15 @@ mod tests {
     use super::*;
     #[test]
     fn only_static_assets_are_served() {
+        assert!(bundled_type("/assets/icons/user.svg").is_some());
+        for path in [
+            "/api/v1/items/post.js",
+            "/home/claims.svg",
+            "/native/ready",
+            "/connect/file.txt",
+        ] {
+            assert!(bundled_type(path).is_none());
+        }
         assert_eq!(
             asset_type("browser.7d321/runtime.js"),
             Some("text/javascript; charset=utf-8")

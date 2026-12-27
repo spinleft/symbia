@@ -50,14 +50,21 @@ struct Site {
     readonly: bool,
     personal: jobs::Mode,
     budget: symbia_inference::Budget,
-    // Distinct loopback-only permissions for interactive and post workloads.
+    // Local search, public posts and public comments have separate permissions.
     local_search: Option<symbia_inference::Budget>,
     local_analysis: Option<symbia_inference::Budget>,
+    local_discussion: Option<symbia_inference::Budget>,
     wake: jobs::Wake,
     rates: RateBuckets,
     probes: Arc<Mutex<connect_probe::Probes>>,
     release: Option<Arc<symbia_mcp::release::Catalog>>,
     trusted_proxy: bool,
+}
+
+impl Site {
+    fn discussion_budget(&self) -> &symbia_inference::Budget {
+        self.local_discussion.as_ref().unwrap_or(&self.budget)
+    }
 }
 
 fn enabled(name: &str) -> bool {
@@ -160,10 +167,16 @@ fn permit(site: &Site, request: &Request) -> Result<()> {
             .and_then(|v| v.rsplit(',').next()?.trim().parse().ok())
             .unwrap_or(peer)
     };
+    let read_limit = if site.demo { 1200 } else { 180 };
     let (group, max) = match path {
         "/oauth/register" => ("registration", 12),
         "/oauth/authorize" => ("authorize", 24),
         "/oauth/token" | "/oauth/revoke" => ("oauth", 60),
+        // Bound anonymous login rows separately. Polling every five seconds
+        // behind a shared IP must not exhaust either reads or account writes.
+        "/native/start" => ("native-start", 24),
+        "/native/poll" => ("native-poll", 180),
+        "/native/bridge" | "/native/exchange" | "/native/approve" => ("native-login", 120),
         "/home/answer" | "/api/v1/ask" if write && site.local_search.is_some() => {
             ("manual-inference", 10)
         }
@@ -171,7 +184,13 @@ fn permit(site: &Site, request: &Request) -> Result<()> {
         "/api/v1/ask" | "/api/v1/public-answers" | "/home/answer" if write => ("answers", 10),
         "/home/composer" if write => ("autosave", 120),
         _ if write => ("writes", 30),
-        _ => ("public", if site.demo { 1200 } else { 180 }),
+        // Scrolling through covers and loading the packaged client must not
+        // consume the same bucket as the next feed page or session check.
+        _ if path.starts_with("/api/v1/images/") || path.starts_with("/home/avatar/") => {
+            ("public-media", read_limit)
+        }
+        _ if assets::bundled_type(path).is_some() => ("app-assets", read_limit),
+        _ => ("public", read_limit),
     };
     let mut rates = site.rates.lock().map_err(|_| Problem::unavailable())?;
     if rates.len() > 10000 {
@@ -190,7 +209,6 @@ fn permit(site: &Site, request: &Request) -> Result<()> {
     check(entry.1 <= max, 429, "Too many requests")
 }
 async fn guard(State(site): State<Site>, request: Request, next: Next) -> Response {
-    let editor = request.uri().path() == "/editor/index.html";
     let app = matches!(request.uri().path(), "/" | "/index.html");
     let mut res = match permit(&site, &request) {
         Ok(()) => next.run(request).await,
@@ -201,11 +219,9 @@ async fn guard(State(site): State<Site>, request: Request, next: Next) -> Respon
     h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     h.entry(header::CACHE_CONTROL)
         .or_insert("no-store".parse().unwrap());
-    // Only our own editor document may be framed by the same origin.
-    let ancestors = if editor { "'self'" } else { "'none'" };
     let wasm = if app { " 'wasm-unsafe-eval'" } else { "" };
     let policy = format!(
-        "default-src 'self'; script-src 'self'{wasm}; img-src 'self' blob: data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors {ancestors}; form-action 'self'"
+        "default-src 'self'; script-src 'self'{wasm}; img-src 'self' blob: data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     );
     h.insert(header::CONTENT_SECURITY_POLICY, policy.parse().unwrap());
     res
@@ -222,6 +238,7 @@ fn router(site: Site) -> Router {
             "/home/composer",
             get(home_composer::handle).post(home_composer::handle),
         )
+        .route("/home/composer-drafts", get(home_composer::drafts))
         .route(
             "/home/inbox",
             get(home_social::inbox).post(home_social::inbox),
@@ -341,6 +358,14 @@ pub async fn start(worker: bool) -> anyhow::Result<()> {
     } else {
         None
     };
+    let local_discussion = if enabled("SYMBIA_LOCAL_DISCUSSION_ANALYSIS") {
+        let search = local_search
+            .as_ref()
+            .context("Discussion analysis requires the local model gateway")?;
+        Some(search.local_discussion_analysis()?)
+    } else {
+        None
+    };
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .acquire_timeout(Duration::from_secs(15))
@@ -375,6 +400,7 @@ pub async fn start(worker: bool) -> anyhow::Result<()> {
         budget,
         local_search,
         local_analysis,
+        local_discussion,
         wake: Default::default(),
         pool: pool.clone(),
         auth,
@@ -407,6 +433,7 @@ pub async fn start(worker: bool) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
     let jobs = jobs::Jobs::start(&site, public, personal);
     let stop = jobs.signal();
+    let app = app.layer(axum::Extension(stop.subscribe()));
     println!("Symbia listening on {host}:{port}");
     let serving = axum::serve(
         listener,

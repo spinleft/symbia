@@ -1,5 +1,5 @@
-//! One stateless JSON-RPC message per request, with a fixed internal API
-//! router. Never forward caller headers, cookies or URLs to business handlers.
+//! One stateless JSON-RPC message per POST, plus optional GET notifications.
+//! Never forward caller headers, cookies or URLs to business handlers.
 use super::*;
 use axum::{
     Extension,
@@ -11,6 +11,8 @@ use symbia_mcp::{
     Call, Gateway, Options, Transport, VERSIONS, dispatch, grants, invalid, valid_rpc,
 };
 use tower::ServiceExt;
+
+mod notifications;
 
 pub(super) fn router(api: Router) -> Router<Auth> {
     Router::new()
@@ -112,19 +114,40 @@ impl Gateway for Bridge {
     }
 }
 
+fn accepts(headers: &HeaderMap, kind: &str) -> bool {
+    headers
+        .get_all(ACCEPT)
+        .iter()
+        .filter_map(|s| s.to_str().ok())
+        .flat_map(|line| line.split(','))
+        .any(|v| {
+            let mut fields = v.split(';');
+            fields
+                .next()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case(kind))
+                && fields.all(|field| match field.split_once('=') {
+                    Some((name, q)) if name.trim().eq_ignore_ascii_case("q") => {
+                        q.trim().parse::<f32>().is_ok_and(|q| q > 0.0 && q <= 1.0)
+                    }
+                    _ => true,
+                })
+        })
+}
+
 async fn handle(
     State(a): State<Auth>,
     Extension(api): Extension<Router>,
+    shutdown: Option<Extension<tokio::sync::watch::Receiver<bool>>>,
     method: Method,
     uri: Uri,
     h: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    if method != Method::POST {
+    if !matches!(method, Method::GET | Method::POST) {
         return Ok((
             StatusCode::METHOD_NOT_ALLOWED,
-            [(ALLOW, "POST")],
-            Json(json!({"error":"POST required"})),
+            [(ALLOW, "GET, POST")],
+            Json(json!({"error":"GET or POST required"})),
         )
             .into_response());
     }
@@ -150,9 +173,7 @@ async fn handle(
     } else {
         (None, None)
     };
-    let request: Value = serde_json::from_slice(&body).map_err(|_| Problem::invalid())?;
-    if !valid_rpc(&request)
-        || override_method
+    if override_method
         || [
             "x-http-method-override",
             "x-method-override",
@@ -161,6 +182,38 @@ async fn handle(
         .iter()
         .any(|k| h.contains_key(*k))
     {
+        return Ok((StatusCode::BAD_REQUEST, Json(invalid())).into_response());
+    }
+    if h.get("mcp-protocol-version")
+        .is_some_and(|v| !VERSIONS.contains(&v.to_str().unwrap_or_default()))
+    {
+        return Ok((StatusCode::BAD_REQUEST,Json(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Unsupported protocol version"}}))).into_response());
+    }
+    let options = Options {
+        scopes,
+        ..Default::default()
+    };
+    if method == Method::GET {
+        if !accepts(&h, "text/event-stream") {
+            return Ok((
+                StatusCode::METHOD_NOT_ALLOWED,
+                [(ALLOW, "POST")],
+                Json(json!({"error":"GET requires Accept: text/event-stream"})),
+            )
+                .into_response());
+        }
+        if !body.is_empty() {
+            return Ok((StatusCode::BAD_REQUEST, Json(invalid())).into_response());
+        }
+        return Ok(notifications::listen(
+            a,
+            access,
+            options,
+            shutdown.map(|s| s.0),
+        ));
+    }
+    let request: Value = serde_json::from_slice(&body).map_err(|_| Problem::invalid())?;
+    if !valid_rpc(&request) {
         return Ok((StatusCode::BAD_REQUEST, Json(invalid())).into_response());
     }
     if access.is_none()
@@ -172,33 +225,13 @@ async fn handle(
             return Ok(challenge(&a, required));
         }
     }
-    let accepts = |kind: &str| {
-        h.get_all(ACCEPT)
-            .iter()
-            .filter_map(|s| s.to_str().ok())
-            .flat_map(|line| line.split(','))
-            .any(|v| {
-                v.split(';')
-                    .next()
-                    .is_some_and(|t| t.trim().eq_ignore_ascii_case(kind))
-            })
-    };
-    if !accepts("application/json") || !accepts("text/event-stream") {
+    if !accepts(&h, "application/json") || !accepts(&h, "text/event-stream") {
         return Ok((StatusCode::NOT_ACCEPTABLE,Json(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Client must accept both application/json and text/event-stream"}}))).into_response());
-    }
-    if h.get("mcp-protocol-version")
-        .is_some_and(|v| !VERSIONS.contains(&v.to_str().unwrap_or_default()))
-    {
-        return Ok((StatusCode::BAD_REQUEST,Json(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Unsupported protocol version"}}))).into_response());
     }
     let bridge = Bridge {
         auth: a,
         api,
         access,
-    };
-    let options = Options {
-        scopes,
-        ..Default::default()
     };
     Ok(match dispatch(&bridge, &options, request).await {
         Some(value) => Json(value).into_response(),

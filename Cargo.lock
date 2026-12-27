@@ -2150,6 +2150,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "futures-util",
  "hex",
  "rand 0.8.8",
  "regex",
@@ -2205,7 +2206,7 @@ dependencies = [
 
 [[package]]
 name = "symbia-mcp"
-version = "0.3.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "hex",

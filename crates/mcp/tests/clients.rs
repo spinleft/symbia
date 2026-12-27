@@ -12,7 +12,7 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use symbia_mcp::clients::{kit, profiles};
+use symbia_mcp::clients::{installation_guide, kit, profiles};
 const MCP: &str = env!("CARGO_BIN_EXE_symbia-mcp");
 const SAMPLE: &str = "fixture-never-serialize-this-token";
 fn file(path: impl AsRef<Path>) -> Value {
@@ -48,6 +48,18 @@ fn scratch() -> Scratch {
     Scratch(dir)
 }
 
+fn verify_workflow(body: &str, public_reads: bool) {
+    for token in ["symbiaGuide", "get_symbia_capabilities", "read_symbia"] {
+        assert!(body.contains(token), "missing {token}");
+    }
+    if public_reads {
+        for token in ["get_symbia_workflow", "publicReads", "inputSchema"] {
+            assert!(body.contains(token), "missing {token}");
+        }
+    }
+    assert!(!body.contains("--check-client") && !body.contains("--update-client"));
+}
+
 fn verify_skills(root: &Path) {
     for (skill, tool) in [
         ("recall", "search_knowledge"),
@@ -56,8 +68,15 @@ fn verify_skills(root: &Path) {
     ] {
         let name = format!("symbia-{skill}");
         let body = fs::read_to_string(root.join("skills").join(&name).join("SKILL.md")).unwrap();
+        if skill == "capture" {
+            assert_eq!(
+                body,
+                include_str!("../../../plugins/symbia/skills/symbia-capture/SKILL.md")
+            );
+        }
         assert!(body.lines().any(|line| line == format!("name: {name}")));
         assert!(body.contains(tool) && body.contains("get_agent_policy"));
+        verify_workflow(&body, skill != "capture");
         assert!(!body.contains(SAMPLE));
     }
 }
@@ -84,6 +103,7 @@ fn prepared_marketplace_and_reminder() {
             .unwrap(),
     );
     let manifest = file(folder.join(".codex-plugin/plugin.json"));
+    assert_eq!(manifest["version"], symbia_mcp::release::VERSION);
     let config = file(folder.join(manifest["mcpServers"].as_str().unwrap()));
     let bridge = &config["mcpServers"]["symbia"];
     assert_eq!(bridge["args"], json!([]));
@@ -131,12 +151,12 @@ fn prepared_marketplace_and_reminder() {
         reminder["hookSpecificOutput"]["hookEventName"],
         "SessionStart"
     );
-    assert!(
-        reminder["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap()
-            .contains("propose_contribution")
-    );
+    let context = reminder["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(context.contains("propose_contribution"));
+    assert_eq!(context, symbia_mcp::clients::REMINDER);
+    verify_workflow(context, true);
     assert!(hook(true).trim().is_empty());
     let mut child = Command::new(command)
         .env("SYMBIA_URL", "http://localhost:1")
@@ -225,12 +245,27 @@ fn verify_web_kits(root: &Path, site: &str) {
         }
         let path = dir.join(profile["file"].as_str().unwrap());
         assert_eq!(profile["config"], fs::read_to_string(path).unwrap());
+        let short = profile["prompt"].as_str().unwrap();
+        let url = format!("{site}/connect/{id}.txt");
+        assert_eq!(short.lines().count(), 1);
+        assert!(short.split_whitespace().any(|part| part == url));
+        assert!(short.chars().count() <= url.chars().count() + 30);
+        assert!(short.contains("Symbia") && short.contains("只读验证"));
         let prompt = fs::read_to_string(dir.join("INSTALL.txt")).unwrap();
-        assert_eq!(profile["prompt"], prompt);
+        assert_eq!(installation_guide(site, id).unwrap(), prompt);
+        for token in [
+            "symbiaGuide",
+            "get_symbia_workflow",
+            "read_symbia",
+            "publicReads",
+        ] {
+            assert!(prompt.contains(token), "{id}: {token}");
+        }
+        assert!(!prompt.contains("重连后"));
         assert!(
             fs::read_to_string(root.join("INSTALL.md"))
                 .unwrap()
-                .contains(&prompt)
+                .contains(short)
         );
         for token in [
             "symbia-recall",
@@ -263,6 +298,7 @@ fn web_kits_accept_only_safe_origins_and_known_hosts() {
         "codex.zip",
     ] {
         assert!(kit(site, id).is_none());
+        assert!(installation_guide(site, id).is_none());
     }
     for origin in [
         "https://a:b@example.org",
@@ -272,6 +308,7 @@ fn web_kits_accept_only_safe_origins_and_known_hosts() {
     ] {
         assert_eq!(profiles(origin), json!([]));
         assert!(kit(origin, "codex").is_none());
+        assert!(installation_guide(origin, "codex").is_none());
     }
     assert_eq!(profiles(site), profiles(&format!("{site}/")));
     let chatgpt = kit(site, "chatgpt").unwrap();
@@ -358,11 +395,10 @@ fn client_kits_match_host_conventions_and_do_not_change_user_settings() {
         if host != "chatgpt" {
             verify_skills(&dir);
         }
-        assert!(
-            fs::read_to_string(dir.join("WORKFLOW.md"))
-                .unwrap()
-                .contains("propose_contribution")
-        );
+        let workflow = fs::read_to_string(dir.join("WORKFLOW.md")).unwrap();
+        assert_eq!(workflow, symbia_mcp::clients::REMINDER);
+        assert!(workflow.contains("propose_contribution"));
+        verify_workflow(&workflow, true);
         assert!(
             fs::read_to_string(dir.join("README.md"))
                 .unwrap()
@@ -456,6 +492,10 @@ fn client_kits_match_host_conventions_and_do_not_change_user_settings() {
         assert!(!body.contains(SAMPLE));
         let parsed: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["hookSpecificOutput"]["hookEventName"], event);
+        let context = parsed["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(context.contains(symbia_mcp::workflow::checkpoint()));
         assert!(run("1").is_empty());
     }
 }
@@ -498,6 +538,7 @@ fn stdio_lists_granted_tools_and_sends_public_queries_anonymously() {
                 .join("\n");
             assert!(headers.starts_with(&format!("GET {path} HTTP/")));
             assert_eq!(headers.contains(SAMPLE), private);
+            assert!(headers.to_ascii_lowercase().contains("x-symbia-guide: 1"));
             let body = result.to_string();
             write!(client,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
         }
@@ -515,8 +556,11 @@ fn stdio_lists_granted_tools_and_sends_public_queries_anonymously() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     for request in [
+        json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":symbia_mcp::VERSIONS[0],"capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_knowledge","arguments":{"query":"trial"}}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_symbia_capabilities","arguments":{}}}),
     ] {
         writeln!(stdin, "{request}").unwrap();
     }
@@ -526,7 +570,12 @@ fn stdio_lists_granted_tools_and_sends_public_queries_anonymously() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     server.join().unwrap();
-    let tools: Vec<_> = replies[0]["result"]["tools"]
+    assert_eq!(replies.len(), 4);
+    assert_eq!(
+        replies[0]["result"]["capabilities"]["tools"]["listChanged"],
+        false
+    );
+    let tools: Vec<_> = replies[1]["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
@@ -534,9 +583,29 @@ fn stdio_lists_granted_tools_and_sends_public_queries_anonymously() {
         .collect();
     assert!(tools.contains(&"get_agent_policy") && tools.contains(&"search_experiences"));
     assert!(tools.contains(&"propose_contribution") && tools.contains(&"search_knowledge"));
+    assert!(tools.contains(&"get_symbia_workflow") && tools.contains(&"read_symbia"));
     assert!(!tools.contains(&"save_experience") && !tools.contains(&"find_attempts"));
-    assert_eq!(
-        replies[1]["result"]["structuredContent"]["items"],
-        json!([])
+    let search = &replies[2]["result"];
+    let text = search["content"][0]["text"].as_str().unwrap();
+    let data = &search["structuredContent"];
+    assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), data);
+    assert_eq!(data["items"], json!([]));
+    let guide = &data["symbiaGuide"];
+    assert!(
+        guide["steps"]
+            .as_array()
+            .is_some_and(|steps| !steps.is_empty())
     );
+    assert!(
+        guide["publicReadNames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "get_knowledge")
+    );
+    let capabilities = &replies[3]["result"]["structuredContent"];
+    assert_eq!(capabilities["versionSource"], "stdioBridge");
+    assert_eq!(capabilities["allowedTools"], json!(tools));
+    assert!(!capabilities["workflowVersion"].is_null());
+    assert!(!capabilities["toolsetHash"].is_null());
 }

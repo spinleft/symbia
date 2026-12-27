@@ -7,12 +7,13 @@ import {
   ink, inset, lavender, marked, outcomes, primary, row, session, title,
 } from "./shared"
 import { byAuthor, Posts } from "./posts"
+import { Drafts } from "./drafts"
 import { Agent, Pending } from "./agent"
 import { Experiences } from "./experiences"
 import { Insights, propositionText } from "./insights"
 
 const areas = [
-  ["posts","我的帖子","edit"], ["saved","我的收藏","bookmark"], ["knowledge","我的知识","books"],
+  ["posts","我的帖子","edit"], ["drafts","草稿箱","page"], ["saved","我的收藏","bookmark"], ["knowledge","我的知识","books"],
   ["experiences","我的经验","book"], ["discoveries","我的发现","compass"],
   ["agent","我的 Agent","agent"], ["pending","待确认","inbox"],
 ]
@@ -39,7 +40,7 @@ function Frame(props: {ctx:Context,profile:JSX.Element,children?:JSX.Element}) {
   </Scroll>
 }
 
-function Identity(props:{ctx:Context,user:any,tab?:string,count?:Signal<number>}) {
+function Identity(props:{ctx:Context,user:any,tab?:string,count?:()=>number}) {
   const {ctx,tab} = props
   const own = !!tab, mobile = () => ctx.width() <= 880
   const circle = {...row,justifyContent:"center",width:35,height:35,borderRadius:20,backgroundColor:"#ffffffdf"} as const
@@ -92,8 +93,9 @@ function Identity(props:{ctx:Context,user:any,tab?:string,count?:Signal<number>}
   </View>
 }
 
-function Sidebar(props: {ctx:Context,tab:string,count:Signal<number>,removed:Signal<string[]>}) {
-  const {ctx,tab,count,removed} = props
+function Sidebar(props: {ctx:Context,tab:string,removed:Signal<string[]>}) {
+  const {ctx,tab,removed} = props
+  const count = ctx.pendingCount
   const mobile = () => ctx.width()<=880, compact = () => ctx.width()<=700
   const user = signal(ctx.state().user)
   const active = session(ctx)
@@ -108,12 +110,15 @@ function Sidebar(props: {ctx:Context,tab:string,count:Signal<number>,removed:Sig
   }
   return <View>
     <Identity ctx={ctx} user={user()} tab={tab} count={count}/>
-    <View style={{...row,justifyContent:"center",gap:22,marginBottom:mobile()?1:10}}>
+    <View style={{...row,justifyContent:"center",gap:mobile()?9:22,marginBottom:mobile()?1:10}}>
       <Action text="我的关注" press={() => ctx.go("/people/following")}/>
       <Action text="关注者" press={() => ctx.go("/people/followers")}/>
+      <If when={mobile()}>
+        <Action text="草稿箱" icon="page" active={tab==="drafts"} press={()=>ctx.go("/me/drafts")}/>
+      </If>
     </View>
     <View style={{flexDirection:mobile()?"row":"column",marginHorizontal:mobile()?6:14,gap:mobile()?0:4}}>
-      <Each of={areas.slice(0,mobile()?5:7)}>{area =>
+      <Each of={mobile()?areas.filter(([key])=>!["agent","pending","drafts"].includes(key)):areas}>{area =>
         <View style={{flex:mobile()?1:"none"}}>
           <If when={area()[0]==="agent"}>
             <View style={{backgroundColor:"#ebebf5",height:1,marginVertical:10,marginHorizontal:14}}/>
@@ -149,18 +154,19 @@ function Sidebar(props: {ctx:Context,tab:string,count:Signal<number>,removed:Sig
 
 export function Space(props: {ctx:Context,tab:string}) {
   const {ctx,tab} = props
-  const count = signal<number>(ctx.state().proposalCount || 0), removed = signal<string[]>([])
+  const removed = signal<string[]>([])
   const page = areas.some(a => a[0]===tab)?tab:"posts"
   return <If when={ctx.state().user}
       else={<Empty message="登录后可查看个人内容" action="登录" press={() => ctx.go("/login")}/>}>
-    <Frame ctx={ctx} profile={<Sidebar ctx={ctx} tab={page} count={count} removed={removed}/>}>
+    <Frame ctx={ctx} profile={<Sidebar ctx={ctx} tab={page} removed={removed}/>}>
       <If when={page==="posts" || page==="saved"}>
         <Posts ctx={ctx} section={page==="saved"?"saved":"posts"} removed={removed}/>
       </If>
       <If when={page==="knowledge" || page==="discoveries"}><Insights ctx={ctx} library={page==="knowledge"}/></If>
       <If when={page==="experiences"}><Experiences ctx={ctx}/></If>
+      <If when={page==="drafts"}><Drafts ctx={ctx}/></If>
       <If when={page==="agent"}><Agent ctx={ctx}/></If>
-      <If when={page==="pending"}><Pending ctx={ctx} count={count}/></If>
+      <If when={page==="pending"}><Pending ctx={ctx}/></If>
     </Frame>
   </If>
 }

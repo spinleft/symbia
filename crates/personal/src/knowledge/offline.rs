@@ -39,12 +39,12 @@ pub(crate) fn synthesize(input: &V) -> V {
         let Some(excerpt) = observation(text) else {
             continue;
         };
-        let statement = field(row, "proposition", 1, 240)
-            .filter(|_| text == excerpt && !conditions.contains("outcome=unverified"))
-            .unwrap_or(excerpt);
+        // Without a live model, an earlier proposition cannot be verified
+        // even if its entire source is a single observed result.
+        let statement = excerpt;
         let mut citations = vec![
             json!({"index":row["index"],"stance":"support","excerpt":excerpt,
-                "resultQuote":excerpt,"verdict":"supported","reason":"原文记录了这次测量的结果。"}),
+                "resultQuote":excerpt,"verdict":"supported","reason":"演示整理仅摘录原文，未进行语义判断。"}),
         ];
         for prior in sources.iter().filter(|r| r["fresh"] != true) {
             let Some(hint) = prior["existing"].as_array().and_then(|hints| {
@@ -58,7 +58,7 @@ pub(crate) fn synthesize(input: &V) -> V {
                 continue;
             };
             citations.push(json!({"index":prior["index"],"stance":hint["stance"],
-                "excerpt":quote,"resultQuote":quote,"verdict":if hint["stance"]=="support" {"supported"} else {"refuted"},"reason":"沿用这段原文对同一命题的已有判断。"}));
+                "excerpt":quote,"resultQuote":quote,"verdict":if hint["stance"]=="support" {"supported"} else {"refuted"},"reason":"演示整理沿用这段原文对同一命题的已有判断。"}));
             if citations.len() == MAX_EVIDENCE {
                 break;
             }

@@ -94,9 +94,9 @@ export function Admin(p:{ctx:Context}) {
       ]);
       if (!valid()) return;
       if (!authorized(state.user)) throw new Error("账号或权限已变更，请重新登录。");
-      const {agents,githubReady,publicReady,answersReady,mcpResource,customModelsEnabled,localSearchModel,localPostAnalysis} = state;
-      data.set({...dashboard,agents,githubReady,publicReady,answersReady,mcpResource,customModelsEnabled,localSearchModel,
-        localPostAnalysis,reportsPending:reports.pending,tasksPending:review.pending});
+      const {agents,githubReady,publicReady,answersReady,answersStatus,mcpResource,customModelsEnabled,localSearchModel,localPostAnalysis} = state;
+      data.set({...dashboard,agents,githubReady,publicReady,answersReady,answersStatus,mcpResource,customModelsEnabled,localSearchModel,
+        localPostAnalysis,discussionAnalysis:state.discussionAnalysis,reportsPending:reports.pending,tasksPending:review.pending});
       notice.set("");
     } catch(e:any) {
       if (valid()) notice.set(e.message || "暂时无法读取，请刷新页面。");

@@ -55,11 +55,11 @@ pub async fn account(db: &mut Db, u: &str, v: &mut V) -> Result<()> {
     }
     v["notifications"] = V::Array(notifications);
     v["noticeCursor"] = json!(next);
-    v["proposalCount"] = json!(sqlx::query_scalar::<_,i64>(
-        "SELECT count(*) FROM agent_proposals WHERE owner=$1 AND status='pending' AND expires_at>now()"
-    ).bind(u).fetch_one(&mut *db).await?);
-    let (mode, posts): (String, i64) = sqlx::query_as(
-        "SELECT experience_mode,
+    let reviews = pending::summary(db, u).await?;
+    v["proposalCount"] = json!(reviews.proposals);
+    v["pendingCount"] = json!(reviews.pending);
+    let (mode, revision, posts): (String, String, i64) = sqlx::query_as(
+        "SELECT experience_mode, model_policy_revision::text,
             (SELECT count(*) FROM items WHERE author=$1 AND agent IS NULL AND status='published')
          FROM users WHERE id=$1",
     )
@@ -67,6 +67,7 @@ pub async fn account(db: &mut Db, u: &str, v: &mut V) -> Result<()> {
     .fetch_one(&mut *db)
     .await?;
     v["experienceMode"] = json!(mode);
+    v["experienceRevision"] = json!(revision);
     v["ownPostCount"] = json!(posts);
     v["hasAttemptAlerts"] = json!(
         alerts(db, u, "").await?["alerts"]
@@ -79,7 +80,7 @@ pub async fn runs(pool: &PgPool, payer: &str) -> Result<Vec<V>> {
     let mut db = pool.acquire().await?;
     let data = rows!(
         db,
-        r#"SELECT id,purpose,provider,model,connection_id AS "connectionId",unit,
+        r#"SELECT id,purpose,workload,provider,model,connection_id AS "connectionId",unit,
         prompt_tokens AS "promptTokens",completion_tokens AS "completionTokens",total_tokens AS "totalTokens",
         run_status AS "runStatus",status AS billing,COALESCE(token_amount,amount) AS amount,
         COALESCE(token_reserved,reserved) AS reserved,failure_code AS "failureCode",
@@ -96,6 +97,7 @@ pub async fn runs(pool: &PgPool, payer: &str) -> Result<Vec<V>> {
             if payer != "official" {
                 let map = v.as_object_mut().unwrap();
                 map.remove("maintenance");
+                map.remove("workload");
                 if map["unit"] != "tokens" {
                     for k in ["unit", "promptTokens", "completionTokens", "totalTokens"] {
                         map.remove(k);
@@ -118,6 +120,7 @@ pub async fn dashboard(pool: &PgPool) -> Result<V> {
             ORDER BY (r.status='open') DESC,r.id LIMIT 200"#),
         "audit":rows!(db,r#"SELECT action,target,actor,created_at AS "createdAt" FROM audit ORDER BY id DESC LIMIT 100"#),
         "queue":rows!(db,"SELECT status,count(*)::int AS count FROM graph_jobs GROUP BY status"),
+        "discussionQueue":rows!(db,"SELECT status,count(*)::int AS count FROM discussion_jobs GROUP BY status ORDER BY status"),
         "metrics":one!(db,include_str!("../sql/metrics.sql"))
     }))
 }

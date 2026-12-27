@@ -37,9 +37,24 @@ async fn begin(
     Path(provider): Path<String>,
     h: HeaderMap,
 ) -> Result<Response> {
+    begin_flow(a, provider, h, None).await
+}
+
+pub(super) async fn begin_flow(
+    a: Auth,
+    provider: String,
+    h: HeaderMap,
+    native: Option<String>,
+) -> Result<Response> {
     let git = github(&provider)?;
     if h.contains_key(AUTHORIZATION) {
         return Err(Problem::new(403, "session_only"));
+    }
+    if let Some(id) = &native {
+        if !git || !a.native_sessions_enabled() {
+            return Err(Problem::invalid());
+        }
+        native_consent::pending(&mut *a.pool.acquire().await?, id).await?;
     }
     let client = env("GITHUB_CLIENT_ID");
     if a.demo
@@ -49,6 +64,9 @@ async fn begin(
             a.config.master.is_none()
         }
     {
+        if native.is_some() {
+            return Ok(native_consent::unavailable());
+        }
         return Ok(redirect("/?authError=unavailable"));
     }
     let mut tx = if git {
@@ -66,9 +84,10 @@ async fn begin(
     sqlx::query("DELETE FROM auth_pending WHERE expires_at<=now()")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO auth_pending(state_hash,browser_hash,provider,verifier,session_hash,expires_at)
-            VALUES($1,$2,$3,$4,$5,now()+interval '10 minutes')")
+    sqlx::query("INSERT INTO auth_pending(state_hash,browser_hash,provider,verifier,session_hash,expires_at,native_request)
+            VALUES($1,$2,$3,$4,$5,now()+interval '10 minutes',$6)")
         .bind(digest(&state)).bind(digest(&browser)).bind(&provider).bind(&verifier).bind(a.session_hash(&h))
+        .bind(&native)
         .execute(&mut *tx).await?;
     tx.commit().await?;
     let mut dest = Url::parse(if git {
@@ -86,6 +105,10 @@ async fn begin(
         dest.query_pairs_mut()
             .append_pair("client_id", &client)
             .append_pair("redirect_uri", &callback);
+        if native.is_some() {
+            dest.query_pairs_mut()
+                .append_pair("prompt", "select_account");
+        }
     } else {
         dest.query_pairs_mut()
             .append_pair("callback_url", &callback)
@@ -116,9 +139,10 @@ async fn callback(
             return Ok(invalid());
         }
     }
-    let Some(code) = params.get("code").filter(|s| valid_text(s, 2048)) else {
+    let code = params.get("code").filter(|s| valid_text(s, 2048));
+    if code.is_none() && !params.contains_key("error") {
         return Ok(invalid());
-    };
+    }
     let Some(state) = params.get("state").filter(|s| nonce(s)) else {
         return Ok(invalid());
     };
@@ -127,12 +151,36 @@ async fn callback(
     // keeping a transaction or any database locks across the HTTP request.
     let claim = secret();
     let flow = take_pending(&a, &h, &provider, state, browser, &claim).await?;
-    let Some(verifier) = flow else {
+    let Some((verifier, native)) = flow else {
         return Ok(redirect("/?authError=invalid_state"));
     };
-    let response = exchange(&a, &h, git, code, &verifier, &claim)
-        .await
-        .unwrap_or_else(|_| redirect("/?authError=exchange_failed"));
+    if let Some(id) = &native {
+        if !git || !a.native_sessions_enabled() || !nonce(id) {
+            return Ok(invalid());
+        }
+        if native_consent::pending(&mut *a.pool.acquire().await?, id)
+            .await
+            .is_err()
+        {
+            return set_cookie(
+                redirect(&format!("/native/authorize/{id}")),
+                a.cookie(&provider, "", 0),
+            );
+        }
+    }
+    let failed = |fallback: &str| match &native {
+        Some(id) => native_consent::failed(&a, id),
+        None => Ok(redirect(fallback)),
+    };
+    let response = if let Some(code) = code.filter(|_| !params.contains_key("error")) {
+        exchange(&a, &h, git, code, &verifier, &claim, native.as_deref())
+            .await
+            .or_else(|_| failed("/?authError=exchange_failed"))?
+    } else if params.get("error").is_some_and(|s| s == "access_denied") {
+        failed("/?authError=access_denied")?
+    } else {
+        failed("/?authError=invalid_callback")?
+    };
     set_cookie(response, a.cookie(&provider, "", 0))
 }
 
@@ -143,16 +191,16 @@ pub(super) async fn take_pending(
     state: &str,
     browser: &str,
     claim: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, Option<String>)>> {
     let router = provider == "openrouter";
     let sql = if router {
         "UPDATE auth_pending SET state_hash=$5 WHERE state_hash=$1 AND browser_hash=$2 AND provider=$3
-          AND session_hash=$4 AND expires_at>clock_timestamp() RETURNING verifier"
+          AND session_hash=$4 AND expires_at>clock_timestamp() RETURNING verifier,native_request"
     } else {
         "DELETE FROM auth_pending WHERE state_hash=$1 AND browser_hash=$2 AND provider=$3
-          AND session_hash=$4 AND expires_at>clock_timestamp() RETURNING verifier"
+          AND session_hash=$4 AND expires_at>clock_timestamp() RETURNING verifier,native_request"
     };
-    let mut flow = sqlx::query_scalar::<_, String>(sql)
+    let mut flow = sqlx::query_as(sql)
         .bind(digest(state))
         .bind(digest(browser))
         .bind(provider)
@@ -183,6 +231,7 @@ async fn exchange(
     code: &str,
     verifier: &str,
     claim: &str,
+    native: Option<&str>,
 ) -> Result<Response> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -256,10 +305,27 @@ async fn exchange(
                 .execute(&mut *tx)
                 .await?;
         }
+        let landing = if let Some(request) = native {
+            native_consent::pending(&mut tx, request).await?;
+            sqlx::query(
+                "UPDATE native_logins SET first_login=$2, first_login_owner=CASE WHEN $2 THEN $3 END
+                 WHERE id=$1",
+            )
+            .bind(request)
+            .bind(first)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            format!("/native/authorize/{request}")
+        } else if first {
+            "/#/onboarding".into()
+        } else {
+            "/".into()
+        };
         tx.commit().await?;
-        let landing = if first { "/#/onboarding" } else { "/" };
         match a.login(h, &id).await? {
-            Some((_, cookie)) => set_cookie(redirect(landing), cookie),
+            Some((_, cookie)) => set_cookie(redirect(&landing), cookie),
+            None if native.is_some() => Err(Problem::unavailable()),
             None => Ok(redirect("/?authError=unavailable")),
         }
     } else {

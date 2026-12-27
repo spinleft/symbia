@@ -6,12 +6,18 @@ import { Actions, type Management, Row, summary } from "./admin-records";
 
 const runStatus:Record<string,string> = {succeeded:"成功",failed:"失败",discarded:"未采用",uncertain:"结果未知",running:"运行中",cancelled:"已取消"};
 const jobStatus:Record<string,string> = {pending:"排队中",running:"运行中",no_candidate:"无候选",checked:"已检查",done:"已完成",obsolete:"已过期",failed:"失败",uncertain:"结果未知"};
-const purpose:Record<string,string> = {answer:"社区回答",maintenance:"讨论整理",extract:"内容提取",reassess:"重新评估",first:"首次关联",extra:"补充关联",backfill:"历史整理",search:"社区搜索"};
+const purpose:Record<string,string> = {answer:"社区回答",maintenance:"讨论整理",discussion:"讨论总结",extract:"内容提取",reassess:"重新评估",first:"首次关联",extra:"补充关联",backfill:"历史整理",search:"社区搜索"};
 
 export function Services(p:{admin:Management;data:any}) {
   const {admin,data} = p;
-  const flags = [
-    ["GitHub 登录",data.githubReady],["社区模型",data.publicReady],["当前可用的社区问答",data.answersReady],
+  const answerHint = data.answersStatus==="budget"?"社区问答剩余额度不足，请在「AI 运行」中核对总额度、问答额度和每日上限。"
+    :data.answersStatus==="rate"?"社区问答请求过多，请稍后重试。"
+    :data.answersStatus==="disabled"?"社区问答未开启，请核对社区模型配置和问答额度。":"";
+  const flags:[string,boolean,string?][] = [
+    ["GitHub 登录",data.githubReady],["社区模型",data.publicReady],
+    ["当前可用的社区问答",data.answersReady,
+      data.answersStatus==="budget"?"额度不足":data.answersStatus==="rate"?"请求过多":undefined],
+    ["AI 讨论总结",data.discussionAnalysis],
     ["自定义个人模型",data.customModelsEnabled],["远程 MCP",!!data.mcpResource],
   ];
   return <View style={{gap:16}}>
@@ -19,8 +25,9 @@ export function Services(p:{admin:Management;data:any}) {
       <Text style={subhead}>站点配置</Text>
       <Text style={small}>以下状态由部署配置决定，修改服务地址、模型或预算请联系站点维护者。</Text>
       <Each of={flags}>{item=>
-        <Row title={item()[0]} badge={item()[1]?"已开放":"未开放"} kind={item()[1]?"ready":""}/>}
+        <Row title={item()[0]} badge={item()[2] || (item()[1]?"已开放":"未开放")} kind={item()[1]?"ready":""}/>}
       </Each>
+      <If when={!!answerHint}><Text style={small}>{answerHint}</Text></If>
     </View>
     <View style={surface}>
       <Text style={subhead}>站点助手</Text>
@@ -41,32 +48,53 @@ export function Services(p:{admin:Management;data:any}) {
 export function Usage(p:{data:any}) {
   const {data:d} = p;
   const local = d.localSearchModel;
-  const analysis = local && d.localPostAnalysis;
-  const format = (value:number,unit=d.budgetUnit) => value==null?"未提供":Number(value).toLocaleString("zh-CN",{maximumFractionDigits:6})+
+  const analysis = local && (d.localPostAnalysis || d.discussionAnalysis);
+  const workloads = [d.localPostAnalysis && "帖子分析", d.discussionAnalysis && "讨论总结"].filter(Boolean).join("、");
+  type Amount = number | "unlimited";
+  const format = (value:Amount,unit=d.budgetUnit) => value==="unlimited"?"无限制":value==null?"未提供":Number(value).toLocaleString("zh-CN",{maximumFractionDigits:8})+
     (unit==="tokens"?" Token":unit==="usd"?" 美元":" "+(unit || ""));
-  const limits:[string,number,number][] = analysis ? [["社区总额度",d.spent,d.budget]]
-    : local ? [["搜索额度",d.answerSpent,d.answerBudget]] : [["总额度",d.spent,d.budget],["问答额度",d.answerSpent,d.answerBudget]];
+  const ceiling = (value:Amount) => value===0?"0（未开启）":format(value);
+  const limits:[string,number,Amount][] = [["总额度",d.spent,d.budget],[local?"搜索额度":"问答额度",d.answerSpent,d.answerBudget]];
+  const stages = (Object.entries(d.stageBudgets || {}) as [string,Amount][])
+    .filter(([name])=>!local || (name==="discussion" ? d.discussionAnalysis : d.localPostAnalysis));
   return <View style={{gap:16}}>
     <View style={surface}>
       <Text style={subhead}>{local&&!analysis?"本月社区搜索用量":"本月社区模型用量"}</Text>
-      <Text style={small}>{analysis ? local+" · 公开帖子分析与社区搜索共用额度，包含尚未结算的用量。个人提问和写作另计。"
+      <Text style={small}>{analysis ? local+" · "+workloads+"与社区搜索共用额度，包含尚未结算的用量。个人提问和写作另计。"
         : local?local+" · 含已结算和待结算的搜索用量。个人提问与写作单独计费，后台任务使用演示模型。"
         : "含已结算和待结算的用量，问答额度计入总额度。"}</Text>
       <Each of={limits}>{limit=>{
         const [label,current,total] = limit();
+        const percent = typeof total==="number" && total>0 && current!=null ? Math.max(0,Math.min(100,current*100/total)) : null;
         return <View style={{gap:6}}>
-          <Text style={read}>{label}　{format(current)} / {format(total)}</Text>
-          <If when={total>0 && current!=null}>
+          <Text style={read}>{label}　{format(current)} / {ceiling(total)}</Text>
+          <If when={percent!=null}>
             <View role="progressbar" accessibilityLabel={label} style={{height:8,backgroundColor:color.light,borderRadius:6}}>
-              <View style={{width:Math.max(0,Math.min(100,current*100/total))+"%" as `${number}%`,height:8,backgroundColor:color.primary,borderRadius:6}}/>
+              <View style={{width:percent+"%" as `${number}%`,height:8,backgroundColor:color.primary,borderRadius:6}}/>
             </View>
           </If>
         </View>;
       }}</Each>
-      <If when={analysis}><Text style={small}>帖子分析 {format(Math.max(0,d.spent-d.answerSpent))} · 社区搜索 {format(d.answerSpent)}</Text></If>
-      <Text style={small}>每日上限 {format(d.dailyBudget)}{analysis ? " · 公开帖子分析与搜索共用" : local
-        ? " · 所有本机搜索共用" : " · 每位作者每日上限 "+format(d.authorDailyBudget)}</Text>
+      <If when={analysis}><Text style={small}>后台分析 {format(Math.max(0,d.spent-d.answerSpent))} · 社区搜索 {format(d.answerSpent)}</Text></If>
+      <Text style={small}>每日上限 {ceiling(d.dailyBudget)} · 每位作者每日上限 {ceiling(d.authorDailyBudget)}</Text>
+      <If when={!!local}><Text style={small}>所有本机搜索共用一份作者额度。</Text></If>
+      <If when={stages.length>0}>
+        <Text style={subhead}>后台任务月额度</Text>
+        <Each of={stages}>{entry=>
+          <Text style={small}>{purpose[entry()[0]] || entry()[0]} · {ceiling(entry()[1])}</Text>}
+        </Each>
+      </If>
+      <Text style={small}>各项上限同时生效。无限制的项目仍统计用量，并受请求频率限制。</Text>
     </View>
+    <If when={d.discussionAnalysis}>
+      <View style={surface}>
+        <Text style={subhead}>讨论总结队列</Text>
+        <Each of={(d.discussionQueue || []) as any[]}>{entry=>
+          <Row title={jobStatus[entry().status] || entry().status} badge={String(entry().count)} kind={entry().status}/>}
+        </Each>
+        <If when={!d.discussionQueue?.length}><Text style={small}>暂无讨论。</Text></If>
+      </View>
+    </If>
     <View style={surface}>
       <Text style={subhead}>知识提取队列</Text>
       <Each of={d.queue as any[]}>{entry=>
@@ -83,7 +111,7 @@ export function Usage(p:{data:any}) {
         const r = run();
         const usage = r.amount!=null ? format(r.amount,r.unit) : r.billing==="reserved" && r.reserved!=null && "预留 "+format(r.reserved,r.unit);
         return <View style={line}>
-          <Row title={summary(purpose[r.purpose] || r.purpose,r.model)}
+          <Row title={summary(purpose[r.workload] || purpose[r.purpose] || r.purpose,r.model)}
             detail={summary(date(r.createdAt),r.provider,usage,r.durationMs!=null && r.durationMs+" 毫秒",r.failureCode)}
             badge={runStatus[r.runStatus] || r.runStatus} kind={r.runStatus}/>
         </View>;

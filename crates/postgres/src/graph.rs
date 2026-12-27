@@ -10,22 +10,40 @@ SELECT jsonb_build_object('id',c.id,'sourceRef',s.id,'sourceVersion',s.version,
  'sourceId',s.source_id,'sourceKind',s.kind,'item',s.item,'author',s.author,'title',
  coalesce(i.title,p.entry->>'title',''),'body',c.body,'kind',c.kind,'status',c.status,'conditions',c.conditions,
  'excerpt',c.excerpt,'version',c.version,'correction',coalesce(f.features->>'correction',''),
- 'proposition',CASE WHEN c.kind IN ('method','observation','report') THEN f.features->>'proposition' END,
+ 'proposition',CASE WHEN c.kind IN ('method','observation','report')
+                      AND jsonb_typeof(f.features->'proposition')='string' THEN f.features->>'proposition' END,
  'concepts',coalesce((SELECT jsonb_agg(jsonb_build_object('id',k.id,'name',k.name,'label',m.label)
  ORDER BY k.name,k.id) FROM mentions m JOIN concepts k ON m.concept=k.id WHERE m.claim=c.id),'[]'))
 FROM live_claims c JOIN source_refs s ON s.id=c.source_ref
 LEFT JOIN search_fragments f ON f.claim=c.id AND f.source_ref=s.id AND f.generation=s.generation
 LEFT JOIN items i ON i.id=s.item LEFT JOIN practices p ON p.id=s.practice_id
+CROSS JOIN LATERAL (SELECT btrim(f.features->>'proposition',E' \t\r\n') AS statement) t
 WHERE ($1::text IS NULL OR s.item=$1 OR s.source_id=$1 OR c.id=$1 OR
     c.id IN (SELECT claim FROM mentions WHERE concept=$1))
- AND (NOT $5 OR (s.kind='item' AND s.item=$1 AND f.strategy=2))
+ AND (NOT $5 OR (s.kind='item' AND ($1 IS NULL OR s.item=$1) AND f.strategy=2))
  AND ($4::text IS NULL OR (
-    c.kind IN ('method','observation','report') AND s.kind<>'question'
-    AND btrim(c.body,E' \t\r\n')<>''
-    AND ($4='' OR strpos(lower(c.body),lower($4))>0
-        OR strpos(lower(coalesce(i.title,p.entry->>'title','')),lower($4))>0
-        OR strpos(lower(c.excerpt),lower($4))>0 OR strpos(lower(c.conditions),lower($4))>0)))
-ORDER BY CASE WHEN $5 THEN f.position END,c.created_at DESC,c.id LIMIT $2 OFFSET $3
+    -- Only the community list requires a formal statement. Keep all live
+    -- material available for graph review and for tracing evidence.
+    s.kind='item' AND i.status='published' AND i.version=s.version AND i.author=s.author
+    AND c.kind IN ('method','observation','report')
+    AND btrim(c.excerpt,E' \t\r\n')<>'' AND strpos(i.body,c.excerpt)>0
+    AND coalesce(f.features->>'correction','')=''
+    AND jsonb_typeof(f.features->'proposition')='string'
+    AND length(t.statement) BETWEEN 1 AND 240 AND t.statement !~ E'[\r\n]|[?？]$'
+    AND t.statement IS NOT JSON OBJECT AND t.statement IS NOT JSON ARRAY
+    AND ($4='' OR strpos(lower(t.statement),lower($4))>0
+        OR strpos(lower(i.title),lower($4))>0
+        OR strpos(lower(c.excerpt),lower($4))>0 OR strpos(lower(c.conditions),lower($4))>0)
+    -- Match the completed article parts and receipts in item_reading.sql.
+    AND (NOT $5 OR (
+        SELECT bool_and(g.status='done' AND u.id IS NOT NULL)
+        FROM graph_jobs g LEFT JOIN usage_ledger u ON u.id=g.debit AND u.event=g.id
+          AND u.provider='gateway' AND u.payer='official' AND u.purpose='maintenance' AND u.run_status='succeeded'
+        WHERE g.source_ref=s.id AND g.generation=s.generation AND g.status<>'obsolete'
+          AND g.stage IN ('extract','reassess','backfill')
+          AND (g.strategy=2 OR g.status IN ('pending','running'))
+    ))))
+ORDER BY CASE WHEN $5 AND $4 IS NULL THEN f.position END,c.created_at DESC,c.id LIMIT $2 OFFSET $3
 "#;
 const RELATIONS: &str = r#"
 SELECT jsonb_build_object('id',r.id,'leftClaim',r.left_claim,'rightClaim',r.right_claim,
@@ -133,7 +151,7 @@ pub async fn query(pool: &PgPool, params: &HashMap<String, String>) -> Result<Va
 
 /// Search the browsable subset before pagination, sharing graph visibility,
 /// source revisions and relationship checks with the public graph reader.
-pub async fn browse(pool: &PgPool, query: &str, cursor: u32) -> Result<Value> {
+pub async fn browse(pool: &PgPool, query: &str, cursor: u32, live_analysis: bool) -> Result<Value> {
     if query.chars().count() > 240 || query.contains('\0') {
         return Err(Problem::invalid());
     }
@@ -145,7 +163,7 @@ pub async fn browse(pool: &PgPool, query: &str, cursor: u32) -> Result<Value> {
         None,
         "both",
         Some(query.trim()),
-        false,
+        live_analysis,
     )
     .await?;
     tx.commit().await?;

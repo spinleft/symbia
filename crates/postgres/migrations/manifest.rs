@@ -12,4 +12,9 @@
     Migration { version: 10, name: "pending_media", checksum: "ef49680675a6e5a1cd972bdd80030122e34971f9b8506e77df5d867ad4f6a4f5", sql: include_str!("010_pending_media.sql") },
     Migration { version: 11, name: "workspace_lifecycle", checksum: "30e5e160dca61c9883650f5da3497732f2e14104805043d6e87a0466a7056e2f", sql: include_str!("011_workspace_lifecycle.sql") },
     Migration { version: 12, name: "admin_reports", checksum: "36767d8f7a7272008c182560968e78a0a16d9e7a51e5fff5db52a8b8ba36c037", sql: include_str!("012_admin_reports.sql") },
+    Migration { version: 13, name: "native_sessions", checksum: "f59a72e94f59f5d21fe5b24bbd9f2407782ea8593da7a977e54b2b474b0c90e2", sql: include_str!("013_native_sessions.sql") },
+    Migration { version: 14, name: "discussion", checksum: "e4b34d6f61280e981f7fce957103fab54eac22d489056fae3146339985f52ab7", sql: include_str!("014_discussion.sql") },
+    Migration { version: 15, name: "knowledge_origins", checksum: "7ee4b6eb5162aa6a853c80dd507dca854cd0912e19e661cd1cc460d921b3b864", sql: include_str!("015_knowledge_origins.sql") },
+    Migration { version: 16, name: "personal_unlimited", checksum: "08ce23993b4685951bf0d48fc2910fe856096150eea81f43f79f103f1803eea3", sql: include_str!("016_personal_unlimited.sql") },
+    Migration { version: 17, name: "personal_library", checksum: "7bf284b59c82b28ff7bac891a5a823f11deaa6ffeb8a5f3729df2264b9b0bb8d", sql: include_str!("017_personal_library.sql") },
 ]

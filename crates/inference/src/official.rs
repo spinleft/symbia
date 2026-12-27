@@ -6,6 +6,25 @@ async fn reuse(db: &mut Db, t: &str) -> Result<V> {
     check(!answer.is_null(), 409, "Answer in progress or unavailable")?;
     Ok(json!({"answer":answer,"reused":true}))
 }
+
+// Use the same sliding window for the UI and the locked dispatch check.
+// A new request has already inserted its own row by dispatch time.
+pub(super) async fn answer_window(
+    db: &mut Db,
+    actor: &str,
+    claim: Option<&str>,
+) -> Result<(chrono::DateTime<chrono::Utc>, bool)> {
+    Ok(sqlx::query_as(
+        "SELECT clock_timestamp(), count(*) < 10 FROM public_answers
+         WHERE requester=$1 AND id IS DISTINCT FROM $2::text
+           AND created_at>=now()-interval '1 minute'",
+    )
+    .bind(actor)
+    .bind(claim)
+    .fetch_one(&mut *db)
+    .await?)
+}
+
 /// Serialize the retry key and the claim, but never hold a connection for an
 /// external request. Only the transaction that inserted the claim can dispatch.
 pub async fn answer(
@@ -120,15 +139,12 @@ pub async fn answer(
     }
     run!(db, "SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", u);
     if !budget.demo() {
-        let n:i64=sqlx::query_scalar("SELECT count(*) FROM public_answers WHERE requester=$1 AND created_at>=now()-interval '1 minute'").bind(u).fetch_one(&mut *db).await?;
-        check(n <= 10, 429, "Too many public answers. Wait a minute.")?;
+        let (_, available) = answer_window(&mut db, u, Some(&claim)).await?;
+        check(available, 429, ANSWERS_LIMITED)?;
     }
     verify(&mut db, "reviewer", Some(u), &inputs).await?;
     review_failures(&mut db, &inputs).await?;
-    let debit = budget
-        .claim(&mut db, &claim, "answer", u)
-        .await?
-        .ok_or_else(|| Problem::new(429, "Public answer budget exhausted"))?;
+    let debit = budget.claim_answer(&mut db, &claim, u).await?;
     // A paid expansion must originate in an explicit, non-reused public question.
     run!(
         db,
@@ -145,6 +161,7 @@ pub async fn answer(
         .await;
     settle(pool, &debit, &call).await?;
     let result: Result<V> = async {
+        check(call.failure != Some("rate_limited"), 429, ANSWERS_LIMITED)?;
         let output = call
             .result
             .as_ref()

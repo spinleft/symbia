@@ -88,13 +88,9 @@ pub async fn search_answer(
     question: &str,
     sources: &[V],
 ) -> Result<V> {
-    check(budget.ready(), 503, "Search answers unavailable")?;
     let (payload, inputs) = prepare(question, sources)?;
     let mut db = pool.begin().await?;
-    let debit = budget
-        .claim(&mut db, &id(), "answer", "home-search")
-        .await?
-        .ok_or_else(|| Problem::new(429, "Search answer budget exhausted"))?;
+    let debit = budget.claim_answer(&mut db, &id(), "home-search").await?;
     db.commit().await?;
 
     let call = budget
@@ -104,7 +100,13 @@ pub async fn search_answer(
     let result = call
         .result
         .as_ref()
-        .ok_or_else(|| Problem::new(502, "Search answer unavailable"))
+        .ok_or_else(|| {
+            if call.failure == Some("rate_limited") {
+                Problem::new(429, ANSWERS_LIMITED)
+            } else {
+                Problem::new(502, "Search answer unavailable")
+            }
+        })
         .and_then(|output| response(output, &inputs, budget.demo()));
     let (status, failure) = if result.is_ok() {
         ("succeeded", None)

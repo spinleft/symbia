@@ -24,7 +24,6 @@ pub fn process(port: u16) -> Command {
     cmd.kill_on_drop(true)
         .env_clear()
         .env("SYMBIA_NSH_DIR", root.join("tests/fixtures/web"))
-        .env("SYMBIA_EDITOR_DIR", root.join("../../apps/symbia/editor"))
         .env("PORT", port.to_string())
         .env("PUBLIC_WORKER", "off")
         .env("PERSONAL_AUTOMATION", "off")

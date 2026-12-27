@@ -70,12 +70,63 @@ fn number<S: serde::Serializer>(d: &Decimal, s: S) -> std::result::Result<S::Ok,
         )
     }
 }
+
+/// An OAuth credential without a monthly grant cannot authorize unlimited
+/// background work. Preserve that distinction in both signatures and the API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonthlyLimit {
+    Unspecified,
+    Limited(Decimal),
+    Unlimited,
+}
+impl MonthlyLimit {
+    fn tokens(limit: Option<i64>) -> Self {
+        limit.map_or(Self::Unlimited, |v| Self::Limited(v.into()))
+    }
+    fn usd(input: &Value) -> Option<Self> {
+        if input == "unlimited" {
+            return Some(Self::Unlimited);
+        }
+        let Value::Number(n) = input else { return None };
+        let limit = decimal(n)?;
+        (Decimal::new(1, 2)..=Decimal::from(10000))
+            .contains(&limit)
+            .then_some(Self::Limited(limit))
+    }
+    pub fn finite(self) -> Option<Decimal> {
+        match self {
+            Self::Limited(value) => Some(value),
+            _ => None,
+        }
+    }
+    fn stored(row: &sqlx::postgres::PgRow) -> Result<Self> {
+        match (
+            row.try_get("monthly_limit")?,
+            row.try_get("monthly_unlimited")?,
+        ) {
+            (Some(limit), false) => Ok(Self::Limited(limit)),
+            (None, true) => Ok(Self::Unlimited),
+            (None, false) => Ok(Self::Unspecified),
+            _ => Err(Problem::unavailable()),
+        }
+    }
+}
+impl Serialize for MonthlyLimit {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Limited(limit) => number(limit, s),
+            Self::Unspecified => s.serialize_none(),
+            Self::Unlimited => s.serialize_str("unlimited"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Connection {
     pub id: String,
     pub key: Option<String>,
     pub provider: Provider,
-    pub monthly_limit: Option<Decimal>,
+    pub monthly_limit: MonthlyLimit,
     pub revision: String,
     pub credential_version: Option<String>,
     pub settings_version: Option<String>,
@@ -91,8 +142,19 @@ pub(super) struct Config {
 struct Personal {
     owner: String,
     provider: Provider,
-    cap: i64,
+    cap: Option<i64>,
     key: String,
+}
+
+fn token_cap(raw: &str, invalid: impl Fn() -> Problem) -> Result<Option<i64>> {
+    if raw == "unlimited" {
+        return Ok(None);
+    }
+    raw.parse::<i64>()
+        .ok()
+        .filter(|n| raw.bytes().all(|b| b.is_ascii_digit()) && (RESERVE..=MAX_SAFE).contains(n))
+        .map(Some)
+        .ok_or_else(invalid)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -148,12 +210,10 @@ fn interactive_config(demo: bool, setting: impl Fn(&str) -> String) -> Result<Op
     }
     let invalid = || Problem::new(500, "Invalid local interactive model configuration");
     let cap = setting("SYMBIA_LOCAL_INTERACTIVE_TOKENS");
-    let cap = match cap.as_str() {
-        "" => 1_500_000,
-        raw if raw.bytes().all(|b| b.is_ascii_digit()) => {
-            raw.parse::<i64>().map_err(|_| invalid())?
-        }
-        _ => return Err(invalid()),
+    let cap = if cap.is_empty() {
+        Some(1_500_000)
+    } else {
+        token_cap(&cap, invalid)?
     };
     let root = setting("PUBLIC_LLM_BASE_URL");
     let root = root.trim_end_matches('/');
@@ -161,8 +221,7 @@ fn interactive_config(demo: bool, setting: impl Fn(&str) -> String) -> Result<Op
     let endpoint = format!("{root}{prefix}/chat/completions");
     let model = setting("PUBLIC_LLM_MODEL");
     let key = setting("PUBLIC_LLM_API_KEY");
-    if !(RESERVE..=MAX_SAFE).contains(&cap)
-        || !valid_endpoint(&endpoint)
+    if !valid_endpoint(&endpoint)
         || root.ends_with("/chat/completions")
         || !valid_text(&model, 100)
         || model.chars().any(char::is_control)
@@ -259,7 +318,7 @@ impl Config {
             None
         } else {
             let invalid = || Problem::new(500, "Invalid PERSONAL_DEEPSEEK configuration");
-            let cap = raw.parse::<i64>().map_err(|_| invalid())?;
+            let cap = token_cap(&raw, invalid)?;
             let id = env("PERSONAL_DEEPSEEK_GITHUB_ID");
             let key = env("PERSONAL_DEEPSEEK_API_KEY");
             let model = env("PERSONAL_DEEPSEEK_MODEL");
@@ -270,9 +329,7 @@ impl Config {
             } else {
                 format!("{root}/v1/chat/completions")
             };
-            if !raw.bytes().all(|b| b.is_ascii_digit())
-                || !(RESERVE..=MAX_SAFE).contains(&cap)
-                || !(1..=20).contains(&id.len())
+            if !(1..=20).contains(&id.len())
                 || id.starts_with('0')
                 || !id.bytes().all(|b| b.is_ascii_digit())
                 || !valid_key(&key)
@@ -330,14 +387,22 @@ struct CustomCredential {
     max_cost: serde_json::Number,
 }
 
-fn custom_binding(owner: &str, id: &str, limit: Decimal) -> String {
-    json!([
-        "symbia/connection/custom/v1",
-        owner,
-        id,
-        limit.normalize().to_string()
-    ])
-    .to_string()
+fn custom_binding(owner: &str, id: &str, limit: MonthlyLimit) -> String {
+    let budget = match limit {
+        MonthlyLimit::Limited(n) => n.normalize().to_string(),
+        MonthlyLimit::Unlimited => "unlimited".into(),
+        MonthlyLimit::Unspecified => "unspecified".into(),
+    };
+    json!(["symbia/connection/custom/v1", owner, id, budget]).to_string()
+}
+
+fn preset_binding(owner: &str, id: &str, provider: &Provider, limit: MonthlyLimit) -> String {
+    let aad = binding(owner, id, provider);
+    if limit == MonthlyLimit::Unlimited {
+        format!("{aad}/unlimited")
+    } else {
+        aad
+    }
 }
 
 impl CustomCredential {
@@ -390,7 +455,8 @@ fn open(master: &[u8; 32], aad: &str, encrypted: &str) -> Option<String> {
 struct Settings {
     version: String,
     revision: String,
-    limit: i64,
+    requested_limit: Option<i64>,
+    limit: Option<i64>,
     enabled: bool,
 }
 fn version(data: Value) -> String {
@@ -411,21 +477,32 @@ impl Personal {
             sql.into()
         };
         let (limit, enabled, revision, settings) =
-            sqlx::query_as::<_, (i64, bool, String, String)>(&sql)
+            sqlx::query_as::<_, (Option<i64>, bool, String, String)>(&sql)
                 .bind(&self.owner)
                 .fetch_optional(tx)
                 .await?
-                .unwrap_or_else(|| (self.cap, true, "1".into(), "0".into()));
+                // Unbounded operator capacity is not an account grant.
+                .unwrap_or_else(|| {
+                    (
+                        Some(self.cap.unwrap_or(RESERVE)),
+                        self.cap.is_some(),
+                        "1".into(),
+                        "0".into(),
+                    )
+                });
         Ok(Settings {
             version: self.settings_version(&settings),
             revision,
-            limit: limit.min(self.cap),
+            requested_limit: limit,
+            limit: match (limit, self.cap) {
+                (Some(user), Some(operator)) => Some(user.min(operator)),
+                (user, operator) => user.or(operator),
+            },
             enabled,
         })
     }
 }
-const SAVED: &str =
-    "SELECT id,name,provider,encrypted,monthly_limit FROM auth_connections WHERE owner_id=$1";
+const SAVED: &str = "SELECT id,name,provider,encrypted,monthly_limit,monthly_unlimited FROM auth_connections WHERE owner_id=$1";
 
 impl Auth {
     pub fn custom_models_enabled(&self) -> bool {
@@ -450,21 +527,26 @@ impl Auth {
         };
         let id: String = row.try_get("id")?;
         let provider_id: &str = row.try_get("provider")?;
-        let monthly_limit = row.try_get("monthly_limit")?;
+        let monthly_limit = MonthlyLimit::stored(row)?;
         let encrypted: String = row.try_get("encrypted")?;
         let (provider, key) = if provider_id == CUSTOM {
             if !self.custom_models_enabled() {
                 return Ok(None);
             }
-            let Some(limit) = monthly_limit else {
+            if monthly_limit == MonthlyLimit::Unspecified {
+                return Ok(None);
+            }
+            let Some(credential) = open(
+                master,
+                &custom_binding(owner, &id, monthly_limit),
+                &encrypted,
+            )
+            .and_then(|data| serde_json::from_str::<CustomCredential>(&data).ok()) else {
                 return Ok(None);
             };
-            let Some(credential) = open(master, &custom_binding(owner, &id, limit), &encrypted)
-                .and_then(|data| serde_json::from_str::<CustomCredential>(&data).ok())
+            let Some(p) =
+                credential.provider(monthly_limit.finite().unwrap_or(Decimal::from(10_000)))
             else {
-                return Ok(None);
-            };
-            let Some(p) = credential.provider(limit) else {
                 return Ok(None);
             };
             (p, credential.key)
@@ -472,7 +554,11 @@ impl Auth {
             let Some(p) = self.config.providers.iter().find(|p| p.id == provider_id) else {
                 return Ok(None);
             };
-            let Some(key) = open(master, &binding(owner, &id, p), &encrypted) else {
+            let Some(key) = open(
+                master,
+                &preset_binding(owner, &id, p, monthly_limit),
+                &encrypted,
+            ) else {
                 return Ok(None);
             };
             (p.clone(), key)
@@ -503,7 +589,7 @@ impl Auth {
         Some(
             json!({"id":LOCAL_INTERACTIVE,"provider":LOCAL_INTERACTIVE,"name":c.provider.name,
             "models":c.provider.models,"ready":true,"settingsVersion":c.settings_version("local"),
-            "unit":"tokens","reservation":RESERVE,"monthlyLimit":c.cap,"interactiveOnly":true}),
+            "unit":"tokens","reservation":RESERVE,"monthlyLimit":MonthlyLimit::tokens(c.cap),"interactiveOnly":true}),
         )
     }
     /// Only the manual /ask path may resolve an integration grant. The
@@ -522,7 +608,7 @@ impl Auth {
                 id: PERSONAL.into(),
                 provider: c.provider.clone(),
                 key: Some(c.key.clone()),
-                monthly_limit: Some(c.cap.into()),
+                monthly_limit: MonthlyLimit::tokens(c.cap),
                 revision: c.credential_version(),
                 credential_version: None,
                 settings_version: Some(c.settings_version("local")),
@@ -549,7 +635,7 @@ impl Auth {
                     max_cost: Decimal::ZERO,
                     personal_tokens: false,
                 },
-                monthly_limit: None,
+                monthly_limit: MonthlyLimit::Unspecified,
                 revision: "demo".into(),
                 credential_version: None,
                 settings_version: None,
@@ -568,7 +654,7 @@ impl Auth {
                 id: id.into(),
                 key: Some(c.key.clone()),
                 provider: c.provider.clone(),
-                monthly_limit: Some(settings.limit.into()),
+                monthly_limit: MonthlyLimit::tokens(settings.limit),
                 revision: format!("{credential}/{}", settings.revision),
                 credential_version: Some(credential),
                 settings_version: Some(settings.version),
@@ -607,16 +693,14 @@ impl Auth {
                 .and_then(|r| r.2.to_f64())
                 .unwrap_or_default()
         };
-        let sql = format!("{SAVED} ORDER BY (monthly_limit IS NULL) DESC,name,id");
+        let sql = format!("{SAVED} ORDER BY (id='openrouter') DESC,name,id");
         let mut data = vec![];
         for row in sqlx::query(&sql).bind(owner).fetch_all(&mut *conn).await? {
             let grant = self.read(owner, &row)?;
             let id: &str = row.try_get("id")?;
             let name: &str = row.try_get("name")?;
             let provider: &str = row.try_get("provider")?;
-            let limit = row
-                .try_get::<Option<Decimal>, _>("monthly_limit")?
-                .and_then(|d| d.to_f64());
+            let limit = MonthlyLimit::stored(&row)?;
             let mut projection = json!({"id":id,"name":name,"provider":provider,"ready":grant.is_some(),"monthlyLimit":limit,
                 "models":grant.as_ref().map(|g|&g.provider.models).cloned().unwrap_or_default(),"spent":spent(id,"usd")});
             if provider == CUSTOM {
@@ -636,9 +720,13 @@ impl Auth {
             let settings = c.settings(&mut conn, false).await?;
             let url = Url::parse(&c.provider.endpoint).map_err(|_| Problem::unavailable())?;
             let host = &url[url::Position::BeforeHost..url::Position::AfterPort];
-            data.push(json!({"id":PERSONAL,"name":"DeepSeek","provider":PERSONAL,"host":host,"models":c.provider.models,
+            let mut managed = json!({"id":PERSONAL,"name":"DeepSeek","provider":PERSONAL,"host":host,"models":c.provider.models,
                 "ready":settings.enabled,"managed":true,"settingsVersion":settings.version,"unit":"tokens","reservation":RESERVE,
-                "maxMonthlyLimit":c.cap,"monthlyLimit":settings.limit,"spent":spent(PERSONAL,"tokens")}));
+                "maxMonthlyLimit":MonthlyLimit::tokens(c.cap),"monthlyLimit":MonthlyLimit::tokens(settings.limit),"spent":spent(PERSONAL,"tokens")});
+            if settings.requested_limit.is_none() && settings.limit.is_some() {
+                managed["requestedUnlimited"] = json!(true);
+            }
+            data.push(managed);
         }
         Ok(Value::Array(data))
     }
@@ -680,27 +768,36 @@ impl Auth {
         .bind(encrypted)
         .execute(&mut *tx)
         .await?;
-        pause(&mut tx, owner, &provider.id).await?;
+        pause(&mut tx, owner, &provider.id, Change::Connection).await?;
         tx.commit().await?;
         Ok(())
     }
 }
 
-async fn revoke_knowledge(tx: &mut PgConnection, owner: &str, id: &str) -> Result<()> {
+enum Change {
+    Connection,
+    Budget,
+}
+
+async fn pause(tx: &mut PgConnection, owner: &str, id: &str, change: Change) -> Result<()> {
     sqlx::query("DELETE FROM knowledge_rules WHERE owner=$1 AND connection_id=$2")
         .bind(owner)
         .bind(id)
-        .execute(tx)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
-}
-
-async fn pause(tx: &mut PgConnection, owner: &str, id: &str) -> Result<()> {
-    revoke_knowledge(tx, owner, id).await?;
-    sqlx::query("WITH paused AS (UPDATE automation_rules SET reason='connection' WHERE owner=$1 AND connection_id=$2 RETURNING id)
+    // A budget edit leaves existing finite rules under the new account cap.
+    // Unlimited rules and knowledge grants require renewed consent.
+    sqlx::query(
+        "WITH paused AS (UPDATE automation_rules SET reason='connection'
+        WHERE owner=$1 AND connection_id=$2 AND ($3 OR monthly_unlimited) RETURNING id)
         UPDATE automation_jobs SET status='cancelled',error='connection',lease_until=NULL
-        WHERE rule_id IN (SELECT id FROM paused) AND status IN ('queued','running')")
-        .bind(owner).bind(id).execute(tx).await?;
+        WHERE rule_id IN (SELECT id FROM paused) AND status IN ('queued','running')",
+    )
+    .bind(owner)
+    .bind(id)
+    .bind(matches!(change, Change::Connection))
+    .execute(tx)
+    .await?;
     Ok(())
 }
 
@@ -710,7 +807,7 @@ struct NewConnection {
     name: String,
     provider: String,
     key: String,
-    monthly_limit: serde_json::Number,
+    monthly_limit: Value,
     endpoint: Option<String>,
     model: Option<String>,
     max_cost: Option<serde_json::Number>,
@@ -720,12 +817,8 @@ async fn add(State(a): State<Auth>, h: HeaderMap, Json(body): Json<Value>) -> Re
     let invalid = || Problem::new(400, "Invalid model connection");
     let input: NewConnection = serde_json::from_value(body).map_err(|_| invalid())?;
     let name = input.name.trim();
-    let limit = decimal(&input.monthly_limit).ok_or_else(invalid)?;
-    if !valid_text(name, 60)
-        || !valid_text(input.provider.trim(), 100)
-        || !valid_key(&input.key)
-        || !(Decimal::new(1, 2)..=Decimal::from(10000)).contains(&limit)
-    {
+    let limit = MonthlyLimit::usd(&input.monthly_limit).ok_or_else(invalid)?;
+    if !valid_text(name, 60) || !valid_text(input.provider.trim(), 100) || !valid_key(&input.key) {
         return Err(invalid());
     }
     let master = a
@@ -742,12 +835,12 @@ async fn add(State(a): State<Auth>, h: HeaderMap, Json(body): Json<Value>) -> Re
                 .iter()
                 .find(|p| p.id == input.provider.trim())
                 .ok_or_else(|| Problem::new(400, "Unsupported provider"))?;
-            if limit < p.max_cost {
+            if limit.finite().is_some_and(|n| n < p.max_cost) {
                 return Err(Problem::new(400, "Limit below a single reservation"));
             }
             (
                 p.id.as_str(),
-                seal(master, &binding(&user.id, &id, p), &input.key)?,
+                seal(master, &preset_binding(&user.id, &id, p, limit), &input.key)?,
             )
         }
         (Some(endpoint), Some(model), Some(max_cost)) if input.provider == "custom" => {
@@ -760,7 +853,9 @@ async fn add(State(a): State<Auth>, h: HeaderMap, Json(body): Json<Value>) -> Re
                 max_cost,
                 key: input.key,
             };
-            credential.provider(limit).ok_or_else(invalid)?;
+            credential
+                .provider(limit.finite().unwrap_or(Decimal::from(10_000)))
+                .ok_or_else(invalid)?;
             let data = serde_json::to_string(&credential).map_err(|_| Problem::unavailable())?;
             (
                 CUSTOM,
@@ -770,7 +865,7 @@ async fn add(State(a): State<Auth>, h: HeaderMap, Json(body): Json<Value>) -> Re
         _ => return Err(invalid()),
     };
     let count = sqlx::query_scalar::<_, i64>(
-        "SELECT count(monthly_limit) FROM auth_connections WHERE owner_id=$1",
+        "SELECT count(*) FROM auth_connections WHERE owner_id=$1 AND id<>'openrouter'",
     )
     .bind(&user.id)
     .fetch_one(&mut *tx)
@@ -778,8 +873,9 @@ async fn add(State(a): State<Auth>, h: HeaderMap, Json(body): Json<Value>) -> Re
     if count >= 12 {
         return Err(Problem::new(409, "Connection limit reached"));
     }
-    sqlx::query("INSERT INTO auth_connections(id,owner_id,name,provider,encrypted,monthly_limit) VALUES($1,$2,$3,$4,$5,$6)")
-        .bind(&id).bind(&user.id).bind(name).bind(provider_id).bind(encrypted).bind(limit).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO auth_connections(id,owner_id,name,provider,encrypted,monthly_limit,monthly_unlimited) VALUES($1,$2,$3,$4,$5,$6,$7)")
+        .bind(&id).bind(&user.id).bind(name).bind(provider_id).bind(encrypted).bind(limit.finite())
+        .bind(limit==MonthlyLimit::Unlimited).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id})))
 }
@@ -789,7 +885,7 @@ async fn add(State(a): State<Auth>, h: HeaderMap, Json(body): Json<Value>) -> Re
 struct Budget {
     settings_version: String,
     enabled: bool,
-    monthly_limit: i64,
+    monthly_limit: Value,
 }
 
 async fn budget(
@@ -800,9 +896,7 @@ async fn budget(
     let (tx, user) = a.session_transaction(&h).await?;
     let invalid = || Problem::new(400, "Invalid personal Token settings");
     let input: Budget = serde_json::from_value(body).map_err(|_| invalid())?;
-    if !valid_text(input.settings_version.trim(), 100)
-        || !(1..=MAX_SAFE).contains(&input.monthly_limit)
-    {
+    if !valid_text(input.settings_version.trim(), 100) {
         return Err(invalid());
     }
     update(&a, tx, &user.id, Some(input)).await
@@ -828,16 +922,28 @@ async fn update(
             "Personal budget changed. Refresh and try again.",
         ));
     }
-    let (limit, enabled) = input
-        .map(|v| (v.monthly_limit, v.enabled))
-        .unwrap_or((old.limit, false));
-    if !(RESERVE..=c.cap).contains(&limit) {
+    let (limit, enabled) = match input {
+        Some(v) if v.monthly_limit == "unlimited" => (None, v.enabled),
+        Some(v) => (
+            Some(v.monthly_limit.as_i64().ok_or_else(Problem::invalid)?),
+            v.enabled,
+        ),
+        None => (old.limit, false),
+    };
+    let valid_limit = match limit {
+        Some(limit) => (RESERVE..=c.cap.unwrap_or(MAX_SAFE)).contains(&limit),
+        None => c.cap.is_none(),
+    };
+    if !valid_limit {
         return Err(Problem::new(400, "Invalid personal Token limit"));
     }
-    if old.limit != limit || old.enabled != enabled {
+    // An explicit save at a reduced operator cap also replaces a previously
+    // unlimited account grant, even when the effective amount stays the same.
+    if old.requested_limit != limit || old.enabled != enabled {
         sqlx::query(
-            "INSERT INTO personal_token_settings(owner,monthly_limit,enabled)
-            VALUES($1,$2,$3) ON CONFLICT(owner) DO UPDATE SET monthly_limit=excluded.monthly_limit,
+            "INSERT INTO personal_token_settings(owner,monthly_limit,enabled,monthly_unlimited)
+            VALUES($1,$2,$3,$4) ON CONFLICT(owner) DO UPDATE SET monthly_limit=excluded.monthly_limit,
+            monthly_unlimited=excluded.monthly_unlimited,
             enabled=excluded.enabled,settings_revision=personal_token_settings.settings_revision+1,
             revision=personal_token_settings.revision+
             CASE WHEN personal_token_settings.enabled<>excluded.enabled THEN 1 ELSE 0 END",
@@ -845,13 +951,15 @@ async fn update(
         .bind(owner)
         .bind(limit)
         .bind(enabled)
+        .bind(limit.is_none())
         .execute(&mut *tx)
         .await?;
-        if !enabled {
-            pause(&mut tx, owner, PERSONAL).await?
+        let change = if enabled {
+            Change::Budget
         } else {
-            revoke_knowledge(&mut tx, owner, PERSONAL).await?
-        }
+            Change::Connection
+        };
+        pause(&mut tx, owner, PERSONAL, change).await?;
     }
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
@@ -889,7 +997,7 @@ async fn unlink(
     } else if removed.rows_affected() == 0 {
         return Err(unavailable());
     }
-    pause(&mut tx, &user.id, &id).await?;
+    pause(&mut tx, &user.id, &id, Change::Connection).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -897,6 +1005,9 @@ async fn unlink(
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod support {
+        include!("../../postgres/tests/support/mod.rs");
+    }
     fn fixture_setting(name: &str) -> String {
         match name {
             "SYMBIA_LOCAL_INFERENCE" => "on",
@@ -921,6 +1032,9 @@ mod tests {
             .is_none()
         );
         for (field, value) in [
+            ("SYMBIA_LOCAL_INTERACTIVE_TOKENS", "0"),
+            ("SYMBIA_LOCAL_INTERACTIVE_TOKENS", "Unlimited"),
+            ("SYMBIA_LOCAL_INTERACTIVE_TOKENS", "9007199254740992"),
             ("SYMBIA_LOCAL_INTERACTIVE_TOKENS", "36863"),
             ("SYMBIA_LOCAL_INTERACTIVE_TOKENS", "1.5"),
             ("PUBLIC_LLM_MODEL", ""),
@@ -973,6 +1087,18 @@ mod tests {
         assert!(public["settingsVersion"].is_string());
         assert!(!public.to_string().contains("only-a-test-key"));
         assert!(!public.to_string().contains("example.org"));
+        Arc::get_mut(&mut auth.config).unwrap().interactive = interactive_config(true, |name| {
+            if name == "SYMBIA_LOCAL_INTERACTIVE_TOKENS" {
+                "unlimited".into()
+            } else {
+                fixture_setting(name)
+            }
+        })
+        .unwrap();
+        let unbounded = auth.interactive_connection("alice").unwrap();
+        assert_eq!(unbounded["monthlyLimit"], "unlimited");
+        assert_eq!(unbounded["interactiveOnly"], true);
+        assert_ne!(unbounded["settingsVersion"], public["settingsVersion"]);
         assert!(auth.interactive_connection("bob").is_none());
         assert!(
             !auth
@@ -1049,13 +1175,15 @@ mod tests {
     #[test]
     fn custom_grant_cannot_be_moved_to_another_account_id_or_budget() {
         let master = [4; 32];
-        let aad = custom_binding("a", "id", Decimal::ONE);
+        let limit = MonthlyLimit::Limited(Decimal::ONE);
+        let aad = custom_binding("a", "id", limit);
         let encrypted = seal(&master, &aad, "fixture").unwrap();
         assert_eq!(open(&master, &aad, &encrypted).as_deref(), Some("fixture"));
         for wrong in [
-            custom_binding("b", "id", Decimal::ONE),
-            custom_binding("a", "other", Decimal::ONE),
-            custom_binding("a", "id", Decimal::TWO),
+            custom_binding("b", "id", limit),
+            custom_binding("a", "other", limit),
+            custom_binding("a", "id", MonthlyLimit::Limited(Decimal::TWO)),
+            custom_binding("a", "id", MonthlyLimit::Unlimited),
             binding("a", "id", &Config::new(true).unwrap().providers[0]),
         ] {
             assert!(open(&master, &wrong, &encrypted).is_none());
@@ -1074,7 +1202,7 @@ mod tests {
                 max_cost: Decimal::ZERO,
                 personal_tokens: true,
             },
-            cap: 100_000,
+            cap: Some(100_000),
             key: "fixture".into(),
         };
         let settings = grant.settings_version("0");
@@ -1083,9 +1211,166 @@ mod tests {
         grant.key = "rotated".into();
         assert_ne!(credential, grant.credential_version());
         assert_eq!(settings, grant.settings_version("0"));
-        grant.cap += 1;
+        grant.cap = Some(100_001);
+        assert_ne!(settings, grant.settings_version("0"));
+        grant.cap = None;
         assert_ne!(settings, grant.settings_version("0"));
     }
+
+    #[tokio::test]
+    #[ignore = "Requires an isolated *_test database"]
+    async fn managed_unlimited_needs_user_opt_in_and_obeys_the_current_operator_cap() {
+        support::isolated(exercise_managed).await;
+    }
+
+    async fn exercise_managed(pool: PgPool) {
+        symbia_postgres::migrate(&pool).await.unwrap();
+        sqlx::query("INSERT INTO users(id,name) VALUES ('gh-42','Example')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let account = |cap| {
+            let mut auth = Auth::new(pool.clone(), "https://community.example", true).unwrap();
+            auth.demo = false;
+            let mut grant = interactive_config(true, fixture_setting).unwrap().unwrap();
+            grant.owner = "gh-42".into();
+            grant.provider.id = PERSONAL.into();
+            grant.cap = cap;
+            Arc::get_mut(&mut auth.config).unwrap().personal = Some(grant);
+            auth
+        };
+        let auth = account(None);
+        let limited = account(Some(100_000));
+        let (_, cookie) = auth
+            .login(&HeaderMap::new(), "gh-42")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(COOKIE, cookie.split(';').next().unwrap().parse().unwrap());
+        let save = |auth: &Auth, projection: &Value, monthly: Value, enabled: bool| {
+            budget(
+                State(auth.clone()),
+                headers.clone(),
+                Json(json!({
+                    "settingsVersion":projection["settingsVersion"],"monthlyLimit":monthly,"enabled":enabled
+                })),
+            )
+        };
+        let initial = &auth.connections("gh-42").await.unwrap()[0];
+        assert_eq!(initial["ready"], false);
+        assert_eq!(initial["monthlyLimit"], RESERVE);
+        assert_eq!(initial["maxMonthlyLimit"], "unlimited");
+        assert_eq!(
+            limited.connections("gh-42").await.unwrap()[0]["ready"],
+            true
+        );
+        let mut db = pool.acquire().await.unwrap();
+        assert!(
+            auth.load(&mut db, "gh-42", PERSONAL, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        for invalid in [
+            Value::Null,
+            json!(0),
+            json!(-1),
+            json!("0"),
+            json!("UNLIMITED"),
+            json!(MAX_SAFE + 1),
+        ] {
+            assert_eq!(
+                save(&auth, initial, invalid, true)
+                    .await
+                    .unwrap_err()
+                    .status,
+                400
+            );
+        }
+        let _ = save(&auth, initial, json!("unlimited"), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            save(&auth, initial, json!(RESERVE), true)
+                .await
+                .unwrap_err()
+                .status,
+            409
+        );
+        let active = &auth.connections("gh-42").await.unwrap()[0];
+        assert_eq!(active["ready"], true);
+        assert_eq!(active["monthlyLimit"], "unlimited");
+        assert!(active.get("requestedUnlimited").is_none());
+        assert_eq!(
+            auth.load(&mut db, "gh-42", PERSONAL, false)
+                .await
+                .unwrap()
+                .unwrap()
+                .monthly_limit,
+            MonthlyLimit::Unlimited
+        );
+        let current = &limited.connections("gh-42").await.unwrap()[0];
+        assert_eq!(current["monthlyLimit"], 100_000);
+        assert_eq!(current["requestedUnlimited"], true);
+        assert_eq!(
+            limited
+                .load(&mut db, "gh-42", PERSONAL, false)
+                .await
+                .unwrap()
+                .unwrap()
+                .monthly_limit,
+            MonthlyLimit::Limited(100_000.into())
+        );
+        for invalid in [json!("unlimited"), json!(100_001)] {
+            assert_eq!(
+                save(&limited, current, invalid, true)
+                    .await
+                    .unwrap_err()
+                    .status,
+                400
+            );
+        }
+        sqlx::raw_sql(
+                "INSERT INTO knowledge_rules(owner,connection_id,model,grant_version,policy_revision)
+                   SELECT id,'personal-deepseek','test','fixture',model_policy_revision FROM users WHERE id='gh-42';
+                 INSERT INTO automation_projects(id,owner,name) VALUES ('p','gh-42','Project');
+                 INSERT INTO automation_rules(id,owner,project_id,action,connection_id,model,grant_version,
+                    unit,monthly_limit,monthly_unlimited,time_zone,expires_at) VALUES
+                  ('cap','gh-42','p','post','personal-deepseek','test','fixture','tokens',40000,false,'UTC',now()),
+                  ('uncapped','gh-42','p','post','personal-deepseek','test','fixture','tokens',NULL,true,'UTC',now());
+                 INSERT INTO automation_jobs(id,owner,rule_id,trigger,source_ids,source_hash,event_key)
+                    SELECT id,owner,id,'enabled','{}','source','event' FROM automation_rules;"
+            ).execute(&pool).await.unwrap();
+        let _ = save(&limited, current, json!(100_000), true).await.unwrap();
+        let revoked: bool = sqlx::query_scalar(
+                "SELECT NOT EXISTS(SELECT FROM knowledge_rules)
+                    AND EXISTS(SELECT FROM automation_rules WHERE id='cap' AND reason IS NULL)
+                    AND EXISTS(SELECT FROM automation_rules WHERE id='uncapped' AND reason='connection')
+                    AND EXISTS(SELECT FROM automation_jobs WHERE id='cap' AND status='queued')
+                    AND EXISTS(SELECT FROM automation_jobs WHERE id='uncapped' AND status='cancelled' AND error='connection')"
+            ).fetch_one(&pool).await.unwrap();
+        assert!(revoked);
+        let restored = &auth.connections("gh-42").await.unwrap()[0];
+        assert_eq!(restored["monthlyLimit"], 100_000);
+        assert!(restored.get("requestedUnlimited").is_none());
+        assert!(
+            limited.connections("gh-42").await.unwrap()[0]
+                .get("requestedUnlimited")
+                .is_none()
+        );
+        let _ = save(&auth, restored, json!(RESERVE), true).await.unwrap();
+        let small = &auth.connections("gh-42").await.unwrap()[0];
+        assert_eq!(small["monthlyLimit"], RESERVE);
+        let _ = save(&auth, small, json!("unlimited"), false).await.unwrap();
+        assert!(
+            auth.load(&mut db, "gh-42", PERSONAL, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
     #[test]
     fn oauth_and_manual_credentials_share_the_same_binding_rules() {
         let p = Config::new(true).unwrap().providers.remove(0);
@@ -1099,6 +1384,7 @@ mod tests {
             let ciphertext = seal(&master, &aad, "example").unwrap();
             assert_eq!(open(&master, &aad, &ciphertext).as_deref(), Some("example"));
             for wrong in [
+                preset_binding("gh-123", id, &p, MonthlyLimit::Unlimited),
                 binding("gh-124", id, &p),
                 binding("gh-123", "other", &p),
                 binding("gh-123", id, &changed_url),

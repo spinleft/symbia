@@ -4,7 +4,7 @@ import {consentForm,validRequest,validReply} from '../../crates/server/src/conse
 
 const req = {
   clientName:'助手',owner:'alice',redirectUri:'https://example.invalid/complete',
-  scopes:['read','experience:write','draft:create'],expiresAt:new Date(Date.now()+120000).toISOString(),
+  scopes:['read','experience:read','experience:write','draft:create'],expiresAt:new Date(Date.now()+120000).toISOString(),
 }
 
 const tree = node => [node,...node.children.filter(n => n.tag).flatMap(tree)]
@@ -43,19 +43,31 @@ test('consent starts unselected, restricts the selected scope and prevents repea
   const form = consentForm(req,'https://site.example',decide)
   const allow = by(form,'type','submit')
   assert.equal(allow.disabled,true)
-  assert.equal(by(form,'id','space-row').hidden,true)
+  assert.equal(by(form,'id','space'),undefined)
   by(form,'value','experience:write').checked = true
   form.onchange()
   assert.equal(allow.disabled,false)
-  assert.equal(by(form,'id','space-row').hidden,false)
-  by(form,'id','space').value = 'notes'
+  assert.ok(tree(form).filter(n => n.tag==='input').every(n => n.type==='checkbox'))
   form.onsubmit({preventDefault(){}})
   by(form,'id','deny').onclick()
   assert.equal(decide.mock.callCount(),1)
-  assert.deepEqual(decide.mock.calls[0].arguments[0],{owner:'alice',space:'notes',scopes:['experience:write'],decision:'approve'})
+  assert.deepEqual(decide.mock.calls[0].arguments[0],{owner:'alice',scopes:['experience:write'],decision:'approve'})
   const denied = consentForm(req,'https://site.example',decide)
   by(denied,'value','read').checked = true
   denied.onchange()
   by(denied,'id','deny').onclick()
-  assert.deepEqual(decide.mock.calls[1].arguments[0],{owner:'alice',space:'personal',scopes:[],decision:'deny'})
+  assert.deepEqual(decide.mock.calls[1].arguments[0],{owner:'alice',scopes:[],decision:'deny'})
+})
+
+test('consent explains shared personal records and the current write policy',t => {
+  globalThis.document = {createElement:el}
+  t.after(() => { delete globalThis.document })
+  for (const experienceMode of ['manual','off','private']) {
+    const form = consentForm({...req,experienceMode},'https://site.example',t.mock.fn())
+    const copy = tree(form).map(n => n.textContent).join(' ')
+    assert.match(copy,/其他助手写入的记录/)
+    assert.match(copy,/更改保存方式不会撤销读取权限/)
+    assert.match(copy,experienceMode==='private' ? /确认后，此助手即可写入/ : /当前禁止助手写入/)
+    assert.doesNotMatch(copy,/经验空间/)
+  }
 })

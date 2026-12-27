@@ -1,5 +1,6 @@
 import {expect,test} from 'nsh/test'
 import {propositionText,propositions,type KnowledgeSnapshot,type KnowledgeClaim} from './knowledge'
+import {knowledgeReport,modelLabel} from './knowledge-status'
 
 const member = 'alice'
 function claim(id:string,proposition:string,author = member):KnowledgeClaim {
@@ -98,4 +99,68 @@ test('Personal groups verify all evidence and discard stale or inaccessible priv
     data.experiences = [{...note,...change}]
     expect(show().map(n=>n.statement)).toEqual([first.proposition,second.proposition])
   }
+})
+
+test('Identical personal and public wording does not pool model provenance or evidence',()=>{
+  const s = '操作时长有所缩短。'
+  const a = {...claim('a',s),mode:'live' as const,model:'actual'}
+  const b = {...claim('b',s),mode:'demo' as const,model:'simulated'}
+  const data = library(a,b)
+  data.knowledge = {groups:[{statement:s,mode:'unknown',evidence:[
+    {source:'item',id:a.item,item:a.item,excerpt:s,stance:'support'},
+  ]}]}
+  const output = propositions(data,member,new Set())
+  expect(output.map(n=>[n.personal,n.mode,n.evidence.length])).toEqual([
+    [true,'unknown',1],[false,'live',1],[false,'demo',1],
+  ])
+  expect(propositions({...data,owner:'other'},member,new Set())).toEqual([])
+  expect(modelLabel({model:'simulated'})).toContain('模型来源未确认')
+  expect(modelLabel({mode:'live',billing:'uncertain'})).toContain('用量待核实')
+})
+
+test('A private group requires the exact quoted result, recorded observation and current bookmark',()=>{
+  const c = claim('a','只用了一小时。','bob')
+  const data = library(c)
+  const post = data.items[0]
+  const evidence = [
+    {source:'item' as const,id:'a',item:'a',excerpt:c.excerpt,resultQuote:'一小时',stance:'support' as const},
+    {source:'experience' as const,id:'n',excerpt:'仍需两小时',resultQuote:'两小时',stance:'refute' as const},
+  ]
+  const note = {id:'n',title:'复核',summary:'次日记录',owner:member,details:{steps:[
+    {action:'计划再测'},{action:'复查',observation:'仍需两小时。'},
+  ]}}
+  data.experiences=[note]
+  const show = (saved:boolean, change={}) => {
+    data.knowledge={groups:[{statement:'一小时内完成。',mode:'live',evidence:[evidence[0],{...evidence[1],...change}]}]}
+    return propositions(data,member,saved?new Set(['a']):new Set()).filter(n=>n.personal)
+  }
+  post.bookmarked = true
+  expect(show(false)).toHaveLength(1)
+  for (const change of [{resultQuote:'计划再测'},{excerpt:'计划再测',resultQuote:'再测'},{id:'old'},
+    {mode:'demo'},{item:'wrong'},{...evidence[0],stance:'refute'}]) {
+    expect(show(true,change)).toEqual([])
+  }
+  post.bookmarked=false
+  expect(show(true)).toEqual([])
+})
+
+test('Authorization counts only successful imports, tracks invalidation and stops polling on revoke',()=>{
+  const base={available:true,historyCount:10,firstRun:true,enabled:false}
+  expect(knowledgeReport(base).progress).toContain('首次授权将整理已有的 10 条资料')
+  const active={...base,enabled:true,firstRun:false,connectionId:'live',mode:'live',historyPending:4,
+    historyFailed:1,historySucceeded:3,historyInvalidated:2,incrementalPending:1,incrementalSucceeded:2,pending:5}
+  const report=knowledgeReport(active)
+  for (const text of ['首扫成功 3 / 10','首扫待处理 4','首扫未完成 1','首扫已失效 2','增量成功 2','增量待处理 1']) {
+    expect(report.progress).toContain(text)
+  }
+  expect(report.pending).toBe(true)
+  for (const change of [{available:false},{pausedForBudget:true},{enabled:false}]) {
+    const issue=knowledgeReport({...active,...change})
+    expect(issue.pending).toBe(false)
+    expect(!!issue.issue).toBe(true)
+  }
+  const revoked=knowledgeReport({...active,enabled:false,connectionId:undefined})
+  expect(revoked.badge).toBe('已撤销授权')
+  expect(revoked.progress).toContain('重新授权只处理之后新增或修改的资料')
+  expect(revoked.pending).toBe(false)
 })

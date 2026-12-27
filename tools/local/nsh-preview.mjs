@@ -28,16 +28,8 @@ function preview(port) {
       res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store'})
       return res.end(readFileSync(new URL('../../apps/symbia/modules/bridge.js',import.meta.url)))
     }
-    const api = /^\/(api|home|auth|connect|oauth|i|u|p|questions|answers|explore|mcp|editor|\.well-known)(\/|$)/.test(path)
+    const api = /^\/(api|home|auth|connect|oauth|i|u|p|questions|answers|explore|mcp|native|\.well-known)(\/|$)/.test(path)
     const headers = {...req.headers}
-    // Native fetch and the editor's WebView have separate cookie jars. Set
-    // only the validated loopback session on this document response, never
-    // in the page, the URL, an app log, or a script-readable cookie.
-    const sid = headers['x-symbia-preview-session']
-    delete headers['x-symbia-preview-session']
-    if (sid && (path !== '/editor/index.html' || req.method !== 'GET' || !/^symbia_sid=[A-Za-z0-9_-]{43}$/.test(sid))) {
-      return res.writeHead(403).end()
-    }
     if (api) {
       headers.host = host(backend)
       // Local model endpoints require an explicit matching loopback origin.
@@ -57,7 +49,6 @@ function preview(port) {
       path:req.url, headers,
     }, upstream => {
       const h = {...upstream.headers}
-      if (sid && upstream.statusCode === 200) h['set-cookie'] = [sid + '; Path=/; HttpOnly; SameSite=Lax']
       if (path === '/' && upstream.statusCode === 200 && req.method === 'GET') {
         const chunks = []
         upstream.on('data',c => chunks.push(c))

@@ -1,5 +1,5 @@
 use super::*;
-use automation::{enqueue, next, pause, valid, verify};
+use automation::{enqueue, next, pause, rule_grant_version, valid, verify};
 use model::{Charge, Run};
 
 pub(super) fn demo(action: &str, rows: &[V]) -> V {
@@ -97,7 +97,7 @@ async fn authorize(db: &mut Db, auth: &Auth, job: &V) -> Result<(Connection, V, 
         .load(db, u, s(job, "connection_id"), true)
         .await?
         .filter(|c| {
-            grant_version(c) == job["grant_version"]
+            rule_grant_version(c, job["monthly_unlimited"] == true) == job["grant_version"]
                 && budget(c).0 == job["unit"]
                 && c.provider.models.iter().any(|m| job["model"] == *m)
         })
@@ -121,11 +121,16 @@ async fn authorize(db: &mut Db, auth: &Auth, job: &V) -> Result<(Connection, V, 
 async fn prepare(db: &mut Db, auth: &Auth, job: &V) -> Result<(Run, V, V)> {
     let (grant, revision, source) = authorize(db, auth, job).await?;
     let model = s(job, "model");
+    let limit = if job["monthly_unlimited"] == true {
+        MonthlyLimit::Unlimited
+    } else {
+        MonthlyLimit::Limited(decimal(&job["monthly_limit"])?)
+    };
     let charge = Charge {
         owner: s(job, "owner"),
         model,
         purpose: "automation",
-        rule: Some((s(job, "rule_id"), decimal(&job["monthly_limit"])?)),
+        rule: Some((s(job, "rule_id"), limit)),
         key: None,
     };
     let debit = model::reserve(db, &grant, charge).await?;
@@ -200,7 +205,7 @@ pub async fn step(pool: &PgPool, auth: &Auth, _demo: bool) -> Result<bool> {
     let (key, u) = (s(&candidate, "id"), s(&candidate, "owner"));
     run!(tx, "SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", u);
     let job=one!(tx,"SELECT j.id,j.owner,j.rule_id,j.attempts+1 AS attempts,r.action,r.connection_id,r.model,r.grant_version,
-        r.monthly_limit,r.unit FROM automation_jobs j JOIN automation_rules r ON r.id=j.rule_id
+        r.monthly_limit,r.monthly_unlimited,r.unit FROM automation_jobs j JOIN automation_rules r ON r.id=j.rule_id
         WHERE j.id=$1 AND j.status='queued' AND r.reason IS NULL FOR NO KEY UPDATE OF j SKIP LOCKED",key);
     if job.is_null() {
         return Ok(true);
@@ -273,7 +278,7 @@ pub(super) async fn exercise_revocation(pool: &PgPool, auth: &Auth, rule: &str) 
     let mut tx = pool.begin().await?;
     owner(&mut tx, "alice").await?;
     let job=one!(tx,"SELECT j.id,j.owner,j.rule_id,j.attempts+1 AS attempts,r.action,r.connection_id,r.model,
-        r.grant_version,r.monthly_limit,r.unit FROM automation_jobs j JOIN automation_rules r ON r.id=j.rule_id
+        r.grant_version,r.monthly_limit,r.monthly_unlimited,r.unit FROM automation_jobs j JOIN automation_rules r ON r.id=j.rule_id
         WHERE j.rule_id=$1 AND j.status='queued' FOR NO KEY UPDATE OF j",rule);
     assert!(!job.is_null());
     run!(tx,"UPDATE automation_jobs SET status='running',attempts=attempts+1,lease_until=clock_timestamp()+interval '3 minutes'

@@ -11,11 +11,15 @@ const PERIOD:&str="created_at>=date_trunc('month',now() AT TIME ZONE 'UTC') AT T
     AND created_at<(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC'";
 const MAX: i64 = 9_007_199_254_740_991;
 
+pub(super) fn valid_token_limit(amount: Decimal) -> bool {
+    amount > Decimal::ZERO && amount.fract().is_zero() && amount <= Decimal::from(MAX)
+}
+
 pub struct Charge<'a> {
     pub owner: &'a str,
     pub purpose: &'a str,
     pub model: &'a str,
-    pub rule: Option<(&'a str, Decimal)>,
+    pub rule: Option<(&'a str, MonthlyLimit)>,
     pub key: Option<&'a str>,
 }
 // The caller holds the owner's lock. Before a reservation, include the new
@@ -24,30 +28,41 @@ pub(super) async fn check_budget(
     db: &mut Db,
     u: &str,
     c: &Connection,
-    rule: Option<(&str, Decimal)>,
+    rule: Option<(&str, MonthlyLimit)>,
     additional: Decimal,
 ) -> Result<()> {
     let (unit, reserve) = budget(c);
-    if unit == "tokens" {
-        let valid =
-            |d: Decimal| d > Decimal::ZERO && d.fract().is_zero() && d <= Decimal::from(MAX);
+    if let Some((_, limit)) = rule {
         check(
-            c.monthly_limit.is_some_and(valid) && valid(reserve),
+            limit != MonthlyLimit::Unspecified
+                && (limit != MonthlyLimit::Unlimited || permits_unlimited_rule(c)),
+            409,
+            "Set a monthly budget covering at least one model request",
+        )?;
+    }
+    if unit == "tokens" {
+        let valid_limit = |limit| match limit {
+            MonthlyLimit::Limited(n) => valid_token_limit(n),
+            MonthlyLimit::Unlimited => true,
+            MonthlyLimit::Unspecified => false,
+        };
+        check(
+            valid_limit(c.monthly_limit) && valid_token_limit(reserve),
             409,
             "Invalid personal token budget",
         )?;
         check(
-            rule.is_none_or(|(_, limit)| valid(limit)),
+            rule.is_none_or(|(_, limit)| valid_limit(limit)),
             409,
             "Invalid automation token budget",
         )?;
     }
     for (field, account, limit) in [
-        ("connection_id", c.id.as_str(), c.monthly_limit),
+        ("connection_id", c.id.as_str(), c.monthly_limit.finite()),
         (
             "automation_rule",
             rule.map(|r| r.0).unwrap_or_default(),
-            rule.map(|r| r.1),
+            rule.and_then(|r| r.1.finite()),
         ),
     ] {
         if let Some(limit) = limit {
@@ -208,6 +223,20 @@ pub(super) enum Task<'a> {
 }
 
 impl Run {
+    // Long multibyte conversations can otherwise exceed a provider's byte
+    // limit even under the per-message bound. Drop only whole older turns.
+    // If the latest exchange cannot fit, fail before sending any request.
+    pub(super) fn fit_history(&self, input: &mut V, summarize: bool) {
+        if self.grant.provider.id == "demo" {
+            return;
+        }
+        while input["history"].as_array().is_some_and(|h| h.len() > 2)
+            && self.payload(input, Task::Ask { summarize }).is_none()
+        {
+            input["history"].as_array_mut().unwrap().drain(..2);
+        }
+    }
+
     pub async fn finish(&self, db: &mut Db, status: &str, reason: Option<&str>) -> Result<()> {
         let updated = run!(
             db,
@@ -455,7 +484,7 @@ pub(super) async fn exercise_billing(pool: &PgPool) -> Result<()> {
         id: provider.id.clone(),
         provider,
         key: None,
-        monthly_limit: Some(Decimal::from(36864)),
+        monthly_limit: MonthlyLimit::Limited(Decimal::from(36864)),
         revision: "test".into(),
         credential_version: None,
         settings_version: None,
@@ -519,8 +548,7 @@ pub(super) async fn exercise_billing(pool: &PgPool) -> Result<()> {
     assert!(final_row["amount"].is_null());
     assert_eq!(final_row["status"], "charged");
     assert_eq!(final_row["run_status"], "failed");
-    grant.monthly_limit = Some(200_000.into());
-    let reserve_rule = |rule: &'static str| {
+    let reserve_rule = |grant: &Connection, rule: &'static str, limit: MonthlyLimit| {
         let grant = grant.clone();
         async move {
             let mut tx = pool.begin().await?;
@@ -532,7 +560,7 @@ pub(super) async fn exercise_billing(pool: &PgPool) -> Result<()> {
                     owner: "alice",
                     purpose: "automation",
                     model: "fixture",
-                    rule: Some((rule, 36864.into())),
+                    rule: Some((rule, limit)),
                     key: None,
                 },
             )
@@ -541,18 +569,71 @@ pub(super) async fn exercise_billing(pool: &PgPool) -> Result<()> {
             Result::Ok(key)
         }
     };
-    let unknown = reserve_rule("rule-1").await?;
+    assert_eq!(
+        reserve_rule(&grant, "rule-1", MonthlyLimit::Unlimited)
+            .await
+            .unwrap_err()
+            .message,
+        "Personal connection budget exhausted"
+    );
+    grant.monthly_limit = MonthlyLimit::Unlimited;
+    let cap = MonthlyLimit::Limited(36864.into());
+    let unknown = reserve_rule(&grant, "rule-1", cap).await?;
     Bill::from_usage(&json!({"cost":0.05}))
         .settle(pool, &unknown)
         .await?;
     assert_eq!(row(unknown).await?["status"], "uncertain");
     assert_eq!(
-        reserve_rule("rule-1").await.unwrap_err().message,
+        reserve_rule(&grant, "rule-1", cap)
+            .await
+            .unwrap_err()
+            .message,
         "Automation rule budget exhausted"
     );
-    let other = reserve_rule("rule-2").await?;
+    let other = reserve_rule(&grant, "rule-2", cap).await?;
     Bill::zero().settle(pool, &other).await?;
     assert_eq!(row(other).await?["token_amount"], 0);
+    let debit = reserve_rule(&grant, "rule-1", MonthlyLimit::Unlimited).await?;
+    assert_eq!(row(debit.clone()).await?["token_reserved"], 36864);
+    Bill::from_usage(&json!({"total_tokens":123}))
+        .settle(pool, &debit)
+        .await?;
+    assert_eq!(row(debit).await?["token_amount"], 123);
+    assert_eq!(
+        reserve_rule(&grant, "rule-1", cap)
+            .await
+            .unwrap_err()
+            .message,
+        "Automation rule budget exhausted"
+    );
+    grant.id = "openrouter".into();
+    grant.provider.id = "openrouter".into();
+    grant.provider.personal_tokens = false;
+    grant.provider.max_cost = Decimal::new(5, 2);
+    grant.monthly_limit = MonthlyLimit::Unspecified;
+    assert_eq!(
+        reserve_rule(&grant, "usd", MonthlyLimit::Unlimited)
+            .await
+            .unwrap_err()
+            .status,
+        409
+    );
+    grant.id = "manual".into();
+    grant.monthly_limit = MonthlyLimit::Unlimited;
+    let debit = reserve_rule(&grant, "usd", MonthlyLimit::Unlimited).await?;
+    assert_eq!(row(debit.clone()).await?["amount"], 0.05);
+    Bill::from_usage(&json!({"cost":0.02}))
+        .settle(pool, &debit)
+        .await?;
+    assert_eq!(row(debit).await?["amount"], 0.02);
+    grant.monthly_limit = MonthlyLimit::Limited(grant.provider.max_cost);
+    assert_eq!(
+        reserve_rule(&grant, "usd", MonthlyLimit::Unlimited)
+            .await
+            .unwrap_err()
+            .message,
+        "Personal connection budget exhausted"
+    );
     Ok(())
 }
 
@@ -576,7 +657,7 @@ mod tests {
                     personal_tokens: false,
                 },
                 key: Some("fixture-secret".into()),
-                monthly_limit: Some(Decimal::ONE),
+                monthly_limit: MonthlyLimit::Limited(Decimal::ONE),
                 revision: "test".into(),
                 credential_version: None,
                 settings_version: None,
@@ -613,6 +694,35 @@ mod tests {
         ] {
             assert!(run.payload(&input, blocked).is_none());
         }
+    }
+
+    #[test]
+    fn managed_byte_limit_retains_the_most_recent_complete_turn() {
+        let mut run = custom_run();
+        run.grant.provider.id = symbia_identity::LOCAL_INTERACTIVE.into();
+        run.grant.provider.personal_tokens = true;
+        let rows = (0..3)
+            .flat_map(|i| {
+                [
+                    json!({"role":"user","content":format!("{i}{}","问".repeat(1199))}),
+                    json!({"role":"assistant","content":format!("{i}{}","答".repeat(1199))}),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let mut input = json!({"message":"问".repeat(4000),"history":rows});
+        let task = Task::Ask { summarize: false };
+        assert!(run.payload(&input, task).is_none());
+        run.fit_history(&mut input, false);
+        let sent = input["history"].as_array().unwrap();
+        assert!(matches!(sent.len(), 2 | 4));
+        assert_eq!(sent, &rows[rows.len() - sent.len()..]);
+        let payload = run.payload(&input, task).unwrap();
+        assert_eq!(payload["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(payload["messages"][1]["content"], input.to_string());
+        input["message"] = json!("问".repeat(13000));
+        run.fit_history(&mut input, false);
+        assert_eq!(input["history"], json!(rows[4..]));
+        assert!(run.payload(&input, task).is_none());
     }
 
     #[test]

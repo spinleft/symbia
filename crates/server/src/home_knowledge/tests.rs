@@ -164,8 +164,85 @@ async fn read(pool: &PgPool, owner: &str, library: bool) -> Value {
     data
 }
 
+pub(super) async fn receipt(pool: &PgPool, job: &str, provider: &str) {
+    sqlx::query("WITH paid AS (
+        INSERT INTO usage_ledger(id,event,payer,connection_id,purpose,automation_rule,status,provider,model,run_status)
+        SELECT gen_random_uuid()::text,gen_random_uuid()::text,j.owner,r.connection_id,'automation',r.revision,
+            'charged',$2,r.model,'succeeded'
+        FROM knowledge_jobs j JOIN knowledge_rules r ON r.revision=j.rule_revision AND j.owner=r.owner
+        WHERE j.id=$1 RETURNING id)
+        UPDATE knowledge_jobs j SET debit=paid.id FROM paid WHERE j.id=$1")
+        .bind(job).bind(provider).execute(pool).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated *_test database"]
+async fn incremental_evidence_keeps_its_own_receipt_and_fails_closed_on_mismatch() {
+    support::isolated(|pool| async move {
+        symbia_postgres::migrate(&pool).await.unwrap();
+        symbia_postgres::seed(&pool,true).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO items(id,title,body,author) VALUES
+              ('start','Trial A','The lamp stayed lit.','alice'),
+              ('later','Trial B','The lamp went out.','alice');
+             INSERT INTO knowledge_rules(owner,connection_id,model,grant_version,policy_revision)
+              SELECT id,'custom','first-model','one',model_policy_revision FROM users WHERE id='alice';"
+        ).execute(&pool).await.unwrap();
+        let snapshot=read(&pool,"alice",true).await;
+        let rows=array(&snapshot["knowledge"],"sources");
+        let keys=keys_for(rows,&["start","later"]);
+        let group=|stance,quote:&str|json!({"groups":[{"statement":"The lamp stays lit.","conditions":"Cold",
+            "mode":"demo","provider":"forged","model":"fabricated",
+            "evidence":[{"index":1,"stance":stance,"excerpt":quote,"resultQuote":quote,
+                "reason":"Observed behavior.","provider":"forged"}]}]});
+        let trial=select(rows.to_vec(),&keys[..1]).unwrap();
+        // A live run can independently reach the same conclusion as an
+        // old demo without overwriting it or importing its evidence.
+        let simulated=lease(&pool,"alice","post","start",1).await;
+        persist(&pool,&simulated,"alice",&trial,&keys[..1],group("support","stayed lit")).await.unwrap();
+        let job=lease(&pool,"alice","post","start",1).await;
+        receipt(&pool,&job,"custom").await;
+        persist(&pool,&job,"alice",&trial,&keys[..1],group("support","stayed lit")).await.unwrap();
+        sqlx::raw_sql("DELETE FROM knowledge_rules WHERE owner='alice';
+            INSERT INTO knowledge_rules(owner,connection_id,model,grant_version,policy_revision)
+              SELECT id,'custom','next-model','two',model_policy_revision FROM users WHERE id='alice';"
+        ).execute(&pool).await.unwrap();
+        let later=select(rows.to_vec(),&keys[1..]).unwrap();
+        let job=lease(&pool,"alice","post","later",1).await;
+        receipt(&pool,&job,"custom").await;
+        sqlx::query("UPDATE usage_ledger SET status='uncertain' WHERE id=(SELECT debit FROM knowledge_jobs WHERE id=$1)")
+            .bind(&job).execute(&pool).await.unwrap();
+        persist(&pool,&job,"alice",&later,&keys[1..],group("refute","went out")).await.unwrap();
+        sqlx::query("DELETE FROM knowledge_rules WHERE owner='alice'").execute(&pool).await.unwrap();
+        let current=read(&pool,"alice",true).await;
+        let groups=array(&current["knowledge"],"groups");
+        assert_eq!(groups.len(),2);
+        let latest=groups.iter().find(|g|g["mode"]=="live").unwrap();
+        let demo=groups.iter().find(|g|g["mode"]=="demo").unwrap();
+        assert_eq!(array(demo,"evidence").len(),1);
+        assert_eq!(latest["mode"],"live");
+        assert_eq!(latest["model"],"next-model");
+        assert_eq!(latest["billing"],"uncertain");
+        let evidence=array(latest,"evidence");
+        assert_eq!(evidence.len(),2);
+        assert!(evidence.iter().any(|e|e["model"]=="first-model" && e["stance"]=="support"));
+        assert!(evidence.iter().any(|e|e["model"]=="next-model" && e["stance"]=="refute"));
+        assert!(!latest.to_string().contains("receipt"));
+        assert!(!latest.to_string().contains("forged"));
+        let original:Value=sqlx::query_scalar("SELECT payload FROM personal_knowledge WHERE key=$1")
+            .bind(group_key(latest,true)).fetch_one(&pool).await.unwrap();
+        for (key,bad) in [("id","start"),("excerpt","never observed"),("resultQuote","outside"),("receipt","other")] {
+            let mut payload=original.clone();
+            payload["evidence"][0][key]=json!(bad);
+            sqlx::query("UPDATE personal_knowledge SET payload=$1 WHERE key=$2")
+                .bind(payload).bind(group_key(latest,true)).execute(&pool).await.unwrap();
+            assert_eq!(read(&pool,"alice",true).await["knowledge"]["groups"],json!([demo]),"{key}");
+        }
+    }).await
+}
+
 async fn lease(pool: &PgPool, owner: &str, kind: &str, target: &str, version: i32) -> String {
-    sqlx::query_scalar(
+    let id: String = sqlx::query_scalar(
         "INSERT INTO knowledge_jobs(owner,rule_revision,kind,target,version,status,lease_until)
          SELECT owner,revision,$2,$3,$4,'running',clock_timestamp()+interval '1 minute'
          FROM knowledge_rules WHERE owner=$1
@@ -178,7 +255,9 @@ async fn lease(pool: &PgPool, owner: &str, kind: &str, target: &str, version: i3
     .bind(version)
     .fetch_one(pool)
     .await
-    .unwrap()
+    .unwrap();
+    receipt(pool, &id, "demo").await;
+    id
 }
 
 #[tokio::test]
@@ -212,7 +291,7 @@ async fn older_propositions_keep_their_support_when_a_later_observation_refutes_
                 let group = attach(json!({"statement":format!("Result {n}."),"conditions":"",
                     "evidence":[{"index":1,"stance":"support","excerpt":quote}]}),
                     &sources(&passage,"alice")).unwrap();
-                json!({"key":group_key(&group),"payload":group})
+                json!({"key":group_key(&group,false),"payload":group})
             })
             .collect();
         sqlx::query(

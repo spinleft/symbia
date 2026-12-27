@@ -1,9 +1,11 @@
 use super::*;
 use axum::{
-    body::{Body, to_bytes},
+    body::{Body, BodyDataStream, to_bytes},
     http::Request,
 };
+use futures_util::StreamExt;
 use sqlx::postgres::PgConnectOptions;
+use tokio::time::timeout;
 use tower::ServiceExt;
 
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -111,6 +113,101 @@ async fn capabilities(app: &Router, cookie: &str, token: &str) -> Output {
     call(app, "/mcp", cookie, token, tool("get_symbia_capabilities")).await
 }
 
+async fn subscribe(app: &Router, token: &str, previous: &str) -> BodyDataStream {
+    let mut request = Request::builder()
+        .uri("/mcp")
+        .header(ACCEPT, "text/event-stream")
+        .header("mcp-protocol-version", symbia_mcp::VERSIONS[0]);
+    if !token.is_empty() {
+        request = request.header(AUTHORIZATION, format!("Bearer {token}"));
+    }
+    if !previous.is_empty() {
+        request = request.header("last-event-id", previous);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()[CONTENT_TYPE], "text/event-stream");
+    assert_eq!(response.headers()[CACHE_CONTROL], "no-store, no-transform");
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
+    response.into_body().into_data_stream()
+}
+
+async fn invalidation(stream: &mut BodyDataStream) -> String {
+    let chunk = timeout(Duration::from_secs(3), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = std::str::from_utf8(&chunk).unwrap();
+    let id = text
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .unwrap();
+    assert!(uuid::Uuid::parse_str(id).is_ok());
+    assert_eq!(
+        text,
+        format!(
+            "event: message\nid: {id}\nretry: 3000\ndata: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}}\n\n"
+        )
+    );
+    id.to_owned()
+}
+
+#[tokio::test]
+async fn anonymous_sse_resynchronizes_without_replay_and_drains_on_shutdown() -> TestResult {
+    let pool = PgPool::connect_lazy_with(PgConnectOptions::new());
+    pool.close().await;
+    let auth = Auth::new(pool, "https://community.example", true)?;
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let app = router(auth, Router::new()).layer(axum::Extension(rx));
+    let mut first = subscribe(&app, "", "").await;
+    let id = invalidation(&mut first).await;
+    drop(first);
+    let mut resumed = subscribe(&app, "", &id).await;
+    assert_ne!(id, invalidation(&mut resumed).await);
+    assert!(
+        timeout(Duration::from_millis(100), resumed.next())
+            .await
+            .is_err()
+    );
+    stop.send_replace(true);
+    assert!(
+        timeout(Duration::from_secs(1), resumed.next())
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn mcp_requires_explicit_sse_get_and_valid_credentials() -> TestResult {
+    let pool = PgPool::connect_lazy_with(PgConnectOptions::new());
+    pool.close().await;
+    let auth = Auth::new(pool, "https://community.example", true)?;
+    let app = router(auth, Router::new());
+    for (header, value, status) in [
+        ("accept", "text/html, */*", 405),
+        ("accept", "text/event-stream;q=0", 405),
+        ("authorization", "Bearer bad", 401),
+        ("mcp-protocol-version", "invalid", 400),
+        ("x-http-method-override", "POST", 400),
+    ] {
+        let mut request = Request::builder().uri("/mcp").header(header, value);
+        if header != "accept" {
+            request = request.header(ACCEPT, "text/event-stream");
+        }
+        let response = app.clone().oneshot(request.body(Body::empty())?).await?;
+        assert_eq!(response.status(), status);
+    }
+    let denied = call(&app, "/mcp?access_token=bad", "", "", Value::Null).await;
+    assert_eq!(denied.status, 400);
+    Ok(())
+}
+
 // Discovery and OAuth challenges must work without opening a database connection.
 #[tokio::test]
 async fn anonymous_mcp() -> TestResult {
@@ -124,13 +221,13 @@ async fn anonymous_mcp() -> TestResult {
     assert_eq!(hello.body["result"]["serverInfo"]["name"], "symbia");
     assert_eq!(
         hello.body["result"]["capabilities"]["tools"]["listChanged"],
-        false
+        true
     );
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
     let anonymous = call(&app, "/mcp", "", "", list.clone()).await;
     assert_eq!(anonymous.status, 200);
     let tools = anonymous.body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 11);
     assert!(
         tools
             .iter()
@@ -145,6 +242,19 @@ async fn anonymous_mcp() -> TestResult {
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(metadata["allowedTools"], json!(names));
     assert!(names.contains(&"get_symbia_capabilities"));
+    assert!(names.contains(&"get_symbia_workflow"));
+    assert!(names.contains(&"read_symbia"));
+    assert_eq!(
+        metadata["toolsetHash"],
+        symbia_mcp::Options::default().toolset_hash()
+    );
+    assert!(!metadata["workflowVersion"].is_null());
+    let list_meta = &anonymous.body["result"]["_meta"];
+    assert_eq!(list_meta["symbia/toolsetHash"], metadata["toolsetHash"]);
+    assert_eq!(
+        list_meta["symbia/workflowVersion"],
+        metadata["workflowVersion"]
+    );
     assert!(!metadata.to_string().contains("community.example"));
     assert_eq!(capabilities(&app, "", "malformed").await.status, 401);
     let invalid = call(&app, "/mcp", "", "malformed", list).await;
@@ -217,6 +327,26 @@ async fn exercise(pool: PgPool) -> TestResult {
             .to_str()?
             .contains("HttpOnly; SameSite=Lax; Secure")
     );
+    for space in ["old", "Personal", "personal ", ""] {
+        let invalid = call(
+            &app,
+            "/api/v1/tokens",
+            &sid,
+            "",
+            json!({"name":"old","scopes":["experience:read"],"space":space}),
+        )
+        .await;
+        assert_eq!(invalid.status, 400);
+    }
+    assert_eq!(a.tokens("alice").await?, json!([]));
+    // Simulate a legacy projection without relaxing the new schema's checks.
+    let legacy = sqlx::query(
+        "SELECT id,name,role,banned,avatar,'old'::text AS token_id,
+            ARRAY['experience:read'] AS scopes,'legacy'::text AS space FROM users WHERE id='alice'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(a.as_identity(Some(legacy))?.is_none());
     let token = call(
         &app,
         "/api/v1/tokens",
@@ -232,10 +362,9 @@ async fn exercise(pool: PgPool) -> TestResult {
     headers.insert(AUTHORIZATION, "Bearer invalid".parse()?);
     assert!(a.resolve(&headers).await?.is_none());
     headers.insert(AUTHORIZATION, format!("Bearer {bearer}").parse()?);
-    assert_eq!(
-        a.resolve(&headers).await?.unwrap().scopes.unwrap(),
-        ["read"]
-    );
+    let resolved = a.resolve(&headers).await?.unwrap();
+    assert_eq!(resolved.scopes.unwrap(), ["read"]);
+    assert_eq!(resolved.space, "personal");
     assert_eq!(a.tokens("alice").await?[0]["name"], "stdio");
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
     let detail = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_knowledge","arguments":{"itemId":"k-example"}}});
@@ -256,16 +385,21 @@ async fn exercise(pool: PgPool) -> TestResult {
     assert_eq!(anonymous.status, 200);
     assert_eq!(
         anonymous.body["result"]["tools"].as_array().unwrap().len(),
-        9
+        11
     );
     let guest = capabilities(&app, &sid, "").await;
     assert_eq!(guest.status, 200);
     assert_eq!(guest.body, capabilities(&app, "", "").await.body);
     let public = call(&app, "/mcp", &sid, "", detail.clone()).await;
-    assert_eq!(
-        public.body["result"]["structuredContent"],
-        json!({"owner":null,"id":"k-example"})
+    let mut public_data = public.body["result"]["structuredContent"].clone();
+    assert!(
+        public_data
+            .as_object_mut()
+            .unwrap()
+            .remove("symbiaGuide")
+            .is_some()
     );
+    assert_eq!(public_data, json!({"owner":null,"id":"k-example"}));
     let denied = call(&app, "/mcp", &sid, "", tool("get_agent_policy")).await;
     assert_eq!(denied.status, 401);
     let client=call(&app,"/oauth/register","","",json!({"client_name":"Desktop","redirect_uris":["http://127.0.0.1:40000/cb"],"grant_types":["authorization_code","refresh_token"]})).await;
@@ -285,6 +419,8 @@ async fn exercise(pool: PgPool) -> TestResult {
         ("state", "state /? +"),
     ]);
     let path = format!("/oauth/authorize?{}", params.as_str().unwrap());
+    let invalid = call(&app, &format!("{path}&space=old"), "", "", Value::Null).await;
+    assert_eq!(invalid.status, 400);
     let pending = call(&app, &path, "", "", Value::Null).await;
     assert_eq!(pending.status, 302);
     let handle = pending.headers[LOCATION]
@@ -307,6 +443,10 @@ async fn exercise(pool: PgPool) -> TestResult {
     let preview = call(&app, &consent, &proof, "", Value::Null).await;
     assert_eq!(preview.status, 200);
     assert_eq!(preview.body["clientName"], "Desktop");
+    assert_eq!(preview.body["experienceMode"], "manual");
+    let mut invalid = approve.clone();
+    invalid["space"] = json!("old");
+    assert_eq!(call(&app, &consent, &proof, "", invalid).await.status, 400);
     let other = call(&app, "/api/v1/auth/demo", "", "", json!({"userId":"bob"})).await;
     let switched = format!("{}; {}", other.cookie(), pending.cookie());
     assert_eq!(
@@ -331,6 +471,11 @@ async fn exercise(pool: PgPool) -> TestResult {
             ("redirect_uri", redirect),
         ])
     };
+    let invalid = json!(format!("{}&space=old", redeem(&verifier).as_str().unwrap()));
+    assert_eq!(
+        call(&app, "/oauth/token", "", "", invalid).await.status,
+        400
+    );
     assert_eq!(
         call(&app, "/oauth/token", "", "", redeem(&secret()))
             .await
@@ -346,13 +491,19 @@ async fn exercise(pool: PgPool) -> TestResult {
     let access = ok.body["access_token"].as_str().unwrap();
     let refresh = ok.body["refresh_token"].as_str().unwrap();
     assert_eq!(ok.body["scope"], "read experience:read");
+    assert_eq!(a.lookup(&digest(access)).await?.unwrap().space, "personal");
     headers.insert(AUTHORIZATION, format!("Bearer {access}").parse()?);
     assert!(a.resolve(&headers).await?.is_none());
     let read = call(&app, "/mcp", &switched, access, detail).await;
-    assert_eq!(
-        read.body["result"]["structuredContent"],
-        json!({"owner":null,"id":"k-example"})
+    let mut read_data = read.body["result"]["structuredContent"].clone();
+    assert!(
+        read_data
+            .as_object_mut()
+            .unwrap()
+            .remove("symbiaGuide")
+            .is_some()
     );
+    assert_eq!(read_data, public_data);
     let policy = call(&app, "/mcp", &switched, access, tool("get_agent_policy")).await;
     assert_eq!(policy.body["result"]["structuredContent"]["owner"], "alice");
     let reader = capabilities(&app, &switched, access).await;
@@ -380,7 +531,35 @@ async fn exercise(pool: PgPool) -> TestResult {
     )
     .await;
     assert_eq!(invalid.body["error"], "invalid_scope");
+    let mut events = subscribe(&app, access, "").await;
+    let initial = invalidation(&mut events).await;
+    // Simulate an in-place change to a grant, then invalidate that very
+    // credential by rotating it. No reconnect or initialize in between.
+    sqlx::query("UPDATE mcp_grants SET scopes=ARRAY['read'] WHERE access_hash=$1")
+        .bind(digest(access))
+        .execute(&pool)
+        .await?;
+    assert_ne!(initial, invalidation(&mut events).await);
+    assert_eq!(capabilities(&app, "", access).await.body, guest.body);
+    sqlx::query(
+        "UPDATE mcp_grants SET scopes=ARRAY['read','experience:read'] WHERE access_hash=$1",
+    )
+    .bind(digest(access))
+    .execute(&pool)
+    .await?;
+    invalidation(&mut events).await;
+    assert_eq!(capabilities(&app, "", access).await.body, reader.body);
     let rotated = call(&app, "/oauth/token", "", "", rotate(refresh, "read")).await;
+    invalidation(&mut events).await;
+    assert!(
+        timeout(Duration::from_secs(1), events.next())
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        call(&app, "/mcp", "", access, Value::Null).await.status,
+        401
+    );
     assert_eq!(rotated.status, 200);
     let fresh = rotated.body["access_token"].as_str().unwrap();
     assert_eq!(
@@ -453,7 +632,7 @@ async fn revoke_between_preflight_and_write(a: &Auth, client: &str) -> TestResul
     let list = json!({"jsonrpc":"2.0","id":0,"method":"tools/list"});
     let writer = call(&app, "/mcp", "", &access, list).await;
     let tools = writer.body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 11);
+    assert_eq!(tools.len(), 13);
     assert!(tools.iter().any(|t| t["name"] == "search_knowledge"));
     assert!(tools.iter().any(|t| t["name"] == "save_experience"));
     assert!(tools.iter().any(|t| t["name"] == "get_agent_policy"));
@@ -475,7 +654,7 @@ async fn pending(a: &Auth, h: &HeaderMap) -> Result<String> {
         .bind(digest(&state)).bind(digest(&browser)).bind(&verifier)
         .bind(a.session_hash(h)).execute(&a.pool).await?;
     let take = || providers::take_pending(a, h, "openrouter", &state, &browser, &claim);
-    assert_eq!(take().await?, Some(verifier));
+    assert_eq!(take().await?, Some((verifier, None)));
     assert_eq!(take().await?, None);
     Ok(claim)
 }
@@ -501,6 +680,9 @@ async fn exercise_custom_connection(
         ("endpoint", json!("https://127.0.0.1/")),
         ("maxCost", json!(2)),
         ("maxCost", Value::Null),
+        ("monthlyLimit", Value::Null),
+        ("monthlyLimit", json!(0)),
+        ("monthlyLimit", json!("Unlimited")),
     ] {
         let mut invalid = input.clone();
         invalid[field] = bad;
@@ -534,7 +716,10 @@ async fn exercise_custom_connection(
     Arc::get_mut(&mut restricted.config).unwrap().master = Some([1; 32]);
     restricted.demo = false;
     let locked = router(restricted.clone(), Router::new());
-    assert_eq!(call(&locked, path, cookie, "", input).await.status, 403);
+    assert_eq!(
+        call(&locked, path, cookie, "", input.clone()).await.status,
+        403
+    );
     assert!(
         restricted
             .load(&mut db, "gh-123", id, true)
@@ -563,6 +748,26 @@ async fn exercise_custom_connection(
     assert_eq!(call(app, &unlink, cookie, "", json!({})).await.status, 200);
     assert!(!has_rule().await?);
     assert_eq!(auth.connections("gh-123").await?, json!([]));
+    for mut body in [
+        input,
+        json!({"provider":"openrouter","key":"manual-key","name":"Other"}),
+    ] {
+        body["monthlyLimit"] = json!("unlimited");
+        let created = call(app, path, cookie, "", body).await;
+        assert_eq!(created.status, 200);
+        let id = created.body["id"].as_str().unwrap();
+        let listed = auth.connections("gh-123").await?;
+        assert_eq!(listed[0]["monthlyLimit"], "unlimited");
+        assert_eq!(listed[0]["ready"], true);
+        assert!(!listed.to_string().contains("-key"));
+        let mut db = auth.pool.acquire().await?;
+        let grant = auth.load(&mut db, "gh-123", id, false).await?.unwrap();
+        assert_eq!(grant.monthly_limit, MonthlyLimit::Unlimited);
+        assert!(grant.provider.max_cost.is_sign_positive());
+        drop(db);
+        let unlink = format!("{path}/{id}/disconnect");
+        assert_eq!(call(app, &unlink, cookie, "", json!({})).await.status, 200);
+    }
     Ok(())
 }
 

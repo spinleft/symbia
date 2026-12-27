@@ -292,7 +292,7 @@ pub async fn handle(State(site): State<Site>, request: Request) -> Result<Respon
         key,
         demo: site.demo,
     };
-    let value = match (route, verb) {
+    let mut value = match (route, verb) {
         ("/graph", "get") => pg::graph::query(&site.pool, &params).await?,
         (
             "/ask"
@@ -331,9 +331,14 @@ pub async fn handle(State(site): State<Site>, request: Request) -> Result<Respon
             if route == "/changes" && h.contains_key(header::AUTHORIZATION) {
                 check(m.is_some_and(|m| !m.user.banned), 403, "Suspended")?;
             }
-            let result =
-                pg::query_with_analysis(&site.pool, &path, &params, site.local_analysis.is_some())
-                    .await?;
+            let result = pg::query_with_discussion(
+                &site.pool,
+                &path,
+                &params,
+                site.local_analysis.is_some(),
+                site.discussion_budget().discussion_enabled(),
+            )
+            .await?;
             if route == "/search"
                 && params.get("view").is_some_and(|v| v == "agent")
                 && let Some(query) = params.get("q")
@@ -415,6 +420,27 @@ pub async fn handle(State(site): State<Site>, request: Request) -> Result<Respon
     if route == "/automations" && !site.readonly {
         site.wake.1.notify_one();
     }
+    // The stdio bridge requests current advice in the same response, even
+    // when its executable predates a change to the site's workflow.
+    if header_value(h, "x-symbia-guide") == Some("1") {
+        let tool = match (route, verb) {
+            ("/agent-policy", "get") => "get_agent_policy",
+            ("/search", "get") if params.contains_key("view") => "search_knowledge",
+            ("/search", "get") => "find_similar_cases",
+            ("/items/{id}", "get") => "get_knowledge",
+            ("/items/{id}/progress", "get") => "get_discussion_progress",
+            ("/experiences/search", "post") => "search_experiences",
+            ("/attempts/search", "post") => "find_attempts",
+            ("/attempts/alerts", "get") => "list_attempt_alerts",
+            ("/tasks", "get") => "list_tasks",
+            ("/changes", "get") => "list_public_changes",
+            ("/graph", "get") => "explore_graph",
+            ("/questions", "get") => "list_questions",
+            ("/practices/search", "post") => "search_practices",
+            _ => "",
+        };
+        symbia_mcp::workflow::attach(tool, &mut value);
+    }
     let mut response = Json(value).into_response();
     if let Some(c) = cookie {
         response.headers_mut().insert(
@@ -462,18 +488,22 @@ async fn state(site: &Site, m: Option<&Identity>, admin: bool) -> Result<Value> 
     {
         v["mcpResource"] = json!(resource);
     }
-    v["answersReady"] = json!(
-        !site.readonly
-            && site
-                .budget
-                .allowed(&mut *site.pool.acquire().await?, true)
-                .await?
-    );
+    let answers = if site.readonly {
+        "disabled"
+    } else {
+        site.budget
+            .answer_status(&mut *site.pool.acquire().await?, owner.unwrap_or_default())
+            .await?
+    };
+    v["answersReady"] = json!(answers == "ready");
+    v["answersStatus"] = json!(answers);
     v["publicReady"] = json!(!site.readonly && site.budget.ready());
+    v["discussionAnalysis"] = json!(site.discussion_budget().discussion_enabled());
     v["modelsEnabled"] =
         json!(site.demo || env_set("ENCRYPTION_KEY") || v["personalReady"] == true);
     v["githubReady"] =
         json!(!site.readonly && env_set("GITHUB_CLIENT_ID") && env_set("GITHUB_CLIENT_SECRET"));
+    v["nativeSessions"] = json!(!site.readonly && site.auth.native_sessions_enabled());
     Ok(v)
 }
 

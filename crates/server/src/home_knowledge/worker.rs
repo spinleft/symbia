@@ -82,9 +82,10 @@ fn batch(data: &Value, job: &Value) -> Result<Vec<Value>> {
         )?;
     }
     let rows = sources(data, raw(job, "owner"));
-    let valid: HashSet<_> = rows
+    let originals = originals(&rows);
+    let prior_groups: Vec<_> = array(data, "groups")
         .iter()
-        .map(|r| raw(r, "fingerprint").to_owned())
+        .filter(|g| compatible(g, job["mode"] == "live") && grounded(g, &originals))
         .collect();
     let (fresh, history): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| is_target(row, job));
     check(!fresh.is_empty(), 409, "Source changed")?;
@@ -109,13 +110,7 @@ fn batch(data: &Value, job: &Value) -> Result<Vec<Value>> {
     // the model decides equivalence and stance under the stated conditions.
     let mut prior: HashMap<_, Vec<_>> = HashMap::new();
     let mut catalog = vec![];
-    for group in array(data, "groups") {
-        if !array(group, "evidence")
-            .iter()
-            .all(|e| valid.contains(raw(e, "fingerprint")))
-        {
-            continue;
-        }
+    for group in prior_groups {
         if catalog.len() < 12 {
             catalog.push(json!({"statement":group["statement"],"conditions":group["conditions"]}));
         }
@@ -184,7 +179,9 @@ async fn process(site: &Site, job: &Value) -> Result<()> {
         .bind(true)
         .fetch_one(&site.pool)
         .await?;
-    let inputs = batch(&data, job)?;
+    let mut scoped = job.clone();
+    scoped["mode"] = json!(if site.demo { "demo" } else { "live" });
+    let inputs = batch(&data, &scoped)?;
     let keys: Vec<_> = inputs
         .iter()
         .map(|r| raw(r, "fingerprint").to_owned())
@@ -265,9 +262,9 @@ mod tests {
             .collect();
         data["groups"] = json!([
             {"statement":"温度降低。","conditions":"傍晚","evidence":[
-                {"fingerprint":keys["first"],"excerpt":"温度下降了两度。","stance":"support"}]},
+                {"source":"experience","id":"first","fingerprint":keys["first"],"excerpt":"温度下降了两度。","stance":"support"}]},
             {"statement":"Something different.","conditions":"","evidence":[
-                {"fingerprint":keys["other"],"excerpt":"Secret words","stance":"support"}]},
+                {"source":"experience","id":"other","fingerprint":keys["other"],"excerpt":"Secret words","stance":"support"}]},
             {"statement":"Removed.","conditions":"","evidence":[
                 {"fingerprint":"gone","excerpt":"not available","stance":"support"}]}
         ]);
@@ -323,6 +320,7 @@ mod tests {
             let response = json!({"groups":[{"statement":"An older result.","conditions":"",
                 "evidence":[{"index":1,"stance":"support","excerpt":"An older result."}]}]});
             let keys=[raw(&inputs[0],"fingerprint").to_owned()];
+            super::super::tests::receipt(&pool,raw(&retried,"id"),"demo").await;
             persist(&pool,raw(&retried,"id"),"alice",&inputs,&keys,response).await.unwrap();
             let mut after=snapshot().await.unwrap();
             project(&mut after,"alice");
@@ -362,8 +360,8 @@ mod tests {
                 INSERT INTO marks VALUES ('alice','bookmark','own1'),('alice','bookmark','hidden'),
                     ('alice','like','saved82'),('bob','bookmark','saved82');
                 INSERT INTO experiences(id,owner,title,summary,conditions,outcome,origin,fingerprint,space,revision)
-                    SELECT 'note'||n,'alice','Note','Old measurement','','success','manual',n::text,
-                    CASE WHEN n=82 THEN 'other' ELSE 'personal' END,3 FROM generate_series(1,82) n;
+                    SELECT 'note'||n,CASE WHEN n=82 THEN 'bob' ELSE 'alice' END,
+                    'Note','Old measurement','','success','manual',n::text,'personal',3 FROM generate_series(1,82) n;
             "#).execute(&pool).await.unwrap();
             let connection=json!({"id":"demo"});
             let start=||symbia_personal::authorize_knowledge(&pool,&auth,&member,&connection,"openai/gpt-4.1-mini");

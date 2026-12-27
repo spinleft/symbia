@@ -9,6 +9,34 @@ const state = {
   notificationUnread:2,noticeCursor:"b",
 }
 const earlier = {id:"c",text:"问题",title:"提问进展",itemId:"q",questionId:"q1",read:false}
+test("Polling refreshes visible notices and history cursors even when the unread total is unchanged",async()=>{
+  const newest = {...earlier,id:"d",title:"新消息"}
+  let fresh = false
+  const app=await open("../App.tsx",{width:390,height:1080,platform:"android",clock:{},
+    modules:{nsh:{"UrlScheme.url":"http://127.0.0.1:4175/#/notifications"}},
+    network:{
+      "*/api/v1/state":()=>({body:fresh?
+        {...state,notifications:[newest,state.notifications[0]],noticeCursor:"a",pendingCount:3}:
+        {...state,pendingCount:0}}),
+      "*/home/recommendations":{body:[]},
+      "*/home/knowledge-rule":{body:{}},
+      "*/home/inbox":()=>({body:{id:"member",unread:2,latestNoticeId:fresh?"d":"a",pendingCount:fresh?3:1}}),
+      "*/home/inbox?before=a&unread=false":{body:{notifications:[state.notifications[1]]}},
+    }})
+  await app.waitFor("text:读书笔记")
+  expect(app.shows("有 2 项内容待确认")).toBe(false)
+  await app.clock!.fastForward(30000)
+  await app.waitFor("有 1 项内容待确认")
+  expect(app.requests().filter(r=>r.url.endsWith("/state")).length).toBe(1)
+  fresh = true
+  await app.clock!.fastForward(30000)
+  await app.waitFor("text:新消息")
+  expect(app.shows("有 3 项内容待确认")).toBe(true)
+  await app.press("加载更早的消息")
+  await app.waitFor("text:读书笔记")
+  expect(app.requests().every(r=>r.method==="GET")).toBe(true)
+})
+
 for (const width of [1271,390]) test("Independent notification cursors and shared receipts at "+width,async()=>{
   const a=await open("../App.tsx",{width,height:1080,platform:width>400?"windows":"android",clock:{},network:{
     "*/api/v1/state":{body:state},"*/home/recommendations":{body:[]},

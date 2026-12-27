@@ -11,7 +11,7 @@ use symbia_contracts::Result;
 // fields as the knowledge reader, without loading discussions, jobs or edges.
 const LIBRARY: &str = r#"
 WITH stored AS MATERIALIZED (
-    SELECT payload FROM personal_knowledge WHERE owner=$1 ORDER BY updated_at DESC,key LIMIT 80
+    SELECT payload FROM attributed_knowledge WHERE owner=$1 ORDER BY updated_at DESC,key LIMIT 80
 ), refs AS MATERIALIZED (
     SELECT DISTINCT e->>'source' AS source,e->>'id' AS id,e->>'item' AS item
     FROM stored CROSS JOIN LATERAL jsonb_array_elements(payload->'evidence') e

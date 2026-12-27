@@ -74,6 +74,10 @@ async fn automatically_analyze_new_public_revision() {
         let detail=read().await;
         assert_eq!(detail["reading"]["status"],"done");
         assert_eq!(detail["reading"]["model"],"post-test");
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM claims c
+            JOIN usage_ledger l ON l.id=c.inference_debit JOIN graph_jobs j ON j.debit=l.id
+            WHERE j.source_ref=c.source_ref AND l.model='post-test' AND l.run_status='succeeded'")
+            .fetch_one(&pool).await.unwrap(),1);
         assert_eq!(detail["reading"]["summary"],"本次查找用时缩短了两分钟。");
         assert_eq!(array(&detail["graph"]["claims"]).len(),1);
         assert_eq!(detail["graph"]["claims"][0]["proposition"],"本次使用双向链接后，查找用时减少了两分钟。");

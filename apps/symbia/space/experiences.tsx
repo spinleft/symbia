@@ -23,7 +23,7 @@ function Field(props:{label:string,value:Signal<string>,limit?:number,height?:nu
 }
 
 type EditProps = {ctx:Context,record?:any,cancel:()=>void,saved:()=>void}
-function NoteForm(props:EditProps) {
+export function NoteForm(props:EditProps) {
   const {ctx,record,cancel,saved} = props
   const name = signal<string>(record?.title || ""), summary = signal<string>(record?.summary||"")
   const conditions = signal<string>(record?.conditions||""), outcome = signal<string>(record?.outcome||"unverified")
@@ -31,14 +31,18 @@ function NoteForm(props:EditProps) {
   async function save() {
     if (busy()||!name().trim()||!summary().trim()||!writable(ctx)) return
     busy.set(true)
-    const data = {title:name().trim(),summary:summary().trim(),conditions:conditions().trim(),outcome:outcome()}
+    const data = {experienceRevision:ctx.state().experienceRevision,title:name().trim(),summary:summary().trim(),conditions:conditions().trim(),outcome:outcome()}
     try {
       const result = record ? await ctx.api("experiences/"+enc(record.id)+"/edit",
         {...data,details:record.details||{}},{revision:record.revision}) : await create({...data,space:"personal"})
       if(!active())return
       ctx.toast(record?"已更新经验":result.duplicate?"这条经验已保存过":"已保存到我的经验")
       saved()
-    } catch(e:any) { if(active()) ctx.toast(e.message) }
+    } catch(e:any) {
+      if(!active())return
+      ctx.toast(e.message)
+      if(e.reason==="privacy") await ctx.refresh()
+    }
     finally { if(active()) busy.set(false) }
   }
   return <View style={panel}>
@@ -50,10 +54,10 @@ function NoteForm(props:EditProps) {
       <Text style={body}>结果</Text>
       <Picker items={outcomesList} value={outcome} label="结果"/>
     </View>
-    <Text style={hint}>不对社区公开。若已授权自动整理，相关内容会发送给所选个人模型。</Text>
+    <Text style={hint}>{writable(ctx)?"已授权读取的助手可查阅此经验。若已授权自动整理，相关内容会发送给所选个人模型。":"保存已暂停。你可以复制以上内容或取消编辑。"}</Text>
     <View style={wrap}>
       <Action text="取消" press={cancel} disabled={busy()}/>
-      <Action text={record?"保存修改":"保存经验"} solid press={save} disabled={busy()||!name().trim()||!summary().trim()}/>
+      <Action text={record?"保存修改":"保存经验"} solid press={save} disabled={!writable(ctx)||busy()||!name().trim()||!summary().trim()}/>
     </View>
   </View>
 }
@@ -87,7 +91,7 @@ function Note(props:RecordProps) {
     finally {if(active())busy.set(false)}
   }
   return <Disclosure title={n.title} description={n.summary}
-        meta={[date(n.createdAt),outcomes[n.outcome],n.space!=="personal"&&n.space].filter(Boolean).join(" · ")}>
+        meta={[date(n.createdAt),outcomes[n.outcome]].filter(Boolean).join(" · ")}>
     <Each of={labels}>{field =>
       <View style={inset}>
         <Text style={{...hint,color:primary}}>{field()[0]}</Text>

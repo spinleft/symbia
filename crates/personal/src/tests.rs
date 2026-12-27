@@ -104,6 +104,14 @@ async fn exercise(pool: PgPool) -> TestResult {
     rule["confirmed"] = json!(true);
     let mut wrong = rule.clone();
     wrong["monthlyLimit"] = json!(2);
+    assert_eq!(
+        f.call("/rules", "", wrong.clone())
+            .await
+            .unwrap_err()
+            .status,
+        409
+    );
+    wrong["monthlyLimit"] = json!("unlimited");
     assert_eq!(f.call("/rules", "", wrong).await.unwrap_err().status, 409);
     f.call("/rules", "", rule.clone()).await?;
     f.call("/rules", "", rule.clone()).await?;
@@ -114,6 +122,9 @@ async fn exercise(pool: PgPool) -> TestResult {
     assert_eq!(state["jobs"][0]["status"], "done");
     assert_eq!(state["jobs"][0]["billing"], "charged");
     let draft = &state["drafts"][0];
+    assert_eq!(draft["mode"], "demo");
+    assert_eq!(draft["provider"], "demo");
+    assert_eq!(draft["model"], rule["model"]);
     let id = s(draft, "id");
     assert!(s(draft, "body").contains("Private marker"));
     let review = "/drafts/{id}/review";
@@ -205,6 +216,9 @@ async fn exercise(pool: PgPool) -> TestResult {
         .await?;
     let question = json!({"message":"Note · 实验条件记录 · 调整温度后耗时减少。"});
     let reply = f.call("/ask", "", question.clone()).await?;
+    assert_eq!(reply["mode"], "demo");
+    assert_eq!(reply["provider"], "demo");
+    assert!(!s(&reply, "model").is_empty());
     assert_eq!(reply["experienceSaved"], true);
     assert_eq!(
         f.call("/ask", "", question.clone())
@@ -288,6 +302,21 @@ async fn exercise(pool: PgPool) -> TestResult {
     assert_eq!(list(&changed["drafts"]).len(), 1);
     assert_eq!(changed["jobs"][0]["trigger"], "changed");
     worker::exercise_revocation(&pool, &auth, s(&preview, "previewId")).await?;
+    rule.as_object_mut().unwrap().remove("previewId");
+    rule.as_object_mut().unwrap().remove("confirmed");
+    rule["monthlyLimit"] = json!("unlimited");
+    let unlimited = f.call("/rules/preview", "", rule.clone()).await?;
+    assert_eq!(unlimited["monthlyLimit"], "unlimited");
+    rule["previewId"] = unlimited["previewId"].clone();
+    rule["confirmed"] = json!(true);
+    let active = f.call("/rules", "", rule).await?;
+    assert!(step(&pool, &auth, true).await?);
+    let state = f.state().await;
+    assert_eq!(state["rules"][0]["id"], active["id"]);
+    assert_eq!(state["rules"][0]["monthlyLimit"], "unlimited");
+    assert_eq!(state["jobs"][0]["ruleId"], active["id"]);
+    assert_eq!(state["jobs"][0]["status"], "done");
+    assert_eq!(state["jobs"][0]["billing"], "charged");
     fixture.member.scopes = Some(vec!["draft:create".into()]);
     assert_eq!(
         fixture.call("/ask", "", question).await.unwrap_err().status,
@@ -319,6 +348,8 @@ async fn exercise_knowledge(f: &Fixture) -> TestResult {
     let charged = ledger().await?;
     for (choice, name, status) in [
         (json!({"id":"not-mine"}), model, 409),
+        (json!({"id":"local-interactive"}), model, 403),
+        (json!({"id":"demo","interactiveOnly":true}), model, 403),
         (json!({"id":"demo","settingsVersion":"stale"}), model, 409),
         (connection.clone(), "unknown", 400),
     ] {
@@ -389,7 +420,11 @@ async fn exercise_knowledge(f: &Fixture) -> TestResult {
     let (ok, rejected) = if a.is_ok() { (a, b) } else { (b, a) };
     assert_eq!(rejected.unwrap_err().status, 409);
     let result = ok?;
-    assert_eq!(result["groups"][0]["statement"], sources[0]["proposition"]);
+    assert_eq!(result["groups"][0]["statement"], sources[0]["text"]);
+    assert_eq!(
+        result["groups"][0]["evidence"][0]["resultQuote"],
+        sources[0]["text"]
+    );
     assert!(!result.to_string().contains("private-id"));
     assert_eq!(counts().await?, before);
     assert_eq!(ledger().await?, charged + 1);

@@ -4,12 +4,23 @@ param(
     [ValidateSet('Start', 'Restart', 'Status', 'Stop', 'Test', 'AnalyzePosts', 'UpgradePostAnalysis', 'AnalysisStatus')][string]$Action = 'Start',
     [switch]$LiveModel,
     [switch]$PostAnalysis,
+    [switch]$DiscussionAnalysis,
     [string]$PostId,
-    [ValidateRange(16384,9007199254740991)][long]$SearchMonthlyTokens = 1500000,
-    [ValidateRange(16384,9007199254740991)][long]$SearchDailyTokens = 600000,
-    [ValidateRange(36864,9007199254740991)][long]$PersonalMonthlyTokens = 1500000
+    [string]$SearchMonthlyTokens = '1500000',
+    [string]$SearchDailyTokens = '600000',
+    [string]$PersonalMonthlyTokens = '1500000'
 )
 $ErrorActionPreference = 'Stop'
+function Get-TokenQuota([string]$Value, [long]$Minimum) {
+    if ($Value -eq 'unlimited') { return 'unlimited' }
+    if ($Value -cnotmatch '^[0-9]{1,16}$' -or [long]$Value -lt $Minimum -or [long]$Value -gt 9007199254740991) {
+        throw "Use unlimited or a whole token amount between $Minimum and 9007199254740991."
+    }
+    return [string][long]$Value
+}
+$SearchMonthlyTokens = Get-TokenQuota $SearchMonthlyTokens 16384
+$SearchDailyTokens = Get-TokenQuota $SearchDailyTokens 16384
+$PersonalMonthlyTokens = Get-TokenQuota $PersonalMonthlyTokens 36864
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $local = Join-Path $root '.data\local-dev'
 $database = Join-Path $local 'postgres'
@@ -54,6 +65,11 @@ function Get-LocalInferenceEnvironment([string]$common) {
     $config.PUBLIC_DAILY_BUDGET_TOKENS = [string]$SearchDailyTokens
     # All manual searches use the same ledger actor, "home-search".
     $config.PUBLIC_AUTHOR_DAILY_BUDGET_TOKENS = $config.PUBLIC_DAILY_BUDGET_TOKENS
+    if ($DiscussionAnalysis) {
+        # Public comments need an independent opt-in, including on old threads.
+        $config.SYMBIA_LOCAL_DISCUSSION_ANALYSIS = 'on'
+        $config.PUBLIC_DISCUSSION_BUDGET_TOKENS = $config.PUBLIC_BUDGET_TOKENS
+    }
     if ($PostAnalysis) {
         $config.SYMBIA_LOCAL_POST_ANALYSIS = 'on'
         # Search and post analysis share the public ledger. When search can
@@ -70,7 +86,9 @@ function Invoke-LocalDev {
     $modelArgs = @{}
     $env:SYMBIA_LOCAL_INFERENCE = 'off'
     $env:SYMBIA_LOCAL_POST_ANALYSIS = 'off'
+    $env:SYMBIA_LOCAL_DISCUSSION_ANALYSIS = 'off'
     if ($PostAnalysis -and !$LiveModel) { throw 'Use -PostAnalysis with -LiveModel.' }
+    if ($DiscussionAnalysis -and !$LiveModel) { throw 'Use -DiscussionAnalysis with -LiveModel.' }
     if ($PostId -and $Action -notin @('AnalyzePosts','UpgradePostAnalysis')) { throw 'Use -PostId with AnalyzePosts or UpgradePostAnalysis.' }
     if ($LiveModel) {
         if ($Action -notin @('Start','Restart')) { throw 'Use -LiveModel with Start or Restart only.' }
@@ -98,7 +116,7 @@ function Invoke-LocalDev {
         Write-Output "PostgreSQL running: $dbRunning. Web ready: $ready. $web/"
         if ($ready -and $running) {
             $state = Invoke-RestMethod "$web/api/v1/state" -TimeoutSec 5
-            if ($state.localSearchModel) { Write-Output "Manual inference: $($state.localSearchModel). Public post analysis: $($state.localPostAnalysis). Personal automation: demo." }
+            if ($state.localSearchModel) { Write-Output "Manual inference: $($state.localSearchModel). Public post analysis: $($state.localPostAnalysis). Discussion summaries: $($state.discussionAnalysis). Personal automation: demo." }
             else { Write-Output 'Demo models only.' }
         }
         return
@@ -125,7 +143,8 @@ function Invoke-LocalDev {
         if ($Action -eq 'Start') {
             if (!(Test-LocalWeb)) { throw 'The local server is not ready. See .data/local-dev/server.err.log' }
             $state = Invoke-RestMethod "$web/api/v1/state" -TimeoutSec 5
-            if (($LiveModel -and !$state.localSearchModel) -or ($PostAnalysis -and !$state.localPostAnalysis)) {
+            if (($LiveModel -and !$state.localSearchModel) -or ($PostAnalysis -and !$state.localPostAnalysis) -or
+                ($DiscussionAnalysis -and !$state.discussionAnalysis)) {
                 throw 'Use Restart to change the running local model configuration.'
             }
             Write-Output "Already running at $web/"
@@ -190,7 +209,6 @@ function Invoke-LocalDev {
     $env:SYMBIA_VIPS_LIBRARY = $vips
     $env:PORT = '4174'
     $env:SYMBIA_NSH_DIR = Join-Path $root 'target\nsh-package\Symbia'
-    $env:SYMBIA_EDITOR_DIR = Join-Path $root 'apps\symbia\editor'
     $env:PUBLIC_BUDGET_UNIT = 'tokens'
     $env:PUBLIC_BUDGET_TOKENS = '1000000'
     $env:PUBLIC_ANSWER_BUDGET_TOKENS = '250000'
@@ -204,7 +222,7 @@ function Invoke-LocalDev {
         if ($service.HasExited) { break }
         if (Test-LocalWeb) {
             Write-Output "Symbia ready at $web/"
-            if ($LiveModel) { Write-Output "Manual inference enabled. Public post analysis: $PostAnalysis. Personal automation: demo." }
+            if ($LiveModel) { Write-Output "Manual inference enabled. Public post analysis: $PostAnalysis. Discussion summaries: $DiscussionAnalysis. Personal automation: demo." }
             return
         }
     }
@@ -213,7 +231,7 @@ function Invoke-LocalDev {
 
 $previous = @{}
 foreach ($key in @('TEST_DATABASE_URL','SYMBIA_LOCAL_PASSWORD','SYMBIA_DEMO_DATABASE_URL','SYMBIA_VIPS_LIBRARY','PORT','SYMBIA_LOCAL_INFERENCE','SYMBIA_LOCAL_POST_ANALYSIS',
-        'SYMBIA_NSH_DIR','SYMBIA_EDITOR_DIR','PUBLIC_BUDGET_UNIT','PUBLIC_BUDGET_TOKENS',
+        'SYMBIA_LOCAL_DISCUSSION_ANALYSIS','SYMBIA_NSH_DIR','PUBLIC_BUDGET_UNIT','PUBLIC_BUDGET_TOKENS',
         'PUBLIC_ANSWER_BUDGET_TOKENS','PUBLIC_WORKER','PERSONAL_AUTOMATION')) {
     $previous[$key] = [Environment]::GetEnvironmentVariable($key)
 }

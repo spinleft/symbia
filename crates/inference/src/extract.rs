@@ -285,15 +285,16 @@ pub(super) async fn publish(
         let body = s(point, "body");
         run!(
             db,
-            "INSERT INTO claims(id,source_ref,generation,body,excerpt,kind,conditions)
-            VALUES($1,$2,$3,$4,$5,$6,$7)",
+            "INSERT INTO claims(id,source_ref,generation,body,excerpt,kind,conditions,inference_debit)
+            VALUES($1,$2,$3,$4,$5,$6,$7,(SELECT debit FROM graph_jobs WHERE id=$8))",
             &claim,
             source,
             gen_id,
             body,
             s(point, "excerpt"),
             s(point, "kind"),
-            s(point, "conditions")
+            s(point, "conditions"),
+            s(job, "id")
         );
         run!(
             db,

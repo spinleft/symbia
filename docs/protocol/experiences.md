@@ -5,22 +5,42 @@
 | 保存方式 | 网页 | MCP 和插件 |
 | --- | --- | --- |
 | 手动保存 · 默认 | 可以手动新增和纠正记录 | 可以授权读取，不允许写入 |
-| 自动私密保存 | 个人 Agent 在回答时尝试提取亲身实践的摘要，也可以手动记录 | 授权写入的客户端可以保存整理好的摘要 |
+| 自动私密保存 | 可为新对话开启实践摘要提取，也可以手动记录 | 授权写入的客户端可以保存整理好的摘要 |
 | 不保留新经验 | 拒绝新增和修改，可查看或删除旧记录 | 禁止写入，已授权的读取仍可使用 |
 
-「不保留新经验」还会暂停个人自动化，重新允许保存后需手动恢复规则。网页「临时会话」需在新对话的第一条消息前选择，临时会话不会读取私密经验或保存摘要。个人库模式与 Agent 建稿授权相互独立。若你要求本次不留存，宿主应同时停止私存和建稿。
+在「设置 → 经验保存」切换保存方式会撤销知识自动整理授权，保留已完成的整理结果。「不保留新经验」还会关闭个人推荐、停止实践跟踪、暂停个人自动化并取消未完成的项目任务。重新允许保存后需手动恢复规则与跟踪。核对外部助手的读取和写入权限，请到「设置 → 模型与助手 → 助手授权」。个人库模式与 Agent 建稿授权相互独立。若你要求本次不留存，宿主应同时停止私存和建稿。
 
-- **写成帖子**　在个人经验库选一至四条记录。浏览器将标题、条件和摘要整理为可编辑的草稿。确认后只发布编辑器中的内容，公开帖子不会带有原件编号或未选中的结构化字段。
-- **分享为公开实践**　逐项审核实际过程、观察、推测和限制。可关联多篇文章，在版本记录中用 `claimId` 指明实际测试的知识点。确认后发布独立副本，原件仍私密。删除私密原件不会撤回公开副本。打开「我的主页 → 公开实践」可单独撤回。
-- **参考私密经验**　在新对话开始前单独勾选。每次提问会将最多三条匹配的私密记录随问题交给所选模型。仅限本次对话。带着帖子提问、主动参考私密经验和临时会话均关闭自动保存。
+在「我的经验」中可新增、检索、编辑或删除记录，展开「实践记录」可查看与帖子关联的实践。个人笔记不会自动发布。要公开分享，请另行整理、脱敏并确认公开内容。删除私密记录不会撤回已发布的副本。
+
+## 在「我的 Agent」连续提问
+
+选择模型和本次对话的用途后发送第一条消息。继续提问最多附带最近 3 轮完整问答，每条最多 1200 个 UTF-16 单元。若模型输入空间不足会减少轮数。回答下方可核对模型、实际携带的轮数、资料来源和保存结果。
+
+- **临时会话**　每次新对话的默认选项。不检索个人经验，不自动保存。
+- **参考我的经验**　每轮将最多 3 条匹配的个人经验发给所选模型。追问没有匹配时，可按上一轮用户问题重新检索。此模式关闭自动保存。
+- **自动私密保存**　只有账号允许自动保存时才可选。不检索个人经验。允许提取亲身实践摘要，未提取、重复、失败和成功分别提示。
+- **手动整理经验**　允许保存时，可在空白表单中填写并确认要保留的内容。表单不会自动复制原始问答。
+
+切换模型或对话方式请点「新对话」。离页、换号、隐私版本或模型连接变化会清空本页对话。已经保存的记录保留。修改或删除经验后，如需排除此前答复中已出现的内容，请另开新对话。
 
 网页个人 Agent 使用所选的模型连接。只有明确启用私密自动保存时，网页才请求模型在原有回答中附带可选的摘要。已领取的核验任务不参与自动保存。摘要可能遗漏条件或误判实际效果，可回到经验库修改。个人笔记和自动化草稿不进入公共图谱。公开分享时须单独确认要发表的内容。
+
+## 自动整理我的知识
+
+1. 在「设置 → 模型与助手 → 自动整理我的知识」核对模型、额度、发送范围和首扫数量。首次授权会纳入本人已发布的帖子、当前收藏的公开帖子和个人库的经验。收藏自己的帖子只计一次。勾选同意并点击「授权并开启」。连接模型、允许保存经验和授权助手都不会自动开启整理。
+2. 在「我的知识」查看首扫和增量进度。之后本人发帖或改帖、新收藏、增加或修改个人经验都会触发增量任务。成功数按资料计，一次整理可能没有足够依据产生新命题。额度不足时，尚未调用的任务会等待额度恢复。
+3. 选择「个人整理」或「公开命题」。未授权时仍可查看本人帖子和收藏中的公开命题。打开命题核对条件、支持和反驳的理由、引文及产生该条依据的模型。选择「核对帖子原文」可读取对应版本的上下文。「核对经验原文」使用本人当前的经验记录。版本、权限或引文不再匹配时，依赖这条依据的私人命题整组失效。
+4. 在设置中选择「撤销自动整理授权」并确认。未完成的任务取消，迟到结果不会写入。仍有效的既有知识、用量记录和首次导入记录保留。重新授权仅处理此后的变化，跳过未完成的首扫和停用期间增加的资料。已经发给提供商的请求仍可能计费。另见[隐私说明](../governance/privacy.md#automatic-organization-in-my-knowledge)。
+
+**模型来源**　`live` 表示调用真实模型接口，`demo` 表示内置演示输出，`unknown` 表示历史来源未确认。模型标识只说明生成途径，结论是否成立仍需核对原文。同一命题按适用条件合并依据，真实整理与演示整理分开保存。每次加入的依据分别保留生成来源。
+
+**客户端状态**　登录账号通过 `GET /home/knowledge-rule` 读取 `owner`、`firstRun`、`historyCount`、`ruleRevision`、模型、首扫和增量计数。NSH 确认时用 `POST` 回传看到的范围和版本，撤销时带上当前规则版本。收到 409 时重新读取状态并请本人核对。后台处理期间刷新进度，停用或额度暂停后可手动刷新。
 
 ## 连接个人经验库 · Connect your library
 
 [常用客户端与 Skill 配置](agent-clients.md) · [投稿草稿与本人审核](agent-proposals.md)
 
-为每个客户端单独授权。在 OAuth 授权页或创建个人令牌时选择 `space`，默认为 `personal`，允许 1–40 个英文字母、数字、下划线和短横线。使用不含项目名和路径的代号。相同账号的客户端可授权到同一空间共享经验。空间只隔离经验库，个人尝试按账号和尝试权限访问。
+每个账号只有一个个人经验库。为每个客户端单独授权，读取权限覆盖该库已有和以后新增的记录，写入权限可以单独授予。OAuth 授权页与令牌表单无需指定空间。兼容字段 `space` 仅接受 `personal`，可省略。实践记录仍按账号和实践权限单独控制。
 
 Agent 准备社区投稿需独立的 `draft:create`，不要求读取或保存经验。宿主应在本地重新撰写脱敏稿，通过 `propose_contribution` 交给本人审阅。不要直接复制私密记录、聊天或原始文件。正式发布必须在 Symbia 中由本人确认。
 
@@ -78,11 +98,11 @@ codex plugin add symbia@symbia-local
 
 ### 验证权限
 
-授权后，重启客户端，新建会话，先做一次不读写内容的检查。
+授权后在原连接刷新工具列表，先做一次不读写内容的检查。若更换了本地桥的令牌或环境变量，需要重启桥进程。
 
-> 请只调用 Symbia 的 get_agent_policy，不传参数，告诉我当前空间、mode、canRead、canWrite 和 canPropose。不要查询、保存或投稿。
+> 请只调用 Symbia 的 get_agent_policy，不传参数，告诉我当前个人库的 mode、canRead、canWrite 和 canPropose。不要查询、保存或投稿。
 
-- `canRead: true` 允许按需检索当前空间。插件主动查找旧经验还需要 `mode: "private"`，其他模式请显式要求检索。
+- `canRead: true` 允许按需检索个人经验库。插件主动查找旧经验还需要 `mode: "private"`，其他模式请显式要求检索。
 - `canWrite: true` 表示已获得 `experience:write` 且当前允许自动私存。调用 `save_experience` 时可附上 `eventId`，网络超时后使用相同编号和内容重试。
 - `canPropose: true` 表示客户端可创建待审稿。请在站点的[待审箱](http://localhost:3000/#/me/pending)核对并处理。
 - 设置 `SYMBIA_NO_RETENTION=1` 后重启本地桥，私密工具和建稿工具停用，`get_agent_policy` 在本地返回 `mode: "off"` 和三个 `false`。公开检索仍会联网。要完全断开连接，请禁用客户端中的服务并撤销令牌。
@@ -109,7 +129,7 @@ Restart the host and call `get_agent_policy` with no arguments in a new session.
 | MCP tool | HTTP under `/api/v1` | Behavior |
 | --- | --- | --- |
 | `get_agent_policy` | `GET /agent-policy` | Send no task data. Check `space`, `mode`, `canRead`, `canWrite` and `canPropose` independently. |
-| `save_experience` | `POST /experiences` | Send title, summary, one outcome and optional conditions, details and `eventId`. Identical entries deduplicate within the same account and space. Use the same event ID and fields on retry. |
+| `save_experience` | `POST /experiences` | Send title, summary, one outcome and optional conditions, details and `eventId`. Identical entries deduplicate within the same account. Use the same event ID and fields on retry. |
 | `search_experiences` | `POST /experiences/search` | Rank by topic, up to three `alternatives` and optional `conditions`. Omit query for recent records. Pass the previous `nextOffset` as `offset` for the next 20. |
 
 Optional `details` can contain a `problem`, up to eight `steps` with `action` and `observation`, up to five `hypotheses` with `text` and `origin` (`human` or `agent`), and up to eight strings in `limitations`. Each text field within details is limited to 500 characters. Omit unknown values. Treat every hypothesis as unverified. The host skill requests proactive recall only with private mode and read access. Explicit reads remain possible with read access in other modes.

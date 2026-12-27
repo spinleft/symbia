@@ -1,5 +1,14 @@
 // Only the public site catalog supplies endpoints, prompts or download IDs.
 // In particular, never interpolate the current URL into a shell command.
+export function guideUrl(origin:string, id:string) {
+  return origin + "/connect/" + id + ".txt"
+}
+
+function validPrompt(prompt:string, expectedUrl:string) {
+  const links = prompt.match(/\S*https?:\/\/\S*/gi)
+  return !/[\r\n]/.test(prompt) && links?.length===1 && links[0]===expectedUrl
+}
+
 export function checkedCatalog(data:any) {
   const {origin,profiles,release} = data || {}
   let url
@@ -10,7 +19,7 @@ export function checkedCatalog(data:any) {
   }
   const valid = (p:any) => /^[a-z][a-z0-9-]*$/.test(p?.id || '') && /^[a-f\d]{64}$/.test(p.sha256)
     && ['name','prompt','config','file','install','skillGuide','pluginGuide'].every(k => typeof p[k] === 'string' && p[k].trim())
-    && p.config.includes(origin + '/mcp') && p.prompt.includes(origin + '/mcp')
+    && p.config.includes(origin + '/mcp') && validPrompt(p.prompt,guideUrl(origin,p.id))
   if (!release?.version || !Array.isArray(profiles) || !profiles.length || !profiles.every(valid) ||
       new Set(profiles.map((p:any) => p.id)).size !== profiles.length) {
     throw new Error('本站接入包版本或校验信息不完整，请刷新页面重试。')

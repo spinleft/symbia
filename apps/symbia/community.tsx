@@ -1,8 +1,11 @@
 import { cleanup, Image, Scroll, signal, Text, View, type JSX } from 'nsh'
 import { Input } from 'nsh/base'
 import {native,type Context} from './core'
+import {DeviceLogin} from './device'
+import {forgetProfile} from './preferences/profile'
 import {Head} from 'nsh/web'
 import {Avatar,Button,Icon,color,center} from './ui'
+import {articleProposition,type Claim} from './reader/model'
 import {body,dim,heading,hint,inset,ink,outcomes,panel,primary,readPath,row,Search,session,submission,title,wrap} from './space/shared'
 import logo from './icons/mark.svg'
 
@@ -39,9 +42,9 @@ const topics = {
   ],
   privacy:[
     ['user','哪些资料会公开？','昵称、头像和简介显示在个人主页。帖子、评论和公开反馈都可能出现在搜索、AI 回答和推荐中。首次使用 GitHub 登录会读取账号标识、用户名和头像地址。'],
-    ['lock','谁能看到我的经验？','个人经验和尝试记录默认仅本人可见。你可以向指定助手开放相应权限。站点运营方可以访问数据库和备份，保存时请避免敏感内容。'],
+    ['lock','谁能看到我的经验？','每个账号只有一个私密经验库。经验和实践记录默认仅本人可见。授权助手读取经验后，它可以检索库中的全部记录。停用保存不会撤销读取授权，请到「模型与助手」单独撤销。站点运营方可以访问数据库和备份，保存时请避免敏感内容。'],
     ['search','搜索与推荐用到了什么？','搜索建议会参考当前页面的阅读记录。提交搜索时，问题和相关公开帖子片段可能发送给社区模型服务商。搜索不会附带私人经验和阅读记录，也不会公开发布问题或回答。首页推荐和延伸阅读在站内用来源仍有效的个人命题匹配公开帖子，找不到时再参考近期经验的标题和摘要。匹配不调用外部模型，选择「不保留新经验」可关闭。'],
-    ['agent','模型会收到哪些内容？','社区 AI 可整理公开帖子和讨论。个人提问、写作和自动整理分别使用相应的上下文。授权自动整理后，所选模型会收到帖子、收藏、个人经验和相关命题依据。第一次开启会处理已有资料，之后按变化更新。模型服务商有各自的数据留存规则。'],
+    ['agent','模型会收到哪些内容？','社区 AI 可整理公开帖子和讨论。「我的 Agent」默认临时对话，追问附带最近最多 3 轮问答。选择「参考我的经验」会额外发送最多 3 条匹配经验。选择「自动私密保存」允许提取实践摘要。离页会清空当前对话，已保存的经验会保留。授权自动整理后，所选模型会收到帖子、收藏、个人经验和相关命题依据。第一次开启会处理已有资料，之后按变化更新。模型服务商有各自的数据留存规则。'],
     ['link','怎样管理连接与授权？','外部助手可能把获准读取的内容交给它的模型服务商。连接模型、授权助手和自动整理分别管理。撤销授权会阻止后续访问，已经传出的内容和另存的副本可能仍然存在。'],
   ],
 }
@@ -76,27 +79,51 @@ export function Login(props:{ctx:Context}) {
   const busy = signal(false)
   const state = ctx.state
   const github = signal(false)
+  async function switchUser() {
+    if (busy()) return
+    busy.set(true)
+    try {
+      await ctx.signOut('/login')
+      forgetProfile(ctx)
+    } catch {ctx.toast('未能退出当前账号，请检查网络后重试。')}
+    finally {busy.set(false)}
+  }
   async function login(id:string) {
     if (busy() || id===state()?.user?.id) return
     busy.set(true)
     const initial = !state().user
     try {
       await ctx.api('auth/demo',{userId:id})
+      // Capture the requested page before a successful refresh can mount
+      // a protected editor and start a different navigation.
+      if (initial) ctx.onboarding()
       await ctx.refresh()
       if (ctx.state().user?.id!==id) throw new Error('未能验证新会话。')
-      ctx.go(initial?'/onboarding':'/me/posts')
+      if (!initial) ctx.go('/me/posts')
     } catch(e:any) {ctx.toast(e.message)}
     finally {busy.set(false)}
   }
   return <Page ctx={ctx} narrow title="登录共栖社区">
     <View style={{...panel,padding:22,gap:18}}>
       <Brand/>
+      <If when={ctx.authIssue()}><Text style={{...body,color:'#973f25'}}>{ctx.authIssue()}</Text></If>
       <If when={state().user}><Text style={heading}>欢迎回来，{state().user?.name}</Text></If>
       <Text style={body}>分享你的实践，跟进感兴趣的讨论，整理自己的知识与经验。</Text>
+      <If when={ctx.restoreFailed()}>
+        <Text style={hint}>上次的登录状态未能恢复。你可以重试，也可以重新登录。</Text>
+        <Button label="重试恢复会话" action={ctx.retryRestore}/>
+      </If>
       <If when={state().demo} else={
-        <If when={!native && state().githubReady} else={<Text style={hint}>当前客户端没有可用的登录方式。</Text>}>
-          <Button primary label="使用 GitHub 登录" action={()=>github.set(true)}/>
-          <If when={github()}><Head meta={[{name:'symbia-login',content:'github'}]}/></If>
+        <If when={state().githubReady && (!native || state().nativeSessions)} else={<Text style={hint}>此站点尚未启用 GitHub 登录。</Text>}>
+          <If when={native} else={<View>
+            <Button primary label="使用 GitHub 登录" action={()=>github.set(true)}/>
+            <If when={github()}><Head meta={[{name:'symbia-login',content:JSON.stringify({provider:'github',next:ctx.loginTarget()})}]}/></If>
+          </View>}>
+            <If when={state().user} else={<DeviceLogin ctx={ctx}/>}>
+              <Text style={hint}>切换前请保存草稿。退出本机账号后，可在系统浏览器里选择其他 GitHub 账号。</Text>
+              <Button primary label="退出并切换账号" action={switchUser} disabled={busy()}/>
+            </If>
+          </If>
         </If>}>
         <Text style={hint}>本机测试账号 · 每个账号的草稿独立保存。请在草稿保存完成后切换。</Text>
         <Each of={['alice','bob','carol']}>{id=>{
@@ -160,7 +187,10 @@ function BrowseRow(p:{ctx:Context,tab:string,entry:any}) {
   const practice = tab==='practices'
   const open = signal(false), loaded = signal(false), feedback = signal<any[]>([])
   const person = ctx.state().users?.find((u:any)=>u.id===r.author)
-  const entry = signal(r.entry || {})
+  const entry = r.entry || {}
+  const label = practice ? entry.title : tab==='questions' ? r.body : r.text
+  const subtitle = practice ? entry.summary : tab==='questions' ? (r.title!==label ? r.title : '') :
+    '原文 · 第 '+r.sourceVersion+' 版'+(r.title ? ' · '+r.title : '')
   async function expand() {
     if (tab==='questions') return ctx.go(originLink(r.itemId,'question',r.id))
     open.update(v=>!v)
@@ -174,9 +204,6 @@ function BrowseRow(p:{ctx:Context,tab:string,entry:any}) {
           if (link && !items.some((e:any)=>e.id===link.evidenceId)) items.push({id:t.id,body:t.entry.summary || t.entry.title,outcome:t.entry.outcome})
         }
         feedback.set(items)
-      } else if (r.sourceKind==='practice') {
-        const data = await ctx.api('practices/'+encodeURIComponent(r.sourceId),undefined,{anonymous:true})
-        entry.set(data.practice?.entry || {})
       }
       loaded.set(true)
     } catch {ctx.toast('暂时无法读取实践反馈，重新展开可重试。')}
@@ -186,8 +213,8 @@ function BrowseRow(p:{ctx:Context,tab:string,entry:any}) {
       <View style={{flex:1,gap:5}}>
         <If when={tab==='questions'}><Text style={{...hint,color:primary}}>{progress[r.status] || '待解决'}{r.demands>1?' · '+r.demands+' 人想知道':''}</Text></If>
         <If when={practice}><Text style={{...hint,color:primary}}>{outcomes[r.entry?.outcome] || '实践记录'} · {person?.name || r.author}</Text></If>
-        <Text style={title}>{practice?r.entry?.title:r.body}</Text>
-        <If when={r.title && r.title!==r.body || practice}><Text style={hint}>{practice?r.entry.summary:r.title}</Text></If>
+        <Text style={title}>{label}</Text>
+        <If when={subtitle}><Text style={hint}>{subtitle}</Text></If>
         <If when={r.status==='disputed'}><Text style={{...hint,color:'#a54632'}}>有争议</Text></If>
       </View>
       <Icon name={tab==='questions'?'arrow':open()?'close':'down'} size={18}/>
@@ -195,8 +222,8 @@ function BrowseRow(p:{ctx:Context,tab:string,entry:any}) {
     <If when={open()}>
       <View style={inset}>
         <If when={person}><Link ctx={ctx} to={'/u/'+encodeURIComponent(r.author)} text={person?.name}/></If>
-        <Each of={[r.excerpt,r.conditions,r.correction,entry().conditions,entry().details?.conclusion].filter(Boolean)}>{text=><Text style={body}>{text()}</Text>}</Each>
-        <Each of={entry().details?.steps as any[]}>{step=><Text style={body}>{[step().action,step().observation].filter(Boolean).join(' · ')}</Text>}</Each>
+        <Each of={[r.excerpt,r.conditions,entry.conditions,entry.details?.conclusion].filter(Boolean)}>{text=><Text style={body}>{text()}</Text>}</Each>
+        <Each of={entry.details?.steps as any[]}>{step=><Text style={body}>{[step().action,step().observation].filter(Boolean).join(' · ')}</Text>}</Each>
         <If when={r.item}><Link ctx={ctx} text={r.title || '查看原帖'} to={originLink(r.item,r.sourceKind,r.sourceId)}/></If>
         <Each of={r.links as any[]}>{link=><Link ctx={ctx} text={link().title || '查看原帖'} to={originLink(link().id,'practice',r.id)}/>}</Each>
         <Each of={r.related as any[]}>{edge=>{
@@ -238,9 +265,12 @@ export function Browse(props:{ctx:Context,tab:string}) {
         items = data.questions
       } else {
         data = await ctx.api('/home/claims?'+params,undefined,opts)
-        items = data.claims.filter((c:any)=>['method','observation','report'].includes(c.kind) && c.body?.trim() &&
-          c.status!=='superseded' && c.sourceKind!=='question').map((c:any)=>({...c,
-            related:(data.relations || []).filter((e:any)=>e.leftClaim===c.id || e.rightClaim===c.id)}))
+        items = data.claims.flatMap((c:Claim)=>{
+          const text = articleProposition(c)
+          if (!text) return []
+          const related = (data.relations || []).filter((e:any)=>e.leftClaim===c.id || e.rightClaim===c.id)
+          return [{...c,text,related}]
+        })
       }
       if (signal.aborted) return
       const seen = new Set(rows().map(r=>r.id))
@@ -273,7 +303,7 @@ export function Browse(props:{ctx:Context,tab:string}) {
         <If when={cursor()!=null}><Button label={error()?'重新加载':'加载更多'} action={()=>void load()}/></If>}>
         <Text style={hint}>正在读取…</Text>
       </If>
-      <If when={!loading() && !rows().length && !error()}><Text style={{...body,padding:16,color:dim}}>暂时没有匹配的内容。</Text></If>
+      <If when={!loading() && !rows().length && !error() && cursor()==null}><Text style={{...body,padding:16,color:dim}}>暂时没有匹配的内容。</Text></If>
     </View>
   </Page>
 }

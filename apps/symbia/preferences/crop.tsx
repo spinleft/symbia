@@ -1,6 +1,8 @@
-import {cleanup, Image, signal, Text, View, WebView, windowSize,
+import {cleanup, Image, platform, signal, Text, View, WebView, windowSize,
   type WebViewRef, type PickedImage} from 'nsh'
 import {Dialog, Slider} from 'nsh/base'
+import {Action, card, hint, primary, row, title} from '../space/shared'
+import {actions, warning} from './forms'
 
 // Keep the selection in original image pixels, independent of preview scale.
 export function cropRegion(width:number,height:number,zoom:number,cx = width/2,cy = height/2) {
@@ -9,12 +11,31 @@ export function cropRegion(width:number,height:number,zoom:number,cx = width/2,c
   const y = Math.min(height-size,Math.max(0,cy-size/2))
   return {x,y,size}
 }
-import {Action, card, hint, primary, row, title} from '../space/shared'
-import {actions, warning} from './forms'
 
 const jpeg='data:image/jpeg;base64,'
 const maxBytes=512*1024
 const failed='无法生成头像，请换一张图片。'
+
+// NSH's OffscreenCanvas only exports PNG. On Web, encode the local preview
+// directly with the browser's canvas, without requiring scripts in a frame.
+async function webAvatar(src:string,{x,y,size}:ReturnType<typeof cropRegion>) {
+  const doc=(globalThis as any).document
+  const image=doc.createElement('img')
+  image.src=src
+  await image.decode()
+  const canvas=doc.createElement('canvas')
+  canvas.width=canvas.height=512
+  const g=canvas.getContext('2d')
+  g.fillStyle='#fff'
+  g.fillRect(0,0,512,512)
+  g.imageSmoothingQuality='high'
+  g.drawImage(image,x,y,size,size,0,0,512,512)
+  for (const quality of [.92,.84,.72]) {
+    const data:string=canvas.toDataURL('image/jpeg',quality)
+    if (data.length-jpeg.length<=4*Math.floor(maxBytes/3)) return data
+  }
+  return ''
+}
 
 // The Windows offscreen canvas can finish before it decodes a blob URL,
 // returning an empty bitmap. Draw and encode in one isolated local canvas
@@ -102,6 +123,7 @@ export function Crop(props:{photo:PickedImage,close:()=>void,accept:(data:string
     busy.set(true)
     error.set('')
     try {
+      if (platform.os==='web') return finish(await webAvatar(src,region()))
       const file=props.photo.file
       const data='data:'+file.type+';base64,'+Buffer.from(await file.arrayBuffer()).toString('base64')
       if (!active) return

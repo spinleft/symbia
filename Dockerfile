@@ -17,7 +17,7 @@ COPY scripts/nsh-linux.sh /tmp/
 RUN sh /tmp/nsh-linux.sh /opt/sdk web
 COPY apps/symbia ./apps/symbia
 RUN /opt/sdk/nsh/bin/nsh package --target web apps/symbia -o /bundle --offline && \
-    test -s /bundle/Symbia/index.html && test -s apps/symbia/editor/index.html
+    test -s /bundle/Symbia/index.html
 
 FROM rust:1.100-bookworm AS codec
 COPY scripts/libvips-linux.sh /tmp/
@@ -31,7 +31,6 @@ ENV SYMBIA_ENV=production PORT=3000
 COPY --from=services /app/target/release/symbia-server /app/target/release/symbia-worker /app/target/release/symbia-mcp /usr/local/bin/
 COPY --from=codec /codec /opt/symbia/codec
 COPY --from=frontend /bundle/Symbia ./target/nsh-web
-COPY --from=frontend /app/apps/symbia/editor ./apps/symbia/editor
 COPY LICENSE ./
 USER symbia
 EXPOSE 3000

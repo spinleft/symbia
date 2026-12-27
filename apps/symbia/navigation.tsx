@@ -1,13 +1,13 @@
 import {computed, Image, Scroll, signal, Text, View, windowSize} from 'nsh'
 import {Input} from 'nsh/base'
-import type {Context} from './core'
+import {native,type Context} from './core'
 import {catalog} from './feed'
 import {matchPosts, suggestions, notices} from './domain/search'
 import {Avatar, color, center, Icon, rounded, row} from './ui'
 import { Inbox } from './inbox/index'
 import logo from './icons/mark.svg'
 
-const account = [['user','个人空间','/me/posts'],['book','我的经验','/me/experiences'],['link','连接 Agent','/connect'],
+const account = [['user','个人空间','/me/posts'],['page','草稿箱','/me/drafts'],['book','我的经验','/me/experiences'],['link','连接 Agent','/connect'],
   ['settings','设置','/settings'],['pulse','社区管理','/admin'],['info','关于共栖','/about']]
 const small = (ctx:Context)=>ctx.width()<=700
 const gutter = (ctx:Context)=>small(ctx)?16:ctx.width()<=1110?18:Math.max(ctx.width()*.0245,(ctx.width()-1740)/2)
@@ -52,8 +52,8 @@ export function Header(props:{ctx:Context}) {
     try {
       const data = await ctx.api('/home/answer',{q},{anonymous:true})
       if (ctx.result()===pending) ctx.result.set({...data,q})
-    } catch {
-      if (ctx.result()===pending) ctx.result.set({status:'offline',q,items:matches,blocks:[]})
+    } catch (err:any) {
+      if (ctx.result()===pending) ctx.result.set({status:err?.reason || 'offline',q,items:matches,blocks:[]})
     }
   }
   const inputTop = ()=>mobile()?64:(headerHeight(ctx)-52)/2
@@ -119,6 +119,9 @@ export function Header(props:{ctx:Context}) {
               action={()=>{ctx.order.set(label());ctx.menu.set('')}}/>}
           </Each>}>
           <If when={ctx.state()?.demo && ctx.state()?.user}><MenuItem icon="user" label="切换测试账号" action={()=>ctx.go('/login')}/></If>
+          <If when={native && ctx.state()?.nativeSessions && ctx.state()?.githubReady && ctx.state()?.user}>
+            <MenuItem icon="user" label="切换账号" action={()=>ctx.go('/login')}/>
+          </If>
           <If when={!ctx.state()?.user}><MenuItem icon="user" label="登录" action={()=>ctx.go('/login')}/></If>
           <Each of={account.filter(a=>a[2]!=='/admin'||ctx.state()?.user?.role==='admin')}>{a=>
             <MenuItem icon={a()[0]} label={a()[1]} action={()=>ctx.go(a()[2])}/>}
@@ -164,7 +167,7 @@ export function Results(props:{ctx:Context}) {
       </View>
       <View style={{...rounded,padding:22,gap:14}}>
         <View style={{...row,gap:8}}><Icon name="agent" color={color.primary}/><Text style={{color:color.primary,fontSize:17,fontWeight:600}}>社区 AI 回答</Text></View>
-        <If when={!result().blocks?.length}><Text style={{color:color.dim,fontSize:15}}>{(notices as Record<string,string>)[result().status] || '在上方输入问题，查找相关帖子。'}</Text></If>
+        <If when={!result().blocks?.length}><Text style={{color:color.dim,fontSize:15}}>{(notices as Record<string,string>)[result().status==='limited' && result().limitReason ? result().limitReason : result().status] || '在上方输入问题，查找相关帖子。'}</Text></If>
         <Each of={result().blocks as any[]}>{block=><View style={{gap:6}}>
           <Text style={{color:color.ink,fontSize:16,lineHeight:28}}>{block().body}</Text>
           <Each of={block().citations as number[]}>{n=>

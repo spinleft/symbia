@@ -1,4 +1,5 @@
 // Node 22+ from the repository root, after building symbia-mcp in release mode.
+// For a local debug build, set SYMBIA_TEST_DEBUG_BRIDGE=1.
 // SYMBIA_READER_TEST_URL=http://127.0.0.1:3398 node tools/browser/agent-roundtrip.mjs --write-demo
 // Run only against a disposable local --demo instance with an unused carol account.
 // Creates a synthetic note and article. Uses the browser session API for approval.
@@ -9,10 +10,11 @@ import { access } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 const owner = 'carol'
-const bridge = resolve('target/release/symbia-mcp' + (process.platform === 'win32' ? '.exe' : ''))
+const bridge = resolve('target', process.env.SYMBIA_TEST_DEBUG_BRIDGE === '1' ? 'debug' : 'release',
+  'symbia-mcp' + (process.platform === 'win32' ? '.exe' : ''))
 const protocol = '2025-11-25'
 const suffix = Array.from(randomBytes(10), n => String.fromCharCode(97 + n % 26)).join('')
-const space = 'lab_' + suffix
+const space = 'personal'
 const grantName = 'Lab writer ' + suffix
 const browser = {}
 let origin, client, accessToken, restoreMode, stage = 'preflight', sequence = 0
@@ -62,23 +64,37 @@ function result(data, rpc) {
 }
 
 function verifyDiscovery(init, list, metadata, transport) {
-  check(init.protocolVersion === protocol && init.capabilities.tools.listChanged === false, 'stateless discovery')
+  check(init.protocolVersion === protocol && init.capabilities.tools.listChanged === (transport === 'http'),
+    transport + ' tool notifications')
   const names = list.tools.map(t => t.name)
-  check(names.includes('get_symbia_capabilities') &&
+  check(names.includes('get_symbia_capabilities') && names.includes('get_symbia_workflow') && names.includes('read_symbia') &&
     JSON.stringify(metadata.allowedTools) === JSON.stringify(names), transport + ' allowed tools')
   check(metadata.transport === transport && metadata.versionSource === (transport === 'http' ? 'mcpServer' : 'stdioBridge') &&
     metadata.integrationVersion && metadata.minimumUpdaterVersion && metadata.workflow &&
+    /^[0-9a-f]{64}$/.test(metadata.toolsetHash) && metadata.workflowVersion &&
+    list._meta?.['symbia/toolsetHash'] === metadata.toolsetHash &&
+    list._meta?.['symbia/workflowVersion'] === metadata.workflowVersion &&
     metadata.checkIntervalDays === 7 && Array.isArray(metadata.features), transport + ' integration metadata')
   const text = JSON.stringify(metadata)
-  check(!text.includes('://') && !text.includes(space) && !text.includes(owner) &&
+  // Public guidance can mention "personal". Account and grant data remain private.
+  check(!text.includes('://') && !text.includes('"space":"personal"') && !text.includes(suffix) && !text.includes(owner) &&
     (!accessToken || !text.includes(accessToken)), transport + ' metadata privacy')
   return names
 }
 
+function verifyPublicReads(workflow, search) {
+  check(workflow.publicReads.some(t => t.name === 'search_knowledge') &&
+    !workflow.publicReads.some(t => t.name === 'search_experiences'), 'public read catalog')
+  check(Array.isArray(search.items) && search.symbiaGuide?.workflowVersion === workflow.workflowVersion,
+    'public read fallback')
+}
+
+const publicRead = () => call('read_symbia', {operation:'search_knowledge', input:{query:'symbia'}})
+
 function saveViaStdio(token, note) {
   const write = call('save_experience', note)
   const requests = [initialize(), initialized, packet('tools/list'), call('get_symbia_capabilities'),
-    call('get_agent_policy'), write, call('save_experience', note)]
+    call('get_agent_policy'), write, call('save_experience', note), call('get_symbia_workflow'), publicRead()]
   const child = spawnSync(bridge, [], {
     input: requests.map(r => JSON.stringify(r) + '\n').join(''),
     encoding: 'utf8', windowsHide: true, timeout: 30_000,
@@ -88,11 +104,13 @@ function saveViaStdio(token, note) {
   const replies = child.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line))
   const awaited = requests.filter(r => r.id !== undefined)
   check(replies.length === awaited.length, 'stdio reply count')
-  const [init, list, metadata, policy, saved, duplicate] = awaited.map((rpc, i) => result(replies[i], rpc))
+  const [init, list, metadata, policy, saved, duplicate, workflow, search] =
+    awaited.map((rpc, i) => result(replies[i], rpc))
   const names = verifyDiscovery(init, list, metadata, 'stdio')
   check(names.includes('save_experience') && !names.includes('search_experiences'), 'stdio discovery')
   check(policy.space === space && policy.canWrite && !policy.canRead && !policy.canPropose, 'stdio grant')
   check([saved, duplicate].every(r => r.saved === true && Object.keys(r).length === 1), 'write-only event receipts')
+  verifyPublicReads(workflow, search)
 }
 
 const mcpHeaders = {
@@ -115,9 +133,38 @@ function transport(authorized) {
 const remote = transport(true)
 const guest = transport(false)
 
+async function subscribe(authorized, lastId) {
+  const response = await request('/mcp', { headers: {
+    ...mcpHeaders, accept: 'text/event-stream',
+    ...(authorized && {authorization: 'Bearer ' + accessToken}),
+    ...(lastId && {'Last-Event-ID': lastId}),
+  } })
+  check(response.headers.get('content-type') === 'text/event-stream', 'notification type')
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  try {
+    let buffer = ''
+    while (!buffer.includes('\n\n')) {
+      const {value, done} = await reader.read()
+      check(!done && buffer.length < 1024, 'initial notification')
+      buffer += value
+    }
+    const event = buffer.split('\n\n')[0]
+    const id = event.match(/^id: ([0-9a-f-]+)$/m)?.[1]
+    check(id && id !== lastId && event.includes('retry: 3000'), 'fresh notification id')
+    const data = JSON.parse(event.match(/^data: (.+)$/m)?.[1])
+    check(data.jsonrpc === '2.0' && data.method === 'notifications/tools/list_changed' &&
+      Object.keys(data).length === 2, 'invalidation only')
+    return id
+  } finally {
+    await reader.cancel()
+  }
+}
+
 async function connect(send) {
   const init = await send(initialize())
   await send(initialized)
+  const id = await subscribe(send === remote)
+  await subscribe(send === remote, id)
   const list = await send(packet('tools/list'))
   return verifyDiscovery(init, list, await send(call('get_symbia_capabilities')), 'http')
 }
@@ -152,7 +199,7 @@ async function authorize(resource) {
   browser.cookie += '; ' + pending.headers.get('set-cookie').split(';')[0]
   stage = 'OAuth consent preview'
   const preview = await member(path)
-  check(preview.owner === owner && preview.clientName === name && preview.redirectUri === redirect &&
+  check(preview.owner === owner && preview.experienceMode === 'private' && preview.clientName === name && preview.redirectUri === redirect &&
     preview.scopes.length === scopes.length && scopes.every(s => preview.scopes.includes(s)), 'consent fields')
   stage = 'OAuth consent approval'
   const decision = await member(path, {owner, scopes, space, decision:'approve'})
@@ -189,22 +236,23 @@ async function run() {
   const account = await member('/state')
   check(account.user.id === owner && ['manual','private'].includes(account.experienceMode), 'unused demo member required')
   if (account.experienceMode !== 'private') {
-    await member('/experiences/mode', {mode:'private'})
-    restoreMode = account.experienceMode
+    const changed = await member('/experiences/mode', {mode:'private', experienceRevision:account.experienceRevision})
+    restoreMode = {mode:account.experienceMode, experienceRevision:changed.experienceRevision}
   }
-  stage = 'issue space-limited token'
-  const {token} = await member('/tokens', {name:grantName, space, scopes:['experience:write']})
+  stage = 'issue write-only token'
+  const {token} = await member('/tokens', {name:grantName, scopes:['experience:write']})
   check(Boolean(token), stage)
   const note = {eventId: 'note-' + suffix, title:'Pulse trace ' + suffix, conditions:'Short pulse',
     summary:'A wide window obscured one peak.', outcome:'failure'}
   stage = 'stdio capture'
   saveViaStdio(token, note)
-  console.log('Verified private stdio capture and replay in one isolated space.')
+  console.log('Verified write-only stdio capture and replay in the personal library.')
 
   stage = 'anonymous MCP and OAuth challenge'
   const tools = await connect(guest)
-  check(tools.length === 9 && tools.includes('search_knowledge') &&
+  check(tools.length === 11 && tools.includes('search_knowledge') &&
     !tools.includes('search_experiences') && !tools.includes('get_agent_policy'), 'public tools')
+  verifyPublicReads(await guest(call('get_symbia_workflow')), await guest(publicRead()))
   const challenge = await request('/mcp', {
     headers: {...mcpHeaders, cookie:browser.cookie}, data:call('get_agent_policy'), status:401,
   })
@@ -218,6 +266,11 @@ async function run() {
   stage = 'OAuth MCP recall'
   const names = await connect(remote)
   check(names.includes('search_experiences') && names.includes('propose_contribution') && !names.includes('save_experience'), 'reader tool list')
+  const denied = await request('/mcp', {
+    headers: {...mcpHeaders, authorization: 'Bearer ' + accessToken},
+    data: call('read_symbia', {operation:'search_experiences', input:{query:suffix}}),
+  })
+  check((await denied.json()).result?.isError === true, 'public dispatcher rejects authorized private reads')
   check(names.includes('search_knowledge') && Array.isArray(
     (await remote(call('search_knowledge',{query:'symbia'}))).items
   ), 'basic retrieval remains available after limited consent')
@@ -252,8 +305,10 @@ async function run() {
   const matches = (await search()).items.filter(item => item.title === title)
   check(matches.length === 1 && matches[0].id === published.itemId, 'public search')
   const detail = await guest(call('get_knowledge',{itemId:published.itemId}))
+  const disclosed = JSON.stringify(detail)
   check(detail.item.body === body && detail.item.author === owner &&
-    [note.title,note.summary,reason,space].every(s => !JSON.stringify(detail).includes(s)), 'public disclosure')
+    [note.title,note.summary,note.conditions,note.eventId,reason,grantName,token,accessToken,'"space":"personal"']
+      .every(s => !disclosed.includes(s)), 'public disclosure')
   console.log('Verified single pending draft, member approval and anonymous public retrieval.')
 }
 
@@ -263,8 +318,9 @@ async function cleanup() {
     await request('/oauth/revoke',{data:new URLSearchParams({client_id:client,token:accessToken})})
     await request('/mcp',{data:packet('tools/list'),headers:{...mcpHeaders,authorization:'Bearer '+accessToken},status:401})
     await request('/mcp',{data:call('get_symbia_capabilities'),headers:{...mcpHeaders,authorization:'Bearer '+accessToken},status:401})
+    await request('/mcp',{headers:{accept:'text/event-stream',authorization:'Bearer '+accessToken},status:401})
     const names = await connect(guest)
-    check(names.length === 9 && !names.includes('get_agent_policy'), 'public access after revocation')
+    check(names.length === 11 && !names.includes('get_agent_policy'), 'public access after revocation')
   }])
   if (browser.cookie) {
     tasks.push(['revoke stdio token', async () => {
@@ -273,7 +329,7 @@ async function cleanup() {
       if (row) await member('/tokens/' + encodeURIComponent(row.id), undefined, 'DELETE')
       check(!await find(), 'token still active')
     }])
-    if (restoreMode) tasks.push(['restore experience mode', () => member('/experiences/mode',{mode:restoreMode})])
+    if (restoreMode) tasks.push(['restore experience mode', () => member('/experiences/mode',restoreMode)])
     tasks.push(['logout', () => member('/logout',{})])
   }
   for (const [label, task] of tasks) {

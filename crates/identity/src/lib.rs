@@ -22,11 +22,13 @@ use url::Url;
 
 mod connections;
 mod desktop;
+mod native;
+mod native_consent;
 mod oauth;
 mod providers;
 mod remote;
 
-pub use connections::{Connection, LOCAL_INTERACTIVE, Provider};
+pub use connections::{Connection, LOCAL_INTERACTIVE, MonthlyLimit, Provider};
 
 const SCOPES: [&str; 7] = [
     "read",
@@ -74,13 +76,9 @@ pub struct Identity {
     pub space: String,
 }
 
+const PERSONAL: &str = "personal";
 fn default_space() -> String {
-    "personal".into()
-}
-fn valid_space(s: &str) -> bool {
-    (1..=40).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    PERSONAL.into()
 }
 fn digest(s: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(s.as_bytes()))
@@ -181,9 +179,17 @@ impl Auth {
             config: Arc::new(connections::Config::new(demo)?),
         })
     }
+    fn secure_or_loopback(&self) -> bool {
+        self.secure
+            || Url::parse(&self.origin).is_ok_and(|site| {
+                matches!(site.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            })
+    }
+    pub fn native_sessions_enabled(&self) -> bool {
+        !self.demo && self.secure_or_loopback()
+    }
     pub fn mcp_resource(&self) -> Option<String> {
-        let site = Url::parse(&self.origin).ok()?;
-        (self.secure || matches!(site.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+        self.secure_or_loopback()
             .then(|| format!("{}/mcp", self.origin))
     }
 
@@ -260,7 +266,11 @@ impl Auth {
         }
         let scopes: Option<Vec<String>> = row.try_get("scopes")?;
         let token_id: Option<String> = row.try_get("token_id")?;
-        if scopes.is_some() != token_id.is_some()
+        // Never reinterpret an old credential for a different library as
+        // permission to read all of the owner's personal experiences.
+        let space: String = row.try_get("space")?;
+        if space != PERSONAL
+            || scopes.is_some() != token_id.is_some()
             || scopes
                 .as_ref()
                 .is_some_and(|v| v.is_empty() || v.iter().any(|s| !SCOPES.contains(&s.as_str())))
@@ -271,7 +281,7 @@ impl Auth {
             user,
             scopes,
             token_id,
-            space: row.try_get("space")?,
+            space,
         }))
     }
     async fn lookup(&self, access: &str) -> Result<Option<Identity>> {
@@ -391,10 +401,15 @@ async fn logout(State(a): State<Auth>, h: HeaderMap, Json(body): Json<Value>) ->
     if body != json!({}) {
         return Err(Problem::invalid());
     }
-    sqlx::query("DELETE FROM auth_sessions WHERE digest=$1")
-        .bind(a.session_hash(&h))
-        .execute(&a.pool)
-        .await?;
+    // Logging out through either the WebView or the native API revokes the
+    // whole device. An ordinary browser session has no parent or children.
+    sqlx::query(
+        "DELETE FROM auth_sessions WHERE digest=(
+           SELECT COALESCE(parent_digest,digest) FROM auth_sessions WHERE digest=$1)",
+    )
+    .bind(a.session_hash(&h))
+    .execute(&a.pool)
+    .await?;
     a.clear_desktop_session(&h);
     set_cookie(
         Json(json!({"ok":true})),
@@ -425,7 +440,7 @@ async fn issue(
     let grant: Grant = serde_json::from_value(body).map_err(|_| invalid())?;
     let name = grant.name.trim();
     if !valid_text(name, 60)
-        || !valid_space(&grant.space)
+        || grant.space != PERSONAL
         || !(1..=7).contains(&grant.scopes.len())
         || !grant.scopes.iter().all(|s| SCOPES.contains(&s.as_str()))
     {
@@ -492,6 +507,11 @@ pub fn router(auth: Auth, api: Router) -> Router {
         .merge(providers::router());
     if auth.desktop.is_some() {
         routes = routes.merge(desktop::router(api.clone()));
+    }
+    if auth.native_sessions_enabled() {
+        routes = routes
+            .merge(native::router())
+            .merge(native_consent::router());
     }
     if auth.mcp_resource().is_some() {
         routes = routes.merge(oauth::router()).merge(remote::router(api));

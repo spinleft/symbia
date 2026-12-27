@@ -16,8 +16,8 @@ curl -fsS http://localhost:3000/api/v1/graph
 | `GET /graph?center=ID` | 按条目、概念或知识点查邻近关系，用 `nextCursor` 翻页 |
 | `GET /items/{id}/progress` | 当前整理进度、历史和待处理状态 |
 | `GET /changes` | 首次读取后保存 `instanceId` 和 `cursor`，后续一起传回。`reset` 为真时清空旧清单 |
-| `GET /agent-policy` | 不发送任务内容，核对当前连接的权限、经验空间、私存和建稿策略 |
-| `POST /experiences/search` | 按 `experience:read` 查询授权空间中的私密经验 |
+| `GET /agent-policy` | 不发送任务内容，核对当前连接的权限、保存方式和建稿策略 |
+| `POST /experiences/search` | Agent 需 `experience:read`，可检索授权账号的全部个人经验 |
 | `POST /experiences` | Agent 需 `experience:write` 和自动私密保存。可带 `eventId`，同一事件重试时保持编号与输入不变 |
 | `POST /proposals` | 需 `draft:create`。发送 `eventId`、`target`、`publicPayload` 和可选的 `reason`，创建本人待审稿 |
 | `GET /proposals` | 本人网页会话，读取待审列表 |
@@ -41,6 +41,8 @@ curl -fsS http://localhost:3000/api/v1/graph
 }
 ```
 
-令牌只授予必要权限。Agent 可创建[待审投稿](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-proposals.md)，只有本人登录后确认指定版本才能公开。`read` 和 `tasks` 都只允许读取。需要网页会话的操作不能通过增加令牌权限执行。私密查询使用对应私有接口，请勿将私人段落拼入公开搜索 URL。
+每个账号只有一个个人经验库。创建令牌、检索或保存经验时可以省略 `space`，保留该字段的旧客户端只能传 `personal`。停用保存后仍可按授权读取旧记录。私密查询使用对应私有接口，请勿将私人段落拼入公开搜索 URL。
+
+令牌只授予必要权限。Agent 可创建[待审投稿](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-proposals.md)，只有本人登录后确认指定版本才能公开。`read` 和 `tasks` 都只允许读取。需要网页会话的操作不能通过增加令牌权限执行。
 
 [本地 OpenAPI](http://localhost:3000/api/v1/openapi.json) · [图谱请求示例](https://github.com/spinleft/symbia/blob/main/docs/protocol/knowledge-graph.md) · [开发指南](https://github.com/spinleft/symbia/blob/main/docs/protocol/README.md)

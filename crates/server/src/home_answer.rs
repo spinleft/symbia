@@ -110,6 +110,24 @@ impl Evidence {
     fn without_answer(self, status: &str) -> Json<Value> {
         Json(json!({"status":status,"items":self.items,"blocks":[]}))
     }
+
+    fn failed(self, error: Problem) -> Json<Value> {
+        match (error.status, error.message.as_str()) {
+            (429, message) => {
+                let reason = if message == symbia_inference::ANSWERS_EXHAUSTED {
+                    "budget"
+                } else {
+                    "rate"
+                };
+                Json(
+                    json!({"status":"limited","limitReason":reason,"items":self.items,"blocks":[]}),
+                )
+            }
+            (503, symbia_inference::ANSWERS_DISABLED) => self.without_answer("disabled"),
+            (422, _) => self.without_answer("insufficient"),
+            _ => self.without_answer("unavailable"),
+        }
+    }
 }
 
 pub(super) async fn handle(State(site): State<Site>, req: Request) -> Result<Json<Value>> {
@@ -135,9 +153,6 @@ pub(super) async fn handle(State(site): State<Site>, req: Request) -> Result<Jso
         return Ok(evidence.without_answer("insufficient"));
     }
     let budget = site.local_search.as_ref().unwrap_or(&site.budget).clone();
-    if !budget.ready() {
-        return Ok(evidence.without_answer("unavailable"));
-    }
 
     // A browser can abandon a search mid-flight. Finish settling any reserved
     // model usage even when the response is no longer being awaited.
@@ -159,17 +174,41 @@ pub(super) async fn handle(State(site): State<Site>, req: Request) -> Result<Jso
             "status":if answer["demo"] == true { "demo" } else { "answered" },
             "items":current.items,"blocks":answer["blocks"]
         }))),
-        Err(error) => Ok(current.without_answer(match error.status {
-            429 => "limited",
-            422 => "insufficient",
-            _ => "unavailable",
-        })),
+        Err(error) => Ok(current.failed(error)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allowance_errors_keep_the_public_results_and_distinguish_rate_and_disabled() {
+        for (code, message, status, reason) in [
+            (
+                429,
+                symbia_inference::ANSWERS_EXHAUSTED,
+                "limited",
+                Some("budget"),
+            ),
+            (
+                429,
+                symbia_inference::ANSWERS_LIMITED,
+                "limited",
+                Some("rate"),
+            ),
+            (503, symbia_inference::ANSWERS_DISABLED, "disabled", None),
+            (502, "Search answer unavailable", "unavailable", None),
+        ] {
+            let mut evidence = Evidence::default();
+            evidence.items.push(json!({"id":"visible"}));
+            let Json(result) = evidence.failed(Problem::new(code, message));
+            assert_eq!(result["status"], status);
+            assert_eq!(result["limitReason"].as_str(), reason);
+            assert_eq!(result["items"][0]["id"], "visible");
+            assert_eq!(result["blocks"], json!([]));
+        }
+    }
 
     #[test]
     fn keeps_source_numbers_aligned_and_excludes_unavailable_posts() {

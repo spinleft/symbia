@@ -159,12 +159,14 @@ async fn personal_experience_scope_and_job_lifetime_follow_source_transactions()
             INSERT INTO items(id,title,body,author) VALUES ('same','Title','Body','alice');
             INSERT INTO experiences(id,owner,space,title,summary,conditions,outcome,origin,fingerprint)
             VALUES ('same','alice','personal','Trial','Result','Initial','success','manual','1'),
-                   ('work','alice','project','Trial','Result','Initial','success','manual','2'),
                    ('other','carol','personal','Trial','Result','Initial','success','manual','3'),
                    ('b','bob','personal','Trial','Result','Initial','success','manual','4');
-            UPDATE experiences SET revision=revision+1,summary='New result' WHERE id IN ('same','work');
-            UPDATE experiences SET space='project',revision=revision+1 WHERE id='b';
+            UPDATE experiences SET revision=revision+1,summary='New result' WHERE id='same';
+            DELETE FROM experiences WHERE id='b';
         ").await;
+        let err = sqlx::query("UPDATE experiences SET space='project' WHERE id='same'")
+            .execute(&pool).await.unwrap_err();
+        assert_eq!(err.as_database_error().unwrap().constraint(),Some("experiences_personal"));
         assert_eq!(jobs(&pool).await, ["alice:experience:same:2:pending","alice:post:same:1:pending"]);
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("DELETE FROM experiences WHERE id='same'").execute(&mut *tx).await.unwrap();

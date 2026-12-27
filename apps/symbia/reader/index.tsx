@@ -7,6 +7,7 @@ import { Guide, RelatedPanel } from "./insights";
 import { Comments, Practices, Questions } from "./discussion";
 import { ReaderDialog } from "./dialogs";
 import { Prose } from "./prose";
+import { readerUpdates, type ReaderUpdates } from "./updates";
 
 type Props = {ctx:Context; id:string; query?:string};
 function markState(ctx:Context,id:string,kind:string) {
@@ -96,7 +97,7 @@ function Byline(p:ReaderProps) {
   </View>;
 }
 
-function Article(p:Props & {detail:Detail}) {
+function Article(p:Props & {detail:Detail; updates:ReaderUpdates}) {
   const {ctx,query} = p;
   const {item} = p.detail;
   const mobile = () => ctx.width()<=700;
@@ -108,8 +109,8 @@ function Article(p:Props & {detail:Detail}) {
   let alive = true;
   cleanup(()=>{alive=false;});
   const thread:Discussion = {
-    comments:signal([...(p.detail.comments || [])].reverse()),
-    count:signal(item.comments || p.detail.comments?.length || 0),
+    comments:computed(()=>[...(p.detail.comments || [])].reverse()),
+    count:()=>p.detail.item.comments || p.detail.comments?.length || 0,
     questions:signal(item.questions || []),
     answers:signal(p.detail.answers || []), evidence:signal(evidence(p.detail)), reply:signal(null),
     jump:()=>{}, anchor:(type,id,ref,expand)=>{anchors.set(type+":"+id,{ref,expand});},
@@ -124,7 +125,9 @@ function Article(p:Props & {detail:Detail}) {
         requestAnimationFrame(()=>{
           if (!alive) return;
           const item = anchors.get(type+":"+id);
-          if (!item) return ctx.toast("该内容已更新或暂不可见");
+          if (!item || (type==="comment" && !thread.comments().some(c=>c.id===id))) {
+            return ctx.toast("该内容已更新或暂不可见");
+          }
           item.expand?.();
           item.ref.reveal({vertical:"start"});
         });
@@ -159,7 +162,7 @@ function Article(p:Props & {detail:Detail}) {
             <Questions ctx={ctx} detail={p.detail} thread={thread}/>
             <Practices ctx={ctx} detail={p.detail} thread={thread}/>
           </View>
-          <Comments ctx={ctx} detail={p.detail} thread={thread} edge={edge()}/>
+          <Comments ctx={ctx} detail={p.detail} thread={thread} edge={edge()} updates={p.updates}/>
           <If when={!side() && linked()}><RelatedPanel ctx={ctx} detail={p.detail} thread={thread}/></If>
         </View>
         <If when={side()}>
@@ -178,35 +181,13 @@ function Article(p:Props & {detail:Detail}) {
 
 export function Reader(p:Props) {
   const {ctx,id} = p;
-  const detail = signal<Detail|null>(null), error = signal("");
-  const controller = new AbortController();
-  let timer:number|undefined, checks = 0;
-  cleanup(()=>{clearTimeout(timer);controller.abort();});
-  async function load() {
-    error.set("");
-    try {
-      const data:Detail = await ctx.api("items/"+enc(id),undefined,{anonymous:true,signal:controller.signal});
-      if (controller.signal.aborted) return;
-      if (data.item.id!==id || (detail() && data.item.version!==detail()!.item.version)) {
-        return ctx.toast("帖子已更新，请重新打开查看。");
-      }
-      detail.set(data);
-    } catch(e:any) {
-      if (controller.signal.aborted) return;
-      if (!detail()) error.set(e.message || "暂时无法加载帖子。");
-    }
-    const r = detail()?.reading;
-    if (r && (r.status==="pending" || r.status==="running" || r.relatedPending)) {
-      if (++checks<=24) timer=setTimeout(load,Math.min(8000,checks*2000));
-      else ctx.toast("整理仍在进行，可稍后刷新查看。");
-    }
-  }
-  void load();
+  const updates = readerUpdates(ctx,id);
+  const {detail,error,refresh} = updates;
   return <If when={detail()} else={
     <View style={{flex:1}}>
       <View style={{margin:12,alignSelf:"flex-start"}}><Round label="返回" icon="back" press={ctx.back}/></View>
-      <Status text={error() || "正在加载帖子…"} action={error() ? load : undefined}/>
+      <Status text={error() || "正在加载帖子…"} action={error() ? refresh : undefined}/>
     </View>}>
-    {d=><Article ctx={ctx} id={id} detail={d()} query={p.query}/>}
+    {d=><Article ctx={ctx} id={id} detail={d()} query={p.query} updates={updates}/>}
   </If>;
 }

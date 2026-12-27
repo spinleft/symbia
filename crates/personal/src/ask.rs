@@ -4,6 +4,42 @@ use symbia_domain::sensitive;
 use symbia_postgres as pg;
 use unicode_normalization::UnicodeNormalization;
 
+const HISTORY_MESSAGES: usize = 6;
+const HISTORY_LENGTH: usize = 1200;
+
+// History is sent by the client for this request only. Never turn a model
+// answer into a user instruction or a query for the private library.
+fn history(d: &V) -> Result<Vec<V>> {
+    let Some(raw) = d.get("history") else {
+        return Ok(vec![]);
+    };
+    let rows = raw.as_array().ok_or_else(Problem::invalid)?;
+    check(
+        rows.len() <= 20
+            && rows.len().is_multiple_of(2)
+            && rows.iter().enumerate().all(|(i, row)| {
+                let text = s(row, "content");
+                row["role"] == if i % 2 == 0 { "user" } else { "assistant" }
+                    && !text.trim().is_empty()
+                    && !text.contains('\0')
+                    && len(text) <= 6000
+            }),
+        400,
+        "Invalid conversation history",
+    )?;
+    if d.get("taskId").is_some() {
+        return Ok(vec![]);
+    }
+    rows[rows.len().saturating_sub(HISTORY_MESSAGES)..]
+        .iter()
+        .map(|v| {
+            let text = clip(s(v, "content"), HISTORY_LENGTH);
+            check(!text.trim().is_empty(), 400, "Invalid conversation history")?;
+            Ok(json!({"role":v["role"],"content":text}))
+        })
+        .collect()
+}
+
 struct Context {
     items: Vec<V>,
     reports: Vec<V>,
@@ -14,6 +50,7 @@ struct Context {
     no_sharing: bool,
 }
 async fn collect(pool: &PgPool, u: &str, d: &V) -> Result<Context> {
+    let history = history(d)?;
     let (task, item, answer) = (d.get("taskId"), d.get("itemId"), d.get("answerId"));
     let private = d["useExperiences"] == true;
     check(
@@ -71,7 +108,22 @@ async fn collect(pool: &PgPool, u: &str, d: &V) -> Result<Context> {
     let search =
         json!({"query":query,"conditions":if item.is_some(){clip(message,240)}else{String::new()}});
     if task.is_none() {
-        let hits = pg::query(pool, "/search", &HashMap::from([("q".into(), query)])).await?;
+        let mut hits = pg::query(pool, "/search", &HashMap::from([("q".into(), query)])).await?;
+        // A short follow-up can omit the topic. Recheck public sources by
+        // recent user questions, never by stale citations in past answers.
+        if focus.is_none()
+            && !history.is_empty()
+            && hits["items"].as_array().is_some_and(Vec::is_empty)
+        {
+            let previous = history
+                .iter()
+                .step_by(2)
+                .rev()
+                .map(|row| clip(s(row, "content").trim(), 79))
+                .collect::<Vec<_>>()
+                .join(" ");
+            hits = pg::query(pool, "/search", &HashMap::from([("q".into(), previous)])).await?;
+        }
         for hit in list(&hits["items"]) {
             if Some(s(&hit, "id")) != focus {
                 items.push(hit)
@@ -106,10 +158,21 @@ async fn collect(pool: &PgPool, u: &str, d: &V) -> Result<Context> {
     };
     let mut db = pool.acquire().await?;
     if private {
-        let mut search = search;
-        search["space"] = json!("personal");
         let records = symbia_app::personal::search(&mut db, u, &search, false).await?;
         notes = list(&records["experiences"]);
+        // Only an explicitly authorized, versioned conversation may use a
+        // previous question to look up notes. Re-read the owner's current
+        // records instead of trusting any previous answer or record IDs.
+        if notes.is_empty()
+            && focus.is_none()
+            && d.get("experienceRevision").is_some()
+            && let Some([previous, _]) = history.last_chunk::<2>()
+        {
+            let query = clip(s(previous, "content").trim(), 240);
+            let prior = json!({"query":query});
+            let found = symbia_app::personal::search(&mut db, u, &prior, false).await?;
+            notes = list(&found["experiences"]);
+        }
         notes.truncate(3);
         if !notes.is_empty() {
             input["privateNotes"] = json!(notes.iter().map(note).collect::<Vec<_>>());
@@ -145,19 +208,8 @@ async fn collect(pool: &PgPool, u: &str, d: &V) -> Result<Context> {
         body.push(s(row, "body").into());
         sources.push(json!({"index":index+1,"title":clip(s(row,"title"),200),"body":clip(&body.join("\n"),1000),"hasCounterexample":evidence.iter().any(|e| e["item"]==row["id"] && matches!(s(e,"outcome"),"challenge"|"failure"))}));
     }
-    let history = list(&d["history"]);
     input["message"] = json!(clip(message, 4000));
-    input["history"] = if task.is_some() {
-        json!([])
-    } else {
-        json!(
-            history
-                .iter()
-                .skip(history.len().saturating_sub(6))
-                .map(|v| json!({"role":v["role"],"content":clip(s(v,"content"),1200)}))
-                .collect::<Vec<_>>()
-        )
-    };
+    input["history"] = V::Array(history);
     input["sources"] = V::Array(sources);
     input["practices"] = json!(
         reports
@@ -248,11 +300,21 @@ impl Context {
         Ok(user)
     }
 }
-fn contains(v: &V, text: &str) -> bool {
+fn sensitive_text(text: &str) -> bool {
+    sensitive(&text.replace(['\n', '\r', '\t'], " "))
+}
+fn unsafe_note(v: &V, input: &V) -> bool {
     match v {
-        V::String(s) => s.contains(text),
-        V::Object(map) => map.values().any(|v| contains(v, text)),
-        V::Array(values) => values.iter().any(|v| contains(v, text)),
+        V::String(field) => {
+            sensitive_text(field)
+                || field.contains(s(input, "message"))
+                || input["history"].as_array().is_some_and(|rows| {
+                    rows.iter()
+                        .any(|row| field.contains(s(row, "content").trim()))
+                })
+        }
+        V::Object(map) => map.values().any(|v| unsafe_note(v, input)),
+        V::Array(values) => values.iter().any(|v| unsafe_note(v, input)),
         _ => false,
     }
 }
@@ -275,9 +337,6 @@ fn review(d: &V, reply: &V) -> bool {
         || norm(draft) == norm(message)
         || sensitive(draft)
         || sensitive(message)
-        || list(&d["history"])
-            .iter()
-            .any(|h| sensitive(s(h, "content")))
 }
 
 fn check_interactive_context(d: &V, owner: &str) -> Result<()> {
@@ -285,8 +344,14 @@ fn check_interactive_context(d: &V, owner: &str) -> Result<()> {
         owner == "alice"
             && d["temporary"] == true
             && d["useExperiences"] != true
-            && d.get("history")
-                .is_none_or(|h| h.as_array().is_some_and(Vec::is_empty))
+            && d.get("history").is_none_or(|h| {
+                h.as_array().is_some_and(|rows| {
+                    rows.is_empty()
+                        || (d["experienceRevision"].is_string()
+                            && rows.len() <= HISTORY_MESSAGES
+                            && rows.iter().all(|r| len(s(r, "content")) <= HISTORY_LENGTH))
+                })
+            })
             && ["taskId", "itemId", "answerId"]
                 .iter()
                 .all(|k| d.get(*k).is_none())
@@ -295,6 +360,36 @@ fn check_interactive_context(d: &V, owner: &str) -> Result<()> {
         403,
         "Local inference accepts only temporary manual requests",
     )
+}
+
+// A failure to write the optional summary must not throw away an already
+// billed answer. The savepoint also rolls back any work queued by triggers.
+async fn capture(db: &mut Db, u: &str, input: &V, mut raw: V) -> Result<&'static str> {
+    // Only the caller can supply a policy revision, never the model.
+    if let Some(fields) = raw.as_object_mut() {
+        fields.remove("experienceRevision");
+    }
+    let Ok(note) = parse("/experiences/{id}/edit", &raw) else {
+        return Ok("failed");
+    };
+    if safe_summary(&note).is_err() || unsafe_note(&note, input) {
+        return Ok("skipped");
+    }
+    let mut savepoint = sqlx::Acquire::begin(&mut *db).await?;
+    match symbia_app::personal::save_note(&mut savepoint, u, "", &note, "agent").await {
+        Ok(saved) => {
+            savepoint.commit().await?;
+            Ok(if saved["duplicate"] == true {
+                "duplicate"
+            } else {
+                "saved"
+            })
+        }
+        Err(_) => {
+            savepoint.rollback().await?;
+            Ok("failed")
+        }
+    }
 }
 
 pub(super) async fn ask(pool: &PgPool, auth: &Auth, u: &str, request: &Action<'_>) -> Result<V> {
@@ -308,9 +403,15 @@ pub(super) async fn ask(pool: &PgPool, auth: &Auth, u: &str, request: &Action<'_
         400,
         "Invalid request",
     )?;
-    let context = collect(pool, u, d).await?;
+    let mut context = collect(pool, u, d).await?;
     let mut tx = pool.begin().await?;
     let user = context.verify(&mut tx, u).await?;
+    check(
+        d.get("experienceRevision")
+            .is_none_or(|v| v == &user["revision"]),
+        409,
+        "Privacy settings changed",
+    )?;
     let connection =
         d["connectionId"]
             .as_str()
@@ -358,12 +459,20 @@ pub(super) async fn ask(pool: &PgPool, auth: &Auth, u: &str, request: &Action<'_
         model,
         start: Instant::now(),
     };
-    let summarize = !context.no_sharing
+    let continuing = context.input["history"]
+        .as_array()
+        .is_some_and(|v| !v.is_empty());
+    // Preserve single-turn clients. Never upgrade an unversioned conversation
+    // to automatic capture when the account's policy changes in another tab.
+    let capture_enabled = !context.no_sharing
         && user["mode"] == "private"
-        && !sensitive(&s(d, "message").replace(['\n', '\r', '\t'], " "))
-        && !list(&context.input["history"])
-            .iter()
-            .any(|m| sensitive(&s(m, "content").replace(['\n', '\r', '\t'], " ")));
+        && (!continuing || d.get("experienceRevision").is_some());
+    let summarize = capture_enabled
+        && !sensitive_text(s(d, "message"))
+        && !d["history"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|m| sensitive_text(s(m, "content"))));
+    run.fit_history(&mut context.input, summarize);
     let mut reply = run
         .invoke(pool, &context.input, model::Task::Ask { summarize })
         .await?;
@@ -377,25 +486,22 @@ pub(super) async fn ask(pool: &PgPool, auth: &Auth, u: &str, request: &Action<'_
         )?;
         let current = auth.load_interactive(&mut tx, u, connection, true).await?;
         check(
-            current.is_some_and(|c| c.revision == run.grant.revision),
+            current.is_some_and(|c| {
+                c.revision == run.grant.revision && c.settings_version == run.grant.settings_version
+            }),
             409,
             "Personal model disconnected",
         )?;
-        let review = context.no_sharing || review(d, &reply);
+        let review = context.no_sharing || continuing || review(d, &reply);
         let experience = reply.as_object_mut().unwrap().remove("experience");
-        let mut saved = false;
-        if summarize
-            && let Some(raw) = experience
-            // Only the content fields are model-controlled. The web assistant
-            // always saves in personal and cannot allocate client event IDs.
-            && let Ok(note) = parse("/experiences/{id}/edit", &raw)
-            && safe_summary(&note).is_ok()
-            && !contains(&note, s(d, "message"))
-        {
-            symbia_app::personal::save_note(&mut tx, u, "", &note, "agent").await?;
-            saved = true;
-        }
-        if context.no_sharing || sensitive(s(&reply, "draft")) {
+        let capture = match experience {
+            _ if !capture_enabled => "disabled",
+            Some(raw) if summarize && !raw.is_null() => {
+                capture(&mut tx, u, &context.input, raw).await?
+            }
+            _ => "skipped",
+        };
+        if context.no_sharing || continuing || sensitive(s(&reply, "draft")) {
             reply["draft"] = json!("")
         }
         reply["needsReview"] = json!(review);
@@ -408,8 +514,18 @@ pub(super) async fn ask(pool: &PgPool, auth: &Auth, u: &str, request: &Action<'_
                 .collect::<Vec<_>>()
         );
         reply["sources"] = json!(context.items);
-        reply["experienceSaved"] = json!(saved);
-        reply["experienceSaveFailed"] = json!(false);
+        reply["historyCount"] = json!(context.input["history"].as_array().unwrap().len());
+        reply["experienceCapture"] = json!(capture);
+        reply["experienceSaved"] = json!(matches!(capture, "saved" | "duplicate"));
+        reply["experienceSaveFailed"] = json!(capture == "failed");
+        // These are facts from the dispatched connection, never model output.
+        reply["provider"] = json!(run.grant.provider.id);
+        reply["model"] = json!(run.model);
+        reply["mode"] = json!(if run.grant.provider.id == "demo" {
+            "demo"
+        } else {
+            "live"
+        });
         run.finish(&mut tx, "succeeded", None).await?;
         tx.commit().await?;
         Ok(())
@@ -502,11 +618,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_recent_complete_turns_are_sent_as_untrusted_history() {
+        let rows = (0..4)
+            .flat_map(|i| {
+                [
+                    json!({"role":"user","content":format!("Q{i}")}),
+                    json!({"role":"assistant","content":format!("{}🍊","答".repeat(1199))}),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let request = json!({"history":rows});
+        let messages = history(&request).unwrap();
+        assert_eq!(messages.len(), 6);
+        assert_eq!(messages[0], rows[2]);
+        assert_eq!(messages[4], rows[6]);
+        assert_eq!(messages[5]["content"], "答".repeat(1199));
+        assert!(
+            history(&json!({"history":rows,"taskId":"task"}))
+                .unwrap()
+                .is_empty()
+        );
+        for invalid in [
+            V::Null,
+            json!([rows[0]]),
+            json!([rows[1], rows[0]]),
+            json!([rows[0], rows[0]]),
+            json!([{"role":"system","content":"hello"},rows[1]]),
+            json!([rows[0],{"role":"assistant","content":"\t "}]),
+            json!([rows[0],{"role":"assistant","content":"a\0b"}]),
+            json!([rows[0],{"role":"assistant","content":"🍊".repeat(3001)}]),
+            json!(rows.iter().cycle().take(22).collect::<Vec<_>>()),
+        ] {
+            assert!(history(&json!({"history":invalid})).is_err());
+        }
+    }
+
+    #[test]
+    fn summaries_cannot_echo_history_or_add_sensitive_details() {
+        let input = json!({"message":"New observation", "history":[
+            {"role":"user","content":"First question"}, {"role":"assistant","content":"Prior answer"}
+        ]});
+        for text in [
+            "New observation",
+            "First question",
+            "Prior answer",
+            "https://example.org",
+        ] {
+            assert!(unsafe_note(
+                &json!({"details":{"limitations":[text]}}),
+                &input
+            ));
+        }
+        assert!(!unsafe_note(&json!({"summary":"A shorter delay."}), &input));
+    }
+
+    #[test]
     fn interactive_guard_rejects_context_before_collecting_it() {
         let request = json!({"temporary":true,"history":[],"useExperiences":false,
             "settingsVersion":"pinned","model":"test-model","message":"用户手动提问"});
         assert!(check_interactive_context(&request, "alice").is_ok());
         assert!(check_interactive_context(&request, "bob").is_err());
+        let mut next = request.clone();
+        next["history"] =
+            json!([{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}]);
+        assert!(check_interactive_context(&next, "alice").is_err());
+        next["experienceRevision"] = json!("1");
+        assert!(check_interactive_context(&next, "alice").is_ok());
+        next["history"][1]["content"] = json!("🍊".repeat(601));
+        assert!(check_interactive_context(&next, "alice").is_err());
         for (field, value) in [
             ("temporary", json!(false)),
             ("useExperiences", json!(true)),

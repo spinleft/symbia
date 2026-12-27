@@ -1,11 +1,12 @@
-import { cleanup, ErrorBoundary, mount, platform, safeArea, signal, Text, View, WebView } from 'nsh'
+import { cleanup, ErrorBoundary, mount, platform, safeArea, Text, View } from 'nsh'
 import { currentWindow } from 'nsh/desktop'
 import { Head } from 'nsh/web'
-import { createContext, native, origin, type Context } from './core'
+import { createContext, type Context } from './core'
+import { DeviceBridge } from './device'
 import { Onboarding } from './preferences/welcome'
 import { Inbox } from './inbox/index'
 import { Ask, Browse, Info, Login } from './community'
-import { Header, Results, headerHeight } from './navigation'
+import { Header, Results } from './navigation'
 import { Space, Author, People } from './space/index'
 import { Tasks, Admin } from './governance/index'
 import { Settings } from './preferences/index'
@@ -14,30 +15,7 @@ import { Reader } from './reader/index'
 import { Feed } from './feed'
 import { color, Status } from './ui'
 
-function Composer(props:{ctx:Context,path:string}) {
-  const {ctx,path} = props
-  if (!native) return <Head meta={[{name:'symbia-editor',content:JSON.stringify({
-    src:ctx.editorUrl(path),top:headerHeight(ctx)+safeArea().top,menu:!!ctx.menu()
-  })}]}/>
-  const failed = signal(false)
-  let once = false
-  let editor:import('nsh').WebViewRef | undefined
-  return <If when={!failed()} else={<Status text="页面未能加载" label="返回" action={ctx.back}/>}>
-    <WebView src={origin+'/editor/ready.html'}
-      ref={view=>editor=view || undefined}
-      onLoad={()=>{
-        if (!once && editor) {
-          once=true
-          ctx.openEditor(editor,path)
-        }
-      }} allowNavigation={[new URL(origin).hostname]}
-      style={{flex:1}} onMessage={event=>{
-        if (event.data==='back') return ctx.back()
-        if (!event.data.startsWith('/')) return
-        ctx.finishEditor(event.data)
-      }} onError={e=>{console.warn('Editor',e.code,e.message);failed.set(true)}}/>
-  </If>
-}
+import { Composer } from './composer/index'
 
 function Page(props:{ctx:Context}) {
   const {ctx} = props
@@ -69,20 +47,26 @@ function App() {
   if (platform.os==='windows') currentWindow().set({title:'Symbia · 共栖社区',minSize:{width:360,height:480}})
   const ctx = createContext()
   void ctx.refresh()
-  const update = setInterval(()=>{ if (ctx.page().path==='/' && !ctx.menu()) void ctx.refresh() },30000)
+  const update = setInterval(()=>{
+    if (ctx.page().path==='/' && !ctx.menu()) void ctx.refresh()
+    else void ctx.pollInbox()
+  },30000)
   cleanup(()=>clearInterval(update))
   return <View style={{flex:1,backgroundColor:color.surface,paddingTop:safeArea().top,paddingBottom:safeArea().bottom,
       paddingLeft:safeArea().left,paddingRight:safeArea().right}}>
     <Head title="共栖社区 · Symbia" lang="zh-CN"/>
+    <If when={ctx.bridge()}><DeviceBridge job={ctx.bridge()!}/></If>
     <If when={ctx.state()} else={<Status text={ctx.problem() || '正在加载社区…'} action={ctx.problem() ? ctx.refresh : undefined}/>}>
       <Header ctx={ctx}/>
-      <Each of={[ctx.page()]}>{entry=>
-        <ErrorBoundary fallback={(error,reset)=>{
-          console.warn('Page',entry().path.split('/')[1],String(error))
-          return <Status text="暂时无法显示此页" action={reset}/>
-        }}>
-          <Page ctx={ctx}/>
-        </ErrorBoundary>}
+      <Each of={[ctx.state()?.user?.id || '']}>{()=>
+        <Each of={[ctx.page()]}>{entry=>
+          <ErrorBoundary fallback={(error,reset)=>{
+            console.warn('Page',entry().path.split('/')[1],String(error))
+            return <Status text="暂时无法显示此页" action={reset}/>
+          }}>
+            <Page ctx={ctx}/>
+          </ErrorBoundary>}
+        </Each>}
       </Each>
     </If>
     <If when={ctx.message()}>

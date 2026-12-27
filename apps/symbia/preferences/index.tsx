@@ -1,8 +1,8 @@
-import {Scroll, Text, View, signal} from 'nsh'
+import {Scroll, Text, View, effect, signal} from 'nsh'
 import type {Context} from '../core'
 import {Icon, Status} from '../ui'
 import {Action, card, heading, hint, ink, lavender, panel, primary, row, session, title} from '../space/shared'
-import {Choice, actions, warning} from './forms'
+import {Choice, actions, note, warning} from './forms'
 import {Profile, forgetProfile} from './profile'
 import {AgentSettings} from './agent'
 
@@ -20,10 +20,8 @@ function Exit(props:{ctx:Context}) {
     if (busy() || !active()) return
     busy.set(true)
     try {
-      await ctx.api('logout',{})
+      await ctx.signOut()
       forgetProfile(ctx)
-      await ctx.refresh()
-      ctx.go('/')
     } catch (e:any) { if (active()) ctx.toast(e.message) }
     finally { busy.set(false) }
   }
@@ -70,43 +68,71 @@ function Rail(props:{ctx:Context,section:string}) {
 }
 
 const modes = [
-  ['manual','手动保存','由你决定保存哪些经验。已授权的助手可以读取，但不能写入。'],
-  ['private','自动私密保存','允许个人助手自动保存对话摘要。获得写入授权的 Agent 也可保存经验。'],
-  ['off','不保留新经验','停止新增和修改经验，关闭基于个人命题和经验的推荐。已有记录和读取授权仍保留。'],
+  ['manual','手动保存','由你添加和修改经验。助手不能写入。'],
+  ['private','自动私密保存','在「我的 Agent」中可为新对话单独开启摘要保存。获写入授权的外部助手也可保存经验。'],
+  ['off','不保留新经验','停止新增和修改经验及实践记录，关闭个人推荐。已有记录仍可查看、删除和按授权读取。'],
 ]
 export function Experience(props:{ctx:Context,next?:()=>void}) {
   const {ctx,next}=props
   const active = session(ctx)
-  const saved = signal(ctx.state().experienceMode)
-  const selected = signal(saved())
-  const busy = signal(false)
+  const saved = ()=>ctx.state()?.experienceMode
+  const revision = ()=>ctx.state()?.experienceRevision
+  const grants = (scope:string)=>(ctx.state()?.tokens || []).filter((g:any)=>g.scopes.includes(scope)).length
+  const selected = signal(saved()), busy = signal(false), error = signal('')
+  let last = revision(), previous = saved()
+  effect(()=>{
+    if (last!==revision() || previous!==saved()) {
+      last=revision()
+      previous=saved()
+      selected.set(previous)
+    }
+  })
   async function save() {
     if (busy() || !active()) return
     if (selected()===saved()) return next?.()
+    const mode=selected(), experienceRevision=revision()
     busy.set(true)
+    error.set('')
     try {
-      const result = await ctx.api('experiences/mode',{mode:selected()})
+      const result = await ctx.api('experiences/mode',{mode,experienceRevision})
       if (!active()) return
-      saved.set(result.mode)
-      selected.set(result.mode)
-      ctx.toast('设置已保存')
       await ctx.refresh()
-      if (active()) next?.()
-    } catch (e:any) { if (active()) ctx.toast(e.message) }
-    finally { busy.set(false) }
+      if (!active()) return
+      if (result?.mode!==mode || saved()!==mode || result.experienceRevision!==revision() ||
+          (experienceRevision!=null && experienceRevision===revision())) {
+        error.set('未能确认保存结果，请刷新后核对当前设置。')
+        return
+      }
+      ctx.toast('设置已保存')
+      next?.()
+    } catch (e:any) {
+      if (!active()) return
+      error.set(e.status?e.message:'保存失败，请检查网络后重试。')
+      if (e.reason==='privacy') await ctx.refresh()
+    } finally { if (active()) busy.set(false) }
   }
   return <View style={{...panel,padding:ctx.width()<700?17:26}}>
     <View style={row}><Icon name="lock" color={primary}/><Text style={title}>经验保存方式</Text></View>
+    <Text style={note}>每个账号只有一个私密经验库。当前设置为「{modes.find(m=>m[0]===saved())?.[1]}」。</Text>
     <View>
       <Each of={modes}>{m=>
         <Choice radio label={m()[1]} help={m()[2]} selected={selected()===m()[0]}
-          toggle={()=>selected.set(m()[0])} disabled={busy()}/>
+          toggle={()=>{error.set('');selected.set(m()[0])}} disabled={busy()}/>
       }</Each>
     </View>
-    <If when={selected()==='off' && saved()!=='off'}>
-      <Text style={warning}>保存后会暂停个人自动化并取消待处理和运行中的任务。再次开启保存后，需要手动恢复规则。</Text>
+    <Text style={note}>外部助手有 {grants('experience:read')} 项读取授权、{grants('experience:write')} 项写入授权。读取覆盖全部个人经验，停用保存不会撤销授权。</Text>
+    <If when={selected()==='private' && grants('experience:write')>0}>
+      <Text style={warning}>自动私密保存生效期间，已有写入授权的助手可直接保存经验。</Text>
     </If>
+    <If when={selected()!==saved()}>
+      <Text style={warning}>更改保存方式会撤销知识自动整理授权，取消未完成的整理任务，保留已有结果。如需继续，请重新授权。</Text>
+    </If>
+    <If when={selected()==='off' && saved()!=='off'}>
+      <Text style={warning}>保存后会暂停个人自动化，取消未完成的项目任务并停止跟踪实践。重新允许保存后，需手动恢复规则与跟踪。</Text>
+    </If>
+    <If when={!!error()}><Text style={warning}>{error()}</Text></If>
     <View style={actions}>
+      <If when={!next}><Action text="核对或撤销授权" disabled={busy()} press={()=>ctx.go('/settings/agent')}/></If>
       <Action solid text={busy()?'正在保存…':next?(selected()===saved()?'下一步':'保存并继续'):'保存设置'}
         press={save} disabled={busy() || !next && selected()===saved()}/>
     </View>

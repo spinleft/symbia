@@ -60,16 +60,18 @@ type Fragment = {text:string; term?:Term; start:number; end:number};
 type Block = {image:Photo} | {block:TextViewBlock} | {parts:Fragment[]; quote:boolean};
 type Selection = Signal<{part:Fragment; end:number} | null>;
 
-// Let the native Markdown parser handle code, nesting, lists and links. Only
-// standalone attachment tokens may resolve to images in this post's response.
 export function articleBlocks(d:Detail) {
-  const source = (d.item.body || "").replace(/\r\n?/g,"\n");
-  const images = d.item.images || [];
+  return articleLayout(d.item.body,d.item.images,terms(d)).blocks;
+}
+
+// Share attachment placement with the private review. Only standalone tokens
+// can refer to images, and only to images returned with this revision.
+export function articleLayout(body:string, images:Photo[] = [], remaining:Term[] = []) {
+  const source = (body || "").replace(/\r\n?/g,"\n");
   const layout = /(?:^|\n\n)\[symbia-cover\]: attachment:([01])[ \t]*\n?$/.exec(source);
   const {blocks} = TextView.parse(layout ? source.slice(0,layout.index) : source,
     {html:false,math:false,preserveLineBreaks:true});
   const tokens:Block[] = layout ? [] : images.map(image=>({image}));
-  const remaining = terms(d);
   let count = 0;
   function text(content:TextViewInline[],quote:boolean) {
     if (!content.length) return;
@@ -97,27 +99,42 @@ export function articleBlocks(d:Detail) {
     if (value.length > offset) parts.push({text:value.slice(offset),start:offset,end:value.length});
     if (parts.length) tokens.push({parts,quote});
   }
-  for (const block of blocks) {
-    if (block.type==="blockquote" && block.children.length===1 && block.children[0].type==="paragraph") {
-      text(block.children[0].content,true);
-      continue;
-    }
-    if (block.type!=="paragraph") {tokens.push({block});continue;}
+  // Resolve only standalone markers inside paragraphs. Quotes and list
+  // items retain their own blocks, including the position of each image.
+  function expand(block:TextViewBlock):TextViewBlock[] {
+    if (block.type==="blockquote") return [{...block,children:block.children.flatMap(expand)}];
+    if (block.type==="list") return [{...block,items:block.items.map(item=>
+      ({...item,children:item.children.flatMap(expand)}))}];
+    if (block.type!=="paragraph") return [block];
     const content = block.content;
+    const result:TextViewBlock[] = [];
     let start = 0;
+    function flush(end:number) {
+      if (start<end) result.push({type:"paragraph",content:content.slice(start,end)});
+    }
     for (const [i,c] of content.entries()) {
       if (c.type!=="image" || (i && content[i-1].type!=="break") ||
           (content[i+1] && content[i+1].type!=="break")) continue;
       const match = /^attachment:([1-9]\d*)$/.exec(c.src);
       if (!match) continue;
-      if (start<i) text(content.slice(start,i-1),false);
+      flush(i-1);
       const index = Number(match[1]);
-      if (layout && index !== Number(layout[1]) && images[index-1]) tokens.push({image:images[index-1]});
+      if (layout && index !== Number(layout[1]) && images[index-1])
+        result.push({type:"custom",name:"photo",data:images[index-1]});
       start=i+2;
     }
-    text(content.slice(start),false);
+    if (!start) return [block];
+    flush(content.length);
+    return result;
   }
-  return tokens;
+  for (const block of blocks.flatMap(expand)) {
+    if (block.type==="custom" && block.name==="photo") tokens.push({image:block.data as Photo});
+    else if (block.type==="blockquote" && block.children.length===1 && block.children[0].type==="paragraph") {
+      text(block.children[0].content,true);
+    } else if (block.type==="paragraph") text(block.content,false);
+    else tokens.push({block});
+  }
+  return {blocks:tokens,cover:layout?.[1]==="0" ? undefined : images[0]};
 }
 
 function Paragraph(p:{ctx:Context;parts:Fragment[];quote:boolean;selection:Selection}) {
@@ -182,6 +199,7 @@ export function Prose(p:{ctx:Context;detail:Detail}) {
       if ("image" in b) return <PhotoBlock ctx={p.ctx} photo={b.image}/>;
       if ("parts" in b) return <Paragraph ctx={p.ctx} parts={b.parts} quote={b.quote} selection={selection}/>;
       return <TextView document={{blocks:[b.block]}} selectable links="report" contextMenu={[]}
+        renderCustom={node=>node.name==="photo" ? <PhotoBlock ctx={p.ctx} photo={node.data as Photo}/> : <Text/>}
         onLinkPress={e=>reference(p.ctx,e.url)} renderImage={image=><Text style={read}>{image.alt || ""}</Text>}
         styles={{root:{fontSize:p.ctx.width()<=700 ? 16 : 17,lineHeight:32,color:color.body},
           heading:{...subhead,fontSize:p.ctx.width()<=700 ? 21:23,lineHeight:32,marginTop:5},

@@ -106,7 +106,7 @@ await check("android","u/bob",async page=>{
 await check("windows","browse/questions",async page=>{
   await page.waitUntil(()=>page.texts().some(t=>/^(待解决|部分解决|已解决)/.test(t)))
   await page.press("text:社区命题")
-  await page.waitFor("text:加载更多")
+  await page.waitUntil(()=>page.texts().some(t=>/^原文 · 第 \d+ 版/.test(t)))
   expect(calls(page,"home/claims").length).toBe(1)
   await page.press("text:社区任务")
   await page.waitFor("text:我的任务")

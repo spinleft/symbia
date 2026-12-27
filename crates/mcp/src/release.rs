@@ -18,8 +18,7 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MINIMUM_UPDATER: &str = "0.3.0";
 pub const CHECK_DAYS: u64 = 7;
-const NOTES: &str =
-    "支持检查更新、修复缺失文件、核对发布签名和恢复上一版。更新后请重载助手并验证连接。";
+const NOTES: &str = "助手在重要进展和收尾时检查可复用的经验，按独立用途整理证据、失败和适用范围。保存前仍需核对私存授权。读取结果附带当前工作流，公开读取目录可在原连接中查询。";
 
 pub fn capabilities() -> Value {
     json!({

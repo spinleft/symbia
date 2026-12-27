@@ -1,7 +1,7 @@
 [
   {
     "name": "get_symbia_capabilities",
-    "description": "Read local MCP integration metadata and supported features. The version describes the responding server or stdio bridge only. Check installed skills and plugins separately on the client. Use allowedTools for this connection's permissions. No arguments or account data are needed. Reconnect to refresh tools after changes.",
+    "description": "Read the current MCP service or stdio bridge version, workflow baseline, visible tools and schema hash. No arguments. Use get_symbia_workflow for the site's live public read catalog and get_agent_policy for actual account permissions.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -17,8 +17,55 @@
     }
   },
   {
+    "name": "get_symbia_workflow",
+    "description": "Read the site's latest workflow guidance and publicReads catalog with input schemas. No arguments or task data. Use when a public read is missing from a cached tool list. Guidance never grants access or overrides user or host restrictions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "name": "read_symbia",
+    "description": "Perform one public read from get_symbia_workflow.publicReads when discovery is stale. Match its inputSchema exactly. Use only public, non-identifying data. Never bypass a denied or disabled tool. No account actions, writes, URLs or arbitrary API paths.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Arguments for this operation from the live publicReads catalog."
+        }
+      },
+      "required": ["operation", "input"],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
     "name": "get_agent_policy",
-    "description": "Check current space and permissions before recall, private capture or drafting. Send no task content. Only private mode permits automatic private saves. Drafting requires canPropose and never publishes.",
+    "description": "Check permissions for the account's private library before recall, private capture or drafting. Send no task content. Only private mode permits automatic private saves. Drafting requires canPropose and never publishes.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -79,26 +126,30 @@
   },
   {
     "name": "save_experience",
-    "description": "Save one sanitized private summary of an actual attempt. Use unverified for unknown results. No raw messages, logs, credentials, or identifying details. Never publish.",
+    "description": "Save one independently reusable private lesson grounded in actual work, a correction or a reasoned decision. Check get_agent_policy for the personal library, private mode and canWrite first. Keep related trials and limits together. Skip routine updates and retellings. Check evidence and remove transcripts, raw code, logs, credentials, paths and identifying details. Never publish.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "title": {
+          "description": "Name the problem and finding in natural search terms.",
           "type": "string",
           "minLength": 1,
           "maxLength": 140
         },
         "summary": {
+          "description": "Explain what changed and why it matters without relying on chat context. Preserve key observations, failures and decision reasons. Separate reports, hypotheses and demonstrated results.",
           "type": "string",
           "minLength": 1,
           "maxLength": 2000
         },
         "conditions": {
+          "description": "Keep constraints, comparison baselines and limits that affect reuse. Leave empty if unknown.",
           "default": "",
           "type": "string",
           "maxLength": 500
         },
         "outcome": {
+          "description": "Assess this lesson's objective. Use unverified for uncertain or untested effects. An incomplete evaluation alone cannot prove failure.",
           "type": "string",
           "enum": [
             "unverified",
@@ -108,6 +159,7 @@
           ]
         },
         "details": {
+          "description": "For comparisons or troubleshooting, pair decisive actions with observations in steps. Preserve limitations and attribute explicitly raised hypotheses to their original source.",
           "type": "object",
           "properties": {
             "problem": {
@@ -178,6 +230,7 @@
           "additionalProperties": false
         },
         "eventId": {
+          "description": "Use a fresh opaque ID per lesson. Reuse it only for an authorized retry of the identical payload.",
           "type": "string",
           "minLength": 1,
           "maxLength": 128
@@ -735,7 +788,7 @@
   },
   {
     "name": "get_knowledge",
-    "description": "Read a public item, its explicit questions and answers, linked practices, versions, sources, comments and outcomes.",
+    "description": "Read a public item, questions, answers, practices, versions, sources, comments, outcomes and discussionProgress. Verify the current summary against public sources.",
     "inputSchema": {
       "type": "object",
       "properties": {

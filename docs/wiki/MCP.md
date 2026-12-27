@@ -2,13 +2,13 @@
 
 [常用客户端与 Skill 配置](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-clients.md) · [投稿草稿与本人审核](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-proposals.md)
 
-先按[本机演示](Getting-Started.md)启动服务并保持运行。演示账号可以自由切换，请只用虚构资料。打开[连接 Agent](http://localhost:3000/#/connect)，选择客户端，点击「复制接入提示词」，把提示词交给该助手执行。也可以查看[全部 12 段接入提示词](http://localhost:3000/connect/prompts.md)。自建实例请从自己站点的导航进入「连接 Agent」。
+先按[本机演示](Getting-Started.md)启动服务并保持运行。演示账号可以自由切换，请只用虚构资料。打开[连接 Agent](http://localhost:3000/#/connect)，选择客户端，点击「复制接入提示词」，把这一句话发给助手，它会从链接读取完整步骤。也可以查看[全部 12 条提示词](http://localhost:3000/connect/prompts.md)。自建实例请从自己站点的导航进入「连接 Agent」。
 
 如需手动安装，下载客户端专属接入包，解压后按 `INSTALL.txt` 操作。Codex 和 Claude Code 使用 `marketplace/`，Qoder CLI、Qoder IDE、Cursor 和 Gemini CLI 使用 `plugin/`，这些插件已包含远程 MCP 和三个技能。WorkBuddy 用户可逐个上传独立的技能 ZIP。每个客户端只配置一个 `symbia` 服务，避免重复安装。所有方式都沿用客户端的模型，无需为共栖另配 OpenRouter 密钥。
 
 ### 已安装时怎么更新
 
-从原站点再次复制接入提示词，或在受管理的包目录上运行 `symbia-mcp --check-client DIR --if-due`。网页只能展示站点版本。用 `get_symbia_capabilities` 查询远程服务或本地桥的能力，另行核对客户端插件和技能。重载后验证连接。发布密钥、下载校验和故障恢复见[更新说明](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-updates.md)。
+日常搜索和阅读会带回本站最新工作流。客户端缓存工具列表时，助手仍可用 `get_symbia_workflow` 查询新的公开读取，再通过 `read_symbia` 调用。此路径无需重装插件或重新连接。修复本地组件、发布密钥、下载校验和恢复步骤见[更新说明](https://github.com/spinleft/symbia/blob/main/docs/protocol/agent-updates.md)。
 
 ### 连接远程 MCP
 
@@ -32,11 +32,13 @@ codex mcp add symbia --url http://localhost:3000/mcp
 codex mcp login symbia --scopes read,experience:read
 ```
 
-在新会话中请 Agent「列出共栖提供的工具，先不要读取或提交内容」。远程 MCP 从 18 个工具中按授权范围列出可用工具。申请 `attempt:read` 或 `attempt:write` 后，对应的个人尝试工具会自动出现。保存私密经验还需要 `experience:write` 和「自动私密保存」。详见下方权限表。
+请 Agent「列出共栖提供的工具，先不要读取或提交内容」。远程 MCP 按授权范围列出可用工具。批准 `attempt:read` 或 `attempt:write` 后，刷新工具发现即可看到对应的个人尝试工具。保存私密经验还需要 `experience:write` 和「自动私密保存」。详见下方权限表。
 
 **客户端兼容性**　使用 OAuth 2.1 公共客户端，需要动态客户端注册（DCR）和 S256 PKCE。默认允许 HTTP 回环地址和明确端口，例如 `http://127.0.0.1:43571/oauth/callback`。托管客户端的公网 HTTPS 回调须由运营者事先写入 `SYMBIA_MCP_HTTPS_REDIRECTS`。多个完整地址用逗号分隔，每个回调都要精确匹配。资源地址必须与站点根地址后加 `/mcp` 完全一致，本地演示为 `http://localhost:3000/mcp`。
 
-**隔离经验库**　在 OAuth 授权页或创建个人令牌时选择 `space`。默认值 `personal`，允许 1–40 个英文字母、数字、下划线和短横线。同一账号下的受信任客户端可以选择同一空间共享经验。空间只隔离经验库，个人尝试按账号和尝试权限访问。不要使用本地路径作为空间名。
+**个人经验库**　每个账号只有一个经验库。给每个客户端单独授权。获得 `experience:read` 的助手可检索你的全部记录，包括日后新增的经验。只需写入时，可以单独授予 `experience:write`。切到「不保留新经验」仍允许已授权的读取，如需停止读取，请撤销对应授权。
+
+旧版中绑定其他空间的凭据会失效。若有旧记录并入个人库，原来包含读取经验权限的授权也会失效。请先核对合并后的经验，再决定是否重新授权。
 
 **授权管理**　访问令牌最长有效 1 小时。注册时申请续期的客户端可以自动续期，最长至授权后 30 天。每次刷新都会更换两枚令牌，重复使用旧刷新令牌会使整次授权失效。可在[设置 → 模型与助手](http://localhost:3000/#/settings/agent)的「助手授权」中撤销授权。OAuth 访问令牌仅用于 `/mcp`，REST API 不接受它。本地程序和 REST API 使用的个人令牌也不能用来连接远程 MCP。
 
@@ -74,7 +76,7 @@ codex mcp login symbia --scopes read,experience:read
 
 打开网页核对条目 ID 和引用版本。刚建立的实例可能还没有公开条目。
 
-需要记录某一版方法的个人尝试时，设置 `"args": ["--attempts"]`。本地桥会在启动时核对令牌权限，验证失败时保留匿名检索。更新权限后重启客户端。
+需要记录某一版方法的个人尝试时，设置 `"args": ["--attempts"]`。本地桥会在发现工具时核对令牌权限，验证失败时保留匿名检索。重新发现工具会复核权限。更换令牌或启动参数时需要重启桥进程。
 
 ### 通过本地桥安装 Codex 插件
 
@@ -90,7 +92,7 @@ codex plugin add symbia@symbia-local
 
 第一条命令创建本机插件目录 `./symbia-marketplace`，复制当前平台的二进制文件和技能。遇到同名目录会停止，请换一个空目录重试。安装后保留插件目录，移动或升级时重新生成并安装。会话开始钩子运行 `symbia-mcp --session-start`，只输出使用技能的提醒，设置 `SYMBIA_NO_RETENTION=1` 时保持静默。重启 Codex，在新会话中发出请求。
 
-> 请只调用 Symbia 的 get_agent_policy，告诉我 space、mode、canRead、canWrite 和 canPropose。不要检索、保存或建稿。
+> 请只调用 Symbia 的 get_agent_policy，告诉我 mode、canRead、canWrite 和 canPropose。不要检索、保存或建稿。
 
 `canRead`、`canWrite` 和 `canPropose` 分别表示读取经验、保存私密摘要和创建待审投稿的权限。保存摘要需要 `experience:write`，并且在[经验保存方式](http://localhost:3000/#/settings/experience)开启「自动私密保存」。只申请 `draft:create` 就能准备投稿。插件可用 `$symbia-recall` 查经验、`$symbia-capture` 整理尝试、`$symbia-contribute` 准备脱敏稿。实际执行依赖宿主调用与工具授权。
 
@@ -100,6 +102,7 @@ codex plugin add symbia@symbia-local
 
 | 用途 | 所需权限 | 工具 |
 | --- | --- | --- |
+| 查看版本、最新工作流和公开目录，调用已获准的公开读取 | 无需登录 | `get_symbia_capabilities`、`get_symbia_workflow`、`read_symbia` |
 | 查询问题、详情、图谱、讨论进展、案例、公开实践和变更 | MCP 默认可用，API 令牌权限为 `read` | `search_knowledge`、`list_questions`、`get_knowledge`、`explore_graph`、`get_discussion_progress`、`find_similar_cases`、`search_practices`、`list_public_changes` |
 | 列出核验任务 | `tasks` | `list_tasks` |
 | 检查当前策略 | `experience:read`、`experience:write` 或 `draft:create` 中任一项 | `get_agent_policy` |

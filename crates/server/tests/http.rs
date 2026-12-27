@@ -51,32 +51,27 @@ async fn production_settings() {
         ] {
             guest.redirect(path, target).await;
         }
-        for (path, marker, ancestors) in [
-            ("/", r#"id="nsh-app""#, "'none'"),
-            ("/index.html", r#"id="nsh-app""#, "'none'"),
-            ("/editor/index.html", r#"src="./editor.js""#, "'self'"),
-        ] {
+        for path in ["/", "/index.html", "/native/ready"] {
             let response = guest.site_request(Method::GET, path).send().await.unwrap();
             assert_eq!(response.status(), 200, "{path}");
             let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
                 .to_str()
                 .unwrap();
-            assert!(policy.contains(&format!("frame-ancestors {ancestors}")));
+            assert!(policy.contains("frame-ancestors 'none'"));
             assert!(policy.contains("script-src 'self'"));
-            assert_eq!(
-                policy.contains("'wasm-unsafe-eval'"),
-                path != "/editor/index.html"
-            );
+            let app = path != "/native/ready";
+            assert_eq!(policy.contains("'wasm-unsafe-eval'"), app);
             let html = response.text().await.unwrap();
-            assert!(html.contains(marker), "{path}");
-            if path != "/editor/index.html" {
+            if app {
+                assert!(html.contains(r#"id="nsh-app""#));
                 assert!(html.contains(r#"<script defer src="/bridge.js"></script></head>"#));
+            } else {
+                assert!(html.contains("<title>Symbia</title>"));
+                assert!(!html.contains("<script"));
             }
         }
         for (path, mime) in [
             ("/bridge.js", "text/javascript"),
-            ("/editor/editor.js", "text/javascript"),
-            ("/editor/editor.css", "text/css"),
             ("/mark.svg", "image/svg+xml"),
         ] {
             let response = guest.site_request(Method::GET, path).send().await.unwrap();
@@ -90,8 +85,8 @@ async fn production_settings() {
             "/home/compose.js",
             "/home/site.css",
             "/reader.js",
-            "/editor/unknown.html",
-            "/editor/%2e%2e%2fApp.tsx",
+            "/editor/index.html",
+            "/assets/%2e%2e%2fApp.tsx",
         ] {
             guest.html(path, 404).await;
         }
@@ -150,8 +145,18 @@ async fn agent_proposals() {
 }
 #[tokio::test]
 #[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
-async fn agent_spaces() {
-    isolated(agents::run).await;
+async fn agent_personal_library() {
+    isolated(agents::personal_library).await;
+}
+#[tokio::test]
+#[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
+async fn agent_legacy_receipts() {
+    isolated(agents::legacy_receipts).await;
+}
+#[tokio::test]
+#[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
+async fn agent_privacy_modes() {
+    isolated(agents::privacy_modes).await;
 }
 #[tokio::test]
 #[ignore = "requires a local TEST_DATABASE_URL with CREATEDB"]
@@ -344,7 +349,7 @@ async fn home_recommendations() {
         });
         let mut elsewhere = note.clone();
         elsewhere["space"] = json!("work");
-        alice.post("/experiences", elsewhere).await;
+        alice.submit("/experiences", &elsewhere, None, 400).await;
         assert_eq!(related(&alice).await, json!([]));
 
         let saved = alice.post("/experiences", note).await;
